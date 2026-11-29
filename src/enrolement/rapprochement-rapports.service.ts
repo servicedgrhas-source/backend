@@ -888,6 +888,8 @@ export class RapprochementRapportsService {
                 ),
               )
             : [],
+        // Un placement (bouton « Placer… ») attend le contrôle : la personne est « envoyée »
+        placementEnAttente: lieux.get(l.id)?.enAttente ?? false,
         proposition: l.propositionId
           ? (propositions.get(l.propositionId) ?? null)
           : null,
@@ -915,12 +917,17 @@ export class RapprochementRapportsService {
       structureId: number | null;
       nom: string | null;
       actuelle: { id: number | null; nom: string | null };
+      enAttente?: boolean;
     },
   ): Comparaison[] {
     if (!fiche) return [];
     // Le lieu de service : la structure de l'organigramme où l'état met la personne (29/11/2026)
     let place: Comparaison | null = null;
-    if (lieu?.structureId && lieu.structureId !== lieu.actuelle.id)
+    if (
+      lieu?.structureId &&
+      lieu.structureId !== lieu.actuelle.id &&
+      !lieu.enAttente
+    )
       place = {
         rubrique: 'STRUCTURE',
         base: lieu.actuelle.nom ?? '',
@@ -967,6 +974,8 @@ export class RapprochementRapportsService {
         structureId: number | null;
         nom: string | null;
         actuelle: { id: number | null; nom: string | null };
+        /** Un placement attend déjà le contrôle des modifications pour cette fiche. */
+        enAttente: boolean;
       }
     >();
     if (!rapport.departementId || rapport.usage !== 'PLACEMENT') return r;
@@ -989,6 +998,16 @@ export class RapprochementRapportsService {
       ).map((x) => [x.id, x]),
     );
     const nomDe = new Map(structures.map((x) => [x.id, x.nom]));
+    const placementsEnAttente = new Set(
+      (ids.length
+        ? await this.ds.query<{ id: number }[]>(
+            `SELECT DISTINCT "agentId" AS id FROM modification_recensement
+              WHERE "agentId" = ANY($1) AND etat = 'A_CONTROLER' AND champs ? 'STRUCTURE'`,
+            [ids],
+          )
+        : []
+      ).map((x) => x.id),
+    );
     for (const l of lignes) {
       if (!l.agentId) continue;
       const x = parLieu.get(l.ecole?.trim() ?? '');
@@ -998,6 +1017,7 @@ export class RapprochementRapportsService {
         structureId: x?.structureId ?? null,
         nom: x?.structureId ? (nomDe.get(x.structureId) ?? null) : null,
         actuelle: { id: a?.s ?? null, nom: a?.nom ?? null },
+        enAttente: placementsEnAttente.has(l.agentId),
       });
     }
     return r;
