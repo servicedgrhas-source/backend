@@ -1,6 +1,7 @@
 import { normaliser } from '../common/texte';
 import { ressemblanceEcoles } from '../etablissements/repertoire-ecoles.service';
 import { cleEcole } from '../nominations/placement';
+import { reconnaitreAdministration } from './administrations';
 import { IndexStructures, type StructureRattachable } from './rattachement';
 
 /**
@@ -110,6 +111,33 @@ export function rapprocherLieux(
         ressemblance: 100,
         autres: [],
       });
+      continue;
+    }
+    // Une administration (DGRHAS, direction, DDEPPSA sous son ancien nom, inspection écrite en toutes
+    // lettres) : reconnue parmi les administrations, jamais rapprochée d'une école (29/11/2026)
+    const nature = natureDuLieu(l.texte);
+    if (
+      nature === 'ADMINISTRATION' ||
+      nature === 'DDEPPSA' ||
+      nature === 'INSPECTION'
+    ) {
+      const a = reconnaitreAdministration(l.texte, l.departementId, structures);
+      res.set(
+        l.cle,
+        a
+          ? {
+              structureId: a.structureId,
+              etat: a.etat === 'SUR' ? 'SUR' : 'PROBABLE',
+              ressemblance: a.etat === 'SUR' ? 100 : null,
+              autres: a.autres,
+            }
+          : {
+              structureId: null,
+              etat: 'INTROUVABLE',
+              ressemblance: null,
+              autres: [],
+            },
+      );
       continue;
     }
     // Le cycle écrit dans le lieu d'abord, sinon celui de la fiche
