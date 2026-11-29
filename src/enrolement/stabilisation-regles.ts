@@ -26,6 +26,8 @@ export interface Comparaison {
   etat: unknown;
   avis: Avis;
   raison: string;
+  /** Lieu de service : la structure de l'organigramme proposée. */
+  structureId?: number;
 }
 
 const vide = (v: unknown) =>

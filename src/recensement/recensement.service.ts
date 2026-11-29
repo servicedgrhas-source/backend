@@ -1187,18 +1187,33 @@ export class RecensementService {
     agentId: number,
     brutes: Record<string, unknown>,
     source: string,
+    // La structure où placer la fiche, dans la même proposition (états nominatifs, 29/11/2026)
+    structureId?: number,
   ) {
     const c = this.config.get();
     const a = await this.trouver(u, agentId);
     const donnees = this.lireDonnees(c, brutes);
-    const champs = Object.fromEntries(
-      Object.entries(donnees)
-        .filter(
-          ([k, v]) =>
-            JSON.stringify(a.donnees[k] ?? null) !== JSON.stringify(v),
-        )
-        .map(([k, v]) => [k, { avant: a.donnees[k] ?? null, apres: v }]),
-    );
+    const champs: Record<string, { avant: unknown; apres: unknown }> =
+      Object.fromEntries(
+        Object.entries(donnees)
+          .filter(
+            ([k, v]) =>
+              JSON.stringify(a.donnees[k] ?? null) !== JSON.stringify(v),
+          )
+          .map(([k, v]) => [k, { avant: a.donnees[k] ?? null, apres: v }]),
+      );
+    if (structureId && structureId !== a.structureId) {
+      const s = await this.structures.findOne({ where: { id: structureId } });
+      if (!s) throw new BadRequestException('Structure inconnue.');
+      // Un placement déjà en attente pour cette fiche : pas deux fois
+      const [deja] = await this.agents.query<{ id: number }[]>(
+        `SELECT id FROM modification_recensement
+          WHERE "agentId" = $1 AND etat = 'A_CONTROLER' AND champs ? 'STRUCTURE' LIMIT 1`,
+        [a.id],
+      );
+      if (!deja)
+        champs.STRUCTURE = { avant: a.structureId ?? null, apres: s.id };
+    }
     if (!Object.keys(champs).length)
       throw new BadRequestException(
         'La fiche a déjà ces valeurs : rien à proposer.',

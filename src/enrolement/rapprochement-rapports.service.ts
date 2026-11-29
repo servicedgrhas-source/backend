@@ -857,6 +857,7 @@ export class RapprochementRapportsService {
       'AGENT',
       lignes.map((l) => `L${l.id}`),
     );
+    const lieux = await this.lieuxDesLignes(rapport[0], lignes);
     const ajoutDe = (id: number) => {
       const p = ajouts.get(`L${id}`);
       return p
@@ -880,7 +881,11 @@ export class RapprochementRapportsService {
         miseAJour:
           rapport[0].usage === 'PLACEMENT' && l.agentId
             ? this.lisiblesComparaisons(
-                this.comparaisons(l, fiches.get(`P${l.agentId}`)),
+                this.comparaisons(
+                  l,
+                  fiches.get(`P${l.agentId}`),
+                  lieux.get(l.id),
+                ),
               )
             : [],
         proposition: l.propositionId
@@ -905,8 +910,30 @@ export class RapprochementRapportsService {
   private comparaisons(
     l: LigneRapportPersonnel,
     fiche?: { statut: string; nom: string; brutes: Record<string, unknown> },
+    lieu?: {
+      etat: string;
+      structureId: number | null;
+      nom: string | null;
+      actuelle: { id: number | null; nom: string | null };
+    },
   ): Comparaison[] {
     if (!fiche) return [];
+    // Le lieu de service : la structure de l'organigramme où l'état met la personne (29/11/2026)
+    let place: Comparaison | null = null;
+    if (lieu?.structureId && lieu.structureId !== lieu.actuelle.id)
+      place = {
+        rubrique: 'STRUCTURE',
+        base: lieu.actuelle.nom ?? '',
+        etat: lieu.nom ?? '',
+        structureId: lieu.structureId,
+        avis: lieu.etat === 'SURE' ? 'PRENDRE' : 'A_VOIR',
+        raison:
+          lieu.etat === 'SURE'
+            ? lieu.actuelle.id
+              ? `L’état la met dans une autre structure (écrit : « ${l.ecole ?? ''} ») : l’état est plus récent.`
+              : `Notre fiche n’est rattachée à aucune structure (écrit : « ${l.ecole ?? ''} »).`
+            : `Nom proche dans l’organigramme pour « ${l.ecole ?? ''} » : vérifiez que c’est la bonne structure.`,
+      };
     const agentEtat = ['FONCTIONNAIRE', 'CONTRACTUEL'].includes(fiche.statut);
     const r: (Comparaison | null)[] = [
       comparerNoms(
@@ -925,7 +952,55 @@ export class RapprochementRapportsService {
         ([k, v]) => comparerInfo(k, fiche.brutes[k], v),
       ),
     ];
-    return r.filter((x): x is Comparaison => !!x);
+    return [place, ...r].filter((x): x is Comparaison => !!x);
+  }
+
+  /** Pour les comparaisons : la structure de l'état et la structure actuelle de chaque ligne. */
+  private async lieuxDesLignes(
+    rapport: RapportPersonnel,
+    lignes: LigneRapportPersonnel[],
+  ) {
+    const r = new Map<
+      number,
+      {
+        etat: string;
+        structureId: number | null;
+        nom: string | null;
+        actuelle: { id: number | null; nom: string | null };
+      }
+    >();
+    if (!rapport.departementId || rapport.usage !== 'PLACEMENT') return r;
+    const { lieux, structures } = await this.lieuxDe(
+      rapport.departementId,
+      lignes,
+    );
+    const parLieu = new Map(lieux.map((x) => [x.lieu, x]));
+    const ids = lignes.map((l) => l.agentId).filter((x): x is number => !!x);
+    const actuelles = new Map(
+      (ids.length
+        ? await this.ds.query<
+            { id: number; s: number | null; nom: string | null }[]
+          >(
+            `SELECT a.id, a."structureId" AS s, st.nom FROM agent_recense a
+               LEFT JOIN structure st ON st.id = a."structureId" WHERE a.id = ANY($1)`,
+            [ids],
+          )
+        : []
+      ).map((x) => [x.id, x]),
+    );
+    const nomDe = new Map(structures.map((x) => [x.id, x.nom]));
+    for (const l of lignes) {
+      if (!l.agentId) continue;
+      const x = parLieu.get(l.ecole?.trim() ?? '');
+      const a = actuelles.get(l.agentId);
+      r.set(l.id, {
+        etat: x?.etat ?? 'A_CHOISIR',
+        structureId: x?.structureId ?? null,
+        nom: x?.structureId ? (nomDe.get(x.structureId) ?? null) : null,
+        actuelle: { id: a?.s ?? null, nom: a?.nom ?? null },
+      });
+    }
+    return r;
   }
 
   /** Les comparaisons pour l'écran : libellés et valeurs lisibles. */
@@ -941,9 +1016,18 @@ export class RapprochementRapportsService {
     return l.map((x) => ({
       rubrique: x.rubrique,
       libelle:
-        c.champs.find((y) => y.code === x.rubrique)?.libelle ?? x.rubrique,
-      base: texte(x.rubrique, x.base),
-      etat: texte(x.rubrique, x.etat),
+        x.rubrique === 'STRUCTURE'
+          ? 'Lieu de service (structure)'
+          : (c.champs.find((y) => y.code === x.rubrique)?.libelle ??
+            x.rubrique),
+      base:
+        x.rubrique === 'STRUCTURE'
+          ? enTexte(x.base)
+          : texte(x.rubrique, x.base),
+      etat:
+        x.rubrique === 'STRUCTURE'
+          ? enTexte(x.etat)
+          : texte(x.rubrique, x.etat),
       avis: x.avis,
       raison: x.raison,
     }));
@@ -973,6 +1057,7 @@ export class RapprochementRapportsService {
       ).map((x) => x.id),
     );
     const fiches = await this.fichesDe(lignes.filter((l) => l.agentId));
+    const lieux = await this.lieuxDesLignes(rapport, lignes);
     const RIEN =
       'Rien de nouveau : la fiche a déjà ce que donne l’état nominatif.';
     for (const l of lignes) {
@@ -992,7 +1077,11 @@ export class RapprochementRapportsService {
         erreur('Déjà proposée : en attente du contrôle des modifications.');
         continue;
       }
-      const comp = this.comparaisons(l, fiches.get(`P${l.agentId}`));
+      const comp = this.comparaisons(
+        l,
+        fiches.get(`P${l.agentId}`),
+        lieux.get(l.id),
+      );
       const retenues = comp.filter((x) =>
         choisies ? choisies.includes(x.rubrique) : x.avis === 'PRENDRE',
       );
@@ -1005,11 +1094,16 @@ export class RapprochementRapportsService {
         continue;
       }
       const donnees = Object.fromEntries(
-        retenues.map((x) => [
-          x.rubrique,
-          x.rubrique === 'MATRICULE_SOLDE' ? codeMatricule(x.etat) : x.etat,
-        ]),
+        retenues
+          .filter((x) => x.rubrique !== 'STRUCTURE')
+          .map((x) => [
+            x.rubrique,
+            x.rubrique === 'MATRICULE_SOLDE' ? codeMatricule(x.etat) : x.etat,
+          ]),
       );
+      const structureId = retenues.find(
+        (x) => x.rubrique === 'STRUCTURE',
+      )?.structureId;
       const source =
         `État nominatif ${rapport.anneeScolaire || ''} de la DDEPPSA ${rapport.departement ?? ''} (fichier « ${rapport.nomFichier} », n° ${l.numero ?? l.ordre})`
           .replace(/\s+/g, ' ')
@@ -1020,6 +1114,7 @@ export class RapprochementRapportsService {
           l.agentId,
           donnees,
           source,
+          structureId,
         );
         await repo.update(l.id, { propositionId: p.id });
         l.propositionId = p.id;
@@ -1938,25 +2033,11 @@ export class RapprochementRapportsService {
   }
 
   /**
-   * Où placer les personnes cochées : un groupe par lieu de service écrit dans le fichier, avec la
-   * structure de l'organigramme qui lui correspond — SÛRE (même nom, ou une seule structure de cette
-   * nature et de ce nom dans le département), PROBABLE (nom proche : à vérifier), ou à choisir. La
-   * personne qui place peut changer chaque choix avant de lancer.
+   * La structure de l'organigramme de chaque lieu de service écrit (un groupe par lieu) : SÛRE, PROBABLE
+   * (nom proche, nettement devant les autres) ou À CHOISIR ; et la structure actuelle des fiches.
    */
-  async placement(rapportId: number, ids?: number[]) {
-    const rapport = await this.rapportAvecDep(rapportId);
-    this.pourPlacer(rapport);
-    if (!rapport.departementId)
-      throw new BadRequestException(
-        'La DDEPPSA de ce rapport n’est pas connue : impossible de chercher ses structures.',
-      );
-    const toutes = await this.ds
-      .getRepository(LigneRapportPersonnel)
-      .find({ where: { rapportId } });
-    const lignes = ids?.length
-      ? toutes.filter((l) => ids.includes(l.id))
-      : toutes;
-    const structures = await this.structuresDe(rapport.departementId);
+  private async lieuxDe(dep: number, lignes: LigneRapportPersonnel[]) {
+    const structures = await this.structuresDe(dep);
     const index = new IndexStructures(structures);
     const plat = (s: unknown) =>
       normaliser(s)
@@ -2009,9 +2090,7 @@ export class RapprochementRapportsService {
       if (lieu) {
         const memeNom = parNom.get(plat(lieu)) ?? [];
         const trouve =
-          memeNom.length === 1
-            ? memeNom[0]
-            : index.trouver(lieu, rapport.departementId, cycle);
+          memeNom.length === 1 ? memeNom[0] : index.trouver(lieu, dep, cycle);
         if (trouve) {
           etat = 'SURE';
           structureId = trouve.id;
@@ -2054,6 +2133,32 @@ export class RapprochementRapportsService {
         candidats,
       };
     });
+    return { lieux, structures };
+  }
+
+  /**
+   * Où placer les personnes cochées : un groupe par lieu de service écrit dans le fichier, avec la
+   * structure de l'organigramme qui lui correspond — SÛRE (même nom, ou une seule structure de cette
+   * nature et de ce nom dans le département), PROBABLE (nom proche : à vérifier), ou à choisir. La
+   * personne qui place peut changer chaque choix avant de lancer.
+   */
+  async placement(rapportId: number, ids?: number[]) {
+    const rapport = await this.rapportAvecDep(rapportId);
+    this.pourPlacer(rapport);
+    if (!rapport.departementId)
+      throw new BadRequestException(
+        'La DDEPPSA de ce rapport n’est pas connue : impossible de chercher ses structures.',
+      );
+    const toutes = await this.ds
+      .getRepository(LigneRapportPersonnel)
+      .find({ where: { rapportId } });
+    const lignes = ids?.length
+      ? toutes.filter((l) => ids.includes(l.id))
+      : toutes;
+    const { lieux, structures } = await this.lieuxDe(
+      rapport.departementId,
+      lignes,
+    );
     const ORDRE = { A_CHOISIR: 0, PROBABLE: 1, SURE: 2 };
     lieux.sort(
       (a, b) =>
