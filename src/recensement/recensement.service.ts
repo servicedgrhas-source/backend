@@ -1225,6 +1225,49 @@ export class RecensementService {
   }
 
   /**
+   * Proposer de placer une fiche dans une structure (états nominatifs des DDEPPSA, 29/11/2026). La
+   * fiche ne change PAS : la proposition attend le contrôle des modifications ; validée, la fiche est
+   * rattachée à la structure (lieu de service, inspection, département suivent l'organigramme).
+   */
+  async proposerStructure(
+    u: UtilisateurConnecte,
+    agentId: number,
+    structureId: number,
+    source: string,
+  ) {
+    const a = await this.trouver(u, agentId);
+    if (a.structureId === structureId)
+      throw new BadRequestException('Déjà à sa place dans l’organigramme.');
+    const s = await this.structures.findOne({ where: { id: structureId } });
+    if (!s) throw new BadRequestException('Structure inconnue.');
+    const [deja] = await this.agents.query<{ id: number }[]>(
+      `SELECT id FROM modification_recensement
+        WHERE "agentId" = $1 AND etat = 'A_CONTROLER' AND champs ? 'STRUCTURE' LIMIT 1`,
+      [a.id],
+    );
+    if (deja)
+      throw new BadRequestException(
+        'Déjà proposée : un placement attend le contrôle des modifications.',
+      );
+    const m = await this.agents.manager.save(ModificationRecensement, {
+      agentId: a.id,
+      faitePar: auteurDe(u),
+      campagneId: await this.campagneOuverte(),
+      champs: { STRUCTURE: { avant: a.structureId ?? null, apres: s.id } },
+      proposition: true,
+      source: source.slice(0, 500),
+    });
+    await this.journal.log(
+      u,
+      'RECENSEMENT_PROPOSITION',
+      'agent_recense',
+      a.id,
+      { champs: ['STRUCTURE'], structure: s.nom, source },
+    );
+    return { id: m.id };
+  }
+
+  /**
    * Modifications faites au recensement qui attendent le contrôle, dans le périmètre du compte :
    * l'agent, qui a modifié et quand, et chaque rubrique avec son ancienne et sa nouvelle valeur.
    */
@@ -1358,13 +1401,25 @@ export class RecensementService {
       if (m.proposition && decision === 'VALIDER') {
         // Seules les rubriques encore telles qu'au moment de la proposition
         const donnees: Record<string, unknown> = {};
+        // Le placement dans une structure (états nominatifs des DDEPPSA, 29/11/2026) : seulement si
+        // la fiche est encore là où elle était quand on l'a proposé
+        let structureId: number | undefined;
         for (const [k, x] of Object.entries(m.champs))
-          if (eq(a.donnees[k], x.avant)) donnees[k] = x.apres;
+          if (k === 'STRUCTURE') {
+            if (eq(a.structureId, x.avant) && typeof x.apres === 'number')
+              structureId = x.apres;
+            else gardees++;
+          } else if (eq(a.donnees[k], x.avant)) donnees[k] = x.apres;
           else gardees++;
-        if (Object.keys(donnees).length)
+        const n =
+          Object.keys(donnees).length + (structureId !== undefined ? 1 : 0);
+        if (n)
           try {
-            await this.modifier(u, a.id, { donnees });
-            appliquees += Object.keys(donnees).length;
+            await this.modifier(u, a.id, {
+              ...(Object.keys(donnees).length ? { donnees } : {}),
+              ...(structureId !== undefined ? { structureId } : {}),
+            });
+            appliquees += n;
           } catch (e) {
             // Refusée (doublon, valeur…) : la proposition reste à contrôler
             erreurs.push({

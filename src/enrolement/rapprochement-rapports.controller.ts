@@ -175,6 +175,7 @@ export class RapprochementRapportsController {
       infos?: unknown;
       remplacer?: unknown;
       proposer?: unknown;
+      structures?: unknown;
     },
   ) {
     const ids = Array.isArray(b?.ids)
@@ -182,12 +183,35 @@ export class RapprochementRapportsController {
       : [];
     const liste = (v: unknown) =>
       Array.isArray(v) ? v.map(String).slice(0, 50) : undefined;
+    // PLACER : lieu de service écrit → structure choisie
+    const structures =
+      b?.structures && typeof b.structures === 'object'
+        ? Object.fromEntries(
+            Object.entries(b.structures as Record<string, unknown>)
+              .filter(([, v]) => Number.isInteger(v) && (v as number) > 0)
+              .slice(0, 5000)
+              .map(([k, v]) => [k.slice(0, 250), v as number]),
+          )
+        : undefined;
     return this.rap.lot(u, id, String(b?.action ?? ''), ids, {
       rubriques: liste(b?.rubriques),
       infos: liste(b?.infos),
       remplacer: b?.remplacer === true,
       proposer: b?.proposer === true,
+      structures,
     });
+  }
+
+  /** Où placer les personnes cochées : la structure de l'organigramme de chaque lieu écrit. */
+  @Post(':id/placement')
+  placement(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() b: { ids?: unknown },
+  ) {
+    const ids = Array.isArray(b?.ids)
+      ? b.ids.filter((x): x is number => Number.isInteger(x)).slice(0, 20000)
+      : undefined;
+    return this.rap.placement(id, ids);
   }
 
   /** Recopier dans la fiche du personnel les rubriques choisies du rapport. */

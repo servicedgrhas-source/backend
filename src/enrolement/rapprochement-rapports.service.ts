@@ -10,6 +10,7 @@ import type { UtilisateurConnecte } from '../auth/auth';
 import { enTexte, lireDate, normaliser } from '../common/texte';
 import { JournalService } from '../core/core.service';
 import { LigneRapportPersonnel, RapportPersonnel } from '../entities';
+import { IndexStructures } from '../recensement/rattachement';
 import { RecensementService } from '../recensement/recensement.service';
 import { lireValeur, valeurLisible } from '../recensement/valeurs';
 import { PropositionsBmService } from './propositions-bm.service';
@@ -1460,6 +1461,7 @@ export class RapprochementRapportsService {
       infos?: string[];
       remplacer?: boolean;
       proposer?: boolean;
+      structures?: Record<string, number>;
     } = {},
   ) {
     const deja = this.lotsEnCours.get(rapportId);
@@ -1479,6 +1481,8 @@ export class RapprochementRapportsService {
         'Rien de nouveau',
         'A déjà une fiche',
         'Type d’agent non écrit',
+        'Déjà à sa place',
+        'Pas de structure choisie',
       ];
       const ignorees = new Map<
         string,
@@ -1540,10 +1544,12 @@ export class RapprochementRapportsService {
       infos?: string[];
       remplacer?: boolean;
       proposer?: boolean;
+      structures?: Record<string, number>;
     } = {},
   ) {
     if (
       ![
+        'PLACER',
         'CONFIRMER',
         'AJOUTER',
         'ABSENT',
@@ -1634,6 +1640,16 @@ export class RapprochementRapportsService {
         );
       }
       confirmees = await this.confirmerTraitees(u, lignes);
+    } else if (action === 'PLACER') {
+      const r = await this.placerLignes(
+        u,
+        await this.rapportAvecDep(rapportId),
+        lignes,
+        options.structures ?? {},
+      );
+      faits = r.faits;
+      erreurs.push(...r.erreurs);
+      confirmees = await this.confirmerTraitees(u, lignes);
     } else if (action === 'PROPOSER_AJOUT') {
       const r = await this.propositions.proposerAgents(u, lignes);
       faits = r.faits;
@@ -1668,7 +1684,9 @@ export class RapprochementRapportsService {
         proposees,
         confirmees,
         erreurs: erreurs.length,
-        ...(action === 'PRENDRE_RAPPORT' ? { options } : {}),
+        ...(action === 'PRENDRE_RAPPORT' || action === 'PLACER'
+          ? { options }
+          : {}),
       },
     );
     // Confirmer ou déclarer absent ne change pas la recherche : seules les fiches touchées sont refaites
@@ -1679,6 +1697,230 @@ export class RapprochementRapportsService {
     )
       await this.rapprocher(rapportId, uniques);
     return { faits, proposees, confirmees, erreurs };
+  }
+
+  /* ------------------- Placement dans la structure écrite dans le fichier ------------------- */
+
+  /**
+   * Les structures du département du rapport (DDEPPSA, inspections, écoles), pour placer le
+   * personnel là où l'état nominatif le dit (29/11/2026, Pointe-Noire).
+   */
+  private async structuresDe(departementId: number) {
+    return this.ds.query<
+      {
+        id: number;
+        nom: string;
+        sigle: string;
+        type: string;
+        cycle: string | null;
+        departementId: number | null;
+        anciensNoms: string[] | null;
+        parent: string | null;
+      }[]
+    >(
+      `SELECT s.id, s.nom, coalesce(s.sigle, '') AS sigle, s.type, s.cycle, s."departementId", s."anciensNoms",
+              p.nom AS parent
+         FROM structure s LEFT JOIN structure p ON p.id = s."parentId"
+        WHERE s."departementId" = $1 AND s.actif AND s.type IN ('DDEPPSA', 'INSPECTION', 'ETABLISSEMENT')
+        ORDER BY s.type, s.nom`,
+      [departementId],
+    );
+  }
+
+  /**
+   * Où placer les personnes cochées : un groupe par lieu de service écrit dans le fichier, avec la
+   * structure de l'organigramme qui lui correspond — SÛRE (même nom, ou une seule structure de cette
+   * nature et de ce nom dans le département), PROBABLE (nom proche : à vérifier), ou à choisir. La
+   * personne qui place peut changer chaque choix avant de lancer.
+   */
+  async placement(rapportId: number, ids?: number[]) {
+    const rapport = await this.rapportAvecDep(rapportId);
+    if (!rapport.departementId)
+      throw new BadRequestException(
+        'La DDEPPSA de ce rapport n’est pas connue : impossible de chercher ses structures.',
+      );
+    const toutes = await this.ds
+      .getRepository(LigneRapportPersonnel)
+      .find({ where: { rapportId } });
+    const lignes = ids?.length
+      ? toutes.filter((l) => ids.includes(l.id))
+      : toutes;
+    const structures = await this.structuresDe(rapport.departementId);
+    const index = new IndexStructures(structures);
+    const plat = (s: unknown) =>
+      normaliser(s)
+        .replace(/[^A-Z0-9]+/g, ' ')
+        .trim();
+    const parNom = new Map<string, typeof structures>();
+    for (const s of structures)
+      for (const n of [s.nom, ...(s.anciensNoms ?? [])]) {
+        const k = plat(n);
+        parNom.set(k, [...(parNom.get(k) ?? []), s]);
+      }
+    const cles = structures
+      .filter((s) => s.type === 'ETABLISSEMENT')
+      .map((s) => ({ s, cle: cleEcole(s.nom) }))
+      .map((x) => ({ ...x, p: paires(x.cle) }));
+    // La structure de chaque fiche aujourd'hui (pour dire qui est déjà à sa place)
+    const agentIds = lignes
+      .map((l) => l.agentId)
+      .filter((x): x is number => !!x);
+    const ou = new Map(
+      (agentIds.length
+        ? await this.ds.query<{ id: number; s: number | null }[]>(
+            `SELECT id, "structureId" AS s FROM agent_recense WHERE id = ANY($1)`,
+            [agentIds],
+          )
+        : []
+      ).map((x) => [x.id, x.s]),
+    );
+    const groupes = new Map<string, LigneRapportPersonnel[]>();
+    for (const l of lignes) {
+      const k = l.ecole?.trim() ?? '';
+      groupes.set(k, [...(groupes.get(k) ?? []), l]);
+    }
+    const lieux = [...groupes.entries()].map(([lieu, ls]) => {
+      const cycles = ls.map((l) => l.cycle).filter(Boolean);
+      const cycle =
+        cycles.sort(
+          (a, b) =>
+            cycles.filter((x) => x === b).length -
+            cycles.filter((x) => x === a).length,
+        )[0] ?? null;
+      let etat: 'SURE' | 'PROBABLE' | 'A_CHOISIR' = 'A_CHOISIR';
+      let structureId: number | null = null;
+      let candidats: {
+        id: number;
+        nom: string;
+        parent: string | null;
+        r: number;
+      }[] = [];
+      if (lieu) {
+        const memeNom = parNom.get(plat(lieu)) ?? [];
+        const trouve =
+          memeNom.length === 1
+            ? memeNom[0]
+            : index.trouver(lieu, rapport.departementId, cycle);
+        if (trouve) {
+          etat = 'SURE';
+          structureId = trouve.id;
+        } else {
+          const cle = cleEcole(lieu);
+          const p = paires(cle);
+          candidats = cles
+            .filter((x) => !cycle || !x.s.cycle || x.s.cycle === cycle)
+            .map((x) => ({
+              id: x.s.id,
+              nom: x.s.nom,
+              parent: x.s.parent,
+              r: +ressemblance(cle, x.cle, p, x.p).toFixed(2),
+            }))
+            .filter((x) => x.r >= 0.6)
+            .sort((a, b) => b.r - a.r)
+            .slice(0, 4);
+          // Un nom proche nettement devant les autres : proposé (à vérifier) ; deux écoles aussi
+          // proches (doublon de l'organigramme, « A » / « B »…) : rien n'est choisi d'office
+          if (
+            candidats.length === 1 ||
+            (candidats.length > 1 && candidats[0].r - candidats[1].r >= 0.1)
+          ) {
+            etat = 'PROBABLE';
+            structureId = candidats[0].id;
+          }
+        }
+      }
+      return {
+        lieu,
+        cycle,
+        lignes: ls.length,
+        avecFiche: ls.filter((l) => l.agentId).length,
+        // La structure actuelle de chaque fiche, pour compter celles déjà à leur place
+        fiches: ls
+          .filter((l) => l.agentId)
+          .map((l) => ou.get(l.agentId!) ?? null),
+        etat,
+        structureId,
+        candidats,
+      };
+    });
+    const ORDRE = { A_CHOISIR: 0, PROBABLE: 1, SURE: 2 };
+    lieux.sort(
+      (a, b) =>
+        ORDRE[a.etat] - ORDRE[b.etat] || a.lieu.localeCompare(b.lieu, 'fr'),
+    );
+    return {
+      departement: rapport.departement,
+      lieux,
+      structures: structures.map((s) => ({
+        id: s.id,
+        nom: s.nom,
+        type: s.type,
+        cycle: s.cycle,
+        parent: s.parent,
+      })),
+    };
+  }
+
+  /**
+   * Placer les personnes cochées dans la structure choisie pour leur lieu de service écrit : pour
+   * chaque fiche du personnel, une PROPOSITION part au contrôle des modifications (la fiche ne change
+   * que s'il valide ; volet Banque mondiale, DG 17/11/2026). Une fiche déjà à sa place, seulement
+   * probable, ou déjà en attente d'un placement est laissée de côté.
+   */
+  private async placerLignes(
+    u: UtilisateurConnecte,
+    rapport: RapportPersonnel & { departement: string | null },
+    lignes: LigneRapportPersonnel[],
+    choix: Record<string, number>,
+  ) {
+    const erreurs: { ligneId: number; nom: string; message: string }[] = [];
+    let faits = 0;
+    if (!rapport.departementId)
+      throw new BadRequestException(
+        'La DDEPPSA de ce rapport n’est pas connue : impossible de placer.',
+      );
+    const permises = new Set(
+      (await this.structuresDe(rapport.departementId)).map((s) => s.id),
+    );
+    for (const l of lignes) {
+      const erreur = (message: string) =>
+        erreurs.push({ ligneId: l.id, nom: l.nomComplet, message });
+      if (!l.agentId) {
+        erreur('Pas de fiche dans la base du personnel.');
+        continue;
+      }
+      if (l.resultat === 'PROBABLE' && !l.decision) {
+        erreur(
+          'Fiche seulement probable : confirmez d’abord que c’est la bonne personne.',
+        );
+        continue;
+      }
+      const lieu = l.ecole?.trim() ?? '';
+      const sid = choix[lieu];
+      if (!sid) {
+        erreur(
+          `Pas de structure choisie pour « ${lieu || 'lieu non écrit'} ».`,
+        );
+        continue;
+      }
+      if (!permises.has(sid)) {
+        erreur(
+          'Structure hors du département du rapport : choisissez-en une de la DDEPPSA.',
+        );
+        continue;
+      }
+      const source =
+        `État nominatif ${rapport.anneeScolaire || ''} de la DDEPPSA ${rapport.departement ?? ''} (fichier « ${rapport.nomFichier} », n° ${l.numero ?? l.ordre}) : « ${lieu} »`
+          .replace(/\s+/g, ' ')
+          .trim();
+      try {
+        await this.recensement.proposerStructure(u, l.agentId, sid, source);
+        faits++;
+      } catch (e) {
+        erreur((e as Error).message);
+      }
+    }
+    return { faits, erreurs };
   }
 
   /**
