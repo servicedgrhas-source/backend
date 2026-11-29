@@ -14,6 +14,13 @@ import { IndexStructures } from '../recensement/rattachement';
 import { RecensementService } from '../recensement/recensement.service';
 import { lireValeur, valeurLisible } from '../recensement/valeurs';
 import { PropositionsBmService } from './propositions-bm.service';
+import {
+  type Comparaison,
+  comparerInfo,
+  comparerMatricule,
+  comparerNaissance,
+  comparerNoms,
+} from './stabilisation-regles';
 import { cleEcole, paires, ressemblance } from './effectifs-ecoles-regles';
 import {
   codeMatricule,
@@ -326,7 +333,7 @@ export class RapprochementRapportsService {
     u: UtilisateurConnecte,
     contenu: Buffer,
     nomFichier: string,
-    p: { departementId?: number; anneeScolaire?: string },
+    p: { departementId?: number; anneeScolaire?: string; usage?: string },
   ) {
     const lues = await this.lireFichier(contenu);
     const deps = await this.ds.query<{ id: number; nom: string }[]>(
@@ -349,6 +356,7 @@ export class RapprochementRapportsService {
           nomFichier: nomFichier.slice(0, 200),
           lignes: lues.length,
           importePar: u.nom,
+          usage: p.usage === 'PLACEMENT' ? 'PLACEMENT' : 'BANQUE_MONDIALE',
         }),
       );
       const repo = em.getRepository(LigneRapportPersonnel);
@@ -394,6 +402,7 @@ export class RapprochementRapportsService {
         fichier: nomFichier,
         lignes: lues.length,
         departementId,
+        usage: p.usage === 'PLACEMENT' ? 'PLACEMENT' : 'BANQUE_MONDIALE',
       },
     );
     await this.rapprocher(id);
@@ -791,7 +800,8 @@ export class RapprochementRapportsService {
   /* ---------------------------------- Lecture ---------------------------------- */
 
   /** Les rapports importés, avec leurs résultats. */
-  async liste() {
+  /** Les rapports d'une page : BANQUE_MONDIALE (rapprochement) ou PLACEMENT (placer le personnel). */
+  async liste(usage = 'BANQUE_MONDIALE') {
     return this.ds.query<unknown[]>(
       `SELECT r.id, r."departementId", d.nom AS departement, r."anneeScolaire", r."nomFichier", r.lignes,
               r."importePar", r."importeLe", r."calculeLe",
@@ -803,8 +813,10 @@ export class RapprochementRapportsService {
          FROM rapport_personnel r
          LEFT JOIN departement d ON d.id = r."departementId"
          LEFT JOIN ligne_rapport_personnel l ON l."rapportId" = r.id
+        WHERE r."usage" = $1
         GROUP BY r.id, d.nom
         ORDER BY r."importeLe" DESC`,
+      [usage],
     );
   }
 
@@ -864,6 +876,13 @@ export class RapprochementRapportsService {
           ),
         ),
         propositionAjout: ajoutDe(l.id),
+        // Stabilisation : ce que l'état nominatif changerait dans la fiche, rubrique par rubrique
+        miseAJour:
+          rapport[0].usage === 'PLACEMENT' && l.agentId
+            ? this.lisiblesComparaisons(
+                this.comparaisons(l, fiches.get(`P${l.agentId}`)),
+              )
+            : [],
         proposition: l.propositionId
           ? (propositions.get(l.propositionId) ?? null)
           : null,
@@ -876,6 +895,165 @@ export class RapprochementRapportsService {
         ),
       })),
     };
+  }
+
+  /**
+   * Stabilisation des bases (29/11/2026) : chaque rubrique de la fiche comparée à l'état nominatif,
+   * avec l'avis (prendre l'état, garder notre fiche, à voir) et sa raison. L'état est plus récent,
+   * mais une année seule, un nom abrégé ou une date impossible ne remplacent pas ce qui est juste.
+   */
+  private comparaisons(
+    l: LigneRapportPersonnel,
+    fiche?: { statut: string; nom: string; brutes: Record<string, unknown> },
+  ): Comparaison[] {
+    if (!fiche) return [];
+    const agentEtat = ['FONCTIONNAIRE', 'CONTRACTUEL'].includes(fiche.statut);
+    const r: (Comparaison | null)[] = [
+      comparerNoms(
+        enTexte(fiche.brutes.NOMS_PRENOMS ?? fiche.nom),
+        l.nomComplet,
+      ),
+      comparerNaissance(
+        fiche.brutes.DATE_NAISSANCE,
+        l.dateNaissance,
+        l.anneeNaissance,
+      ),
+      agentEtat || fiche.brutes.MATRICULE_SOLDE
+        ? comparerMatricule(fiche.brutes.MATRICULE_SOLDE, l.matricule)
+        : null,
+      ...Object.entries(this.infosDeLigne(l, fiche).valeursInfos).map(
+        ([k, v]) => comparerInfo(k, fiche.brutes[k], v),
+      ),
+    ];
+    return r.filter((x): x is Comparaison => !!x);
+  }
+
+  /** Les comparaisons pour l'écran : libellés et valeurs lisibles. */
+  private lisiblesComparaisons(l: Comparaison[]) {
+    const c = this.recensement.config.get();
+    const texte = (k: string, v: unknown) => {
+      if (v === null || v === undefined || v === '') return '';
+      if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v))
+        return v.split('-').reverse().join('/');
+      const ch = c.champs.find((x) => x.code === k);
+      return ch ? valeurLisible(ch, v) : enTexte(v);
+    };
+    return l.map((x) => ({
+      rubrique: x.rubrique,
+      libelle:
+        c.champs.find((y) => y.code === x.rubrique)?.libelle ?? x.rubrique,
+      base: texte(x.rubrique, x.base),
+      etat: texte(x.rubrique, x.etat),
+      avis: x.avis,
+      raison: x.raison,
+    }));
+  }
+
+  /**
+   * Mettre les fiches à jour par l'état nominatif (stabilisation, 29/11/2026) : pour chaque fiche du
+   * personnel, une proposition part au contrôle des modifications avec les rubriques « à prendre »
+   * (d'office), ou celles choisies à l'écran pour une personne (les « à voir » cochées).
+   */
+  private async mettreAJourLignes(
+    u: UtilisateurConnecte,
+    rapport: RapportPersonnel & { departement: string | null },
+    lignes: LigneRapportPersonnel[],
+    choisies?: string[],
+  ) {
+    this.pourPlacer(rapport);
+    const repo = this.ds.getRepository(LigneRapportPersonnel);
+    const erreurs: { ligneId: number; nom: string; message: string }[] = [];
+    let faits = 0;
+    const enCours = new Set(
+      (
+        await this.ds.query<{ id: number }[]>(
+          `SELECT id FROM modification_recensement WHERE id = ANY($1) AND etat = 'A_CONTROLER'`,
+          [lignes.map((l) => l.propositionId).filter((x): x is number => !!x)],
+        )
+      ).map((x) => x.id),
+    );
+    const fiches = await this.fichesDe(lignes.filter((l) => l.agentId));
+    const RIEN =
+      'Rien de nouveau : la fiche a déjà ce que donne l’état nominatif.';
+    for (const l of lignes) {
+      const erreur = (message: string) =>
+        erreurs.push({ ligneId: l.id, nom: l.nomComplet, message });
+      if (!l.agentId) {
+        erreur('Pas de fiche dans la base du personnel.');
+        continue;
+      }
+      if (l.resultat === 'PROBABLE' && !l.decision) {
+        erreur(
+          'Fiche seulement probable : confirmez d’abord que c’est la bonne personne.',
+        );
+        continue;
+      }
+      if (l.propositionId && enCours.has(l.propositionId)) {
+        erreur('Déjà proposée : en attente du contrôle des modifications.');
+        continue;
+      }
+      const comp = this.comparaisons(l, fiches.get(`P${l.agentId}`));
+      const retenues = comp.filter((x) =>
+        choisies ? choisies.includes(x.rubrique) : x.avis === 'PRENDRE',
+      );
+      if (!retenues.length) {
+        erreur(
+          comp.some((x) => x.avis === 'A_VOIR')
+            ? 'Rien de sûr à prendre : des rubriques sont « à voir », choisissez-les sur la fiche.'
+            : RIEN,
+        );
+        continue;
+      }
+      const donnees = Object.fromEntries(
+        retenues.map((x) => [
+          x.rubrique,
+          x.rubrique === 'MATRICULE_SOLDE' ? codeMatricule(x.etat) : x.etat,
+        ]),
+      );
+      const source =
+        `État nominatif ${rapport.anneeScolaire || ''} de la DDEPPSA ${rapport.departement ?? ''} (fichier « ${rapport.nomFichier} », n° ${l.numero ?? l.ordre})`
+          .replace(/\s+/g, ' ')
+          .trim();
+      try {
+        const p = await this.recensement.proposer(
+          u,
+          l.agentId,
+          donnees,
+          source,
+        );
+        await repo.update(l.id, { propositionId: p.id });
+        l.propositionId = p.id;
+        faits++;
+      } catch (e) {
+        const m = (e as Error).message;
+        erreur(m.startsWith('La fiche a déjà') ? RIEN : m);
+      }
+    }
+    return { faits, erreurs };
+  }
+
+  /** Une personne : mettre sa fiche à jour avec les rubriques choisies (dont les « à voir » cochées). */
+  async mettreAJour(
+    u: UtilisateurConnecte,
+    ligneId: number,
+    rubriques: string[],
+  ) {
+    const repo = this.ds.getRepository(LigneRapportPersonnel);
+    const l = await repo.findOne({ where: { id: ligneId } });
+    if (!l) throw new NotFoundException('Ligne introuvable.');
+    if (!rubriques.length)
+      throw new BadRequestException(
+        'Cochez au moins une rubrique à mettre à jour.',
+      );
+    const r = await this.mettreAJourLignes(
+      u,
+      await this.rapportAvecDep(l.rapportId),
+      [l],
+      rubriques,
+    );
+    if (r.erreurs.length) throw new BadRequestException(r.erreurs[0].message);
+    await this.confirmerTraitees(u, [l]);
+    return { ok: true };
   }
 
   /** Valeurs de fiche (codes) → texte lisible (« CELIBATAIRE » → « Célibataire »). */
@@ -1006,14 +1184,27 @@ export class RapprochementRapportsService {
                   WHERE e.key = ANY($2)) AS brutes
            FROM agent_recense a LEFT JOIN departement d ON d.id = a."departementId"
            LEFT JOIN structure s ON s.id = a."structureId" WHERE a.id = ANY($1)`,
-        [ids, Object.keys(INFOS_BOTTIN)],
+        // + le nom, la date de naissance et le matricule tels que dans la fiche (stabilisation)
+        [
+          ids,
+          [
+            ...Object.keys(INFOS_BOTTIN),
+            'NOMS_PRENOMS',
+            'DATE_NAISSANCE',
+            'MATRICULE_SOLDE',
+          ],
+        ],
       )) {
         const { brutes, ...x } = a;
         m.set(`P${a.id}`, {
           type: 'PERSONNEL',
           etat: null,
           ...x,
-          infos: this.lisibles(brutes ?? {}),
+          infos: this.lisibles(
+            Object.fromEntries(
+              Object.entries(brutes ?? {}).filter(([k]) => k in INFOS_BOTTIN),
+            ),
+          ),
           brutes: brutes ?? {},
         });
       }
@@ -1483,6 +1674,7 @@ export class RapprochementRapportsService {
         'Type d’agent non écrit',
         'Déjà à sa place',
         'Pas de structure choisie',
+        'Rien de sûr à prendre',
       ];
       const ignorees = new Map<
         string,
@@ -1550,6 +1742,7 @@ export class RapprochementRapportsService {
     if (
       ![
         'PLACER',
+        'METTRE_A_JOUR',
         'CONFIRMER',
         'AJOUTER',
         'ABSENT',
@@ -1640,6 +1833,15 @@ export class RapprochementRapportsService {
         );
       }
       confirmees = await this.confirmerTraitees(u, lignes);
+    } else if (action === 'METTRE_A_JOUR') {
+      const r = await this.mettreAJourLignes(
+        u,
+        await this.rapportAvecDep(rapportId),
+        lignes,
+      );
+      faits = r.faits;
+      erreurs.push(...r.erreurs);
+      confirmees = await this.confirmerTraitees(u, lignes);
     } else if (action === 'PLACER') {
       const r = await this.placerLignes(
         u,
@@ -1701,6 +1903,14 @@ export class RapprochementRapportsService {
 
   /* ------------------- Placement dans la structure écrite dans le fichier ------------------- */
 
+  /** Le placement ne vaut que pour un état importé dans « États nominatifs (ajouter, mettre à jour, placer) ». */
+  private pourPlacer(rapport: RapportPersonnel) {
+    if (rapport.usage !== 'PLACEMENT')
+      throw new BadRequestException(
+        'Cet état a été importé pour la Banque mondiale : pour la base du personnel, importez-le dans Base du personnel › États nominatifs (ajouter, mettre à jour, placer).',
+      );
+  }
+
   /**
    * Les structures du département du rapport (DDEPPSA, inspections, écoles), pour placer le
    * personnel là où l'état nominatif le dit (29/11/2026, Pointe-Noire).
@@ -1735,6 +1945,7 @@ export class RapprochementRapportsService {
    */
   async placement(rapportId: number, ids?: number[]) {
     const rapport = await this.rapportAvecDep(rapportId);
+    this.pourPlacer(rapport);
     if (!rapport.departementId)
       throw new BadRequestException(
         'La DDEPPSA de ce rapport n’est pas connue : impossible de chercher ses structures.',
@@ -1875,6 +2086,7 @@ export class RapprochementRapportsService {
   ) {
     const erreurs: { ligneId: number; nom: string; message: string }[] = [];
     let faits = 0;
+    this.pourPlacer(rapport);
     if (!rapport.departementId)
       throw new BadRequestException(
         'La DDEPPSA de ce rapport n’est pas connue : impossible de placer.',

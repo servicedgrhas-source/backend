@@ -852,6 +852,8 @@ export class RapportPersonnel {
   @CreateDateColumn() importeLe: Date;
   /** Dernier rapprochement avec la base. */
   @Column({ type: 'timestamp', nullable: true }) calculeLe: Date | null;
+  /** BANQUE_MONDIALE (rapprochement des rapports) ou PLACEMENT (placer le personnel) : chaque page les siens. */
+  @Column({ default: 'BANQUE_MONDIALE' }) usage: string;
 }
 
 /**

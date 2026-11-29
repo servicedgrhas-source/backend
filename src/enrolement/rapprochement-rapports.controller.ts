@@ -44,9 +44,12 @@ const EXCEL =
 export class RapprochementRapportsController {
   constructor(private readonly rap: RapprochementRapportsService) {}
 
+  /** Les rapports de la page : ?usage=PLACEMENT (placer le personnel), sinon ceux de la Banque mondiale. */
   @Get()
-  liste() {
-    return this.rap.liste();
+  liste(@Query('usage') usage?: string) {
+    return this.rap.liste(
+      usage === 'PLACEMENT' ? 'PLACEMENT' : 'BANQUE_MONDIALE',
+    );
   }
 
   /** Le modèle Excel à remplir. */
@@ -85,6 +88,7 @@ export class RapprochementRapportsController {
     return this.rap.importer(u, fichier.buffer, nom, {
       departementId: Number.isInteger(dep) && dep > 0 ? dep : undefined,
       anneeScolaire: b.anneeScolaire,
+      usage: b.usage,
     });
   }
 
@@ -212,6 +216,20 @@ export class RapprochementRapportsController {
       ? b.ids.filter((x): x is number => Number.isInteger(x)).slice(0, 20000)
       : undefined;
     return this.rap.placement(id, ids);
+  }
+
+  /** Stabilisation : proposer la mise à jour d'une fiche avec les rubriques choisies de l'état. */
+  @Post('lignes/:id/mettre-a-jour')
+  mettreAJour(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() b: { rubriques?: unknown },
+  ) {
+    return this.rap.mettreAJour(
+      u,
+      id,
+      Array.isArray(b?.rubriques) ? b.rubriques.map(String).slice(0, 40) : [],
+    );
   }
 
   /** Recopier dans la fiche du personnel les rubriques choisies du rapport. */
