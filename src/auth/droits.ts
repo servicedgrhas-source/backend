@@ -121,6 +121,8 @@ export const RUBRIQUES_API: Record<string, string[]> = {
   '/enrolement/suivi-integration': ['enrolement/suivi-integration'],
   '/enrolement/effectifs-ecoles': ['enrolement/effectifs-ecoles'],
   '/enrolement/rapprochement-rapports': ['enrolement/rapprochement-rapports'],
+  // Base du personnel › Placer le personnel d'un état nominatif : les mêmes rapports (29/11/2026)
+  '/personnel/etats-nominatifs': ['enrolement/rapprochement-rapports'],
   '/enrolement/mise-en-route': ['enrolement/mises-en-route'],
   '/enrolement/regularisations': ['enrolement/regularisations'],
   '/enrolement/tableau': ['enrolement/tableau', 'enrolement/guide'],
