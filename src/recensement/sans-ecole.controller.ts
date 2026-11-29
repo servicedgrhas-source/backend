@@ -8,7 +8,7 @@ import {
 } from '../auth/auth';
 import { SansEcoleService } from './sans-ecole.service';
 
-/** Agents sans école : lieux écrits à rattacher, lieux écrits qui contredisent l'école. */
+/** Lieu de service : lieux écrits à rattacher, lieux écrits qui contredisent la structure. */
 @Roles(...ROLES_TRAITEMENT)
 @Controller('recensement/sans-ecole')
 export class SansEcoleController {
@@ -67,6 +67,7 @@ export class SansEcoleController {
       aligner?: unknown;
       detacher?: unknown;
       deplacer?: unknown;
+      sur?: unknown;
     },
   ) {
     const paires = (v: unknown) =>
@@ -108,6 +109,7 @@ export class SansEcoleController {
       aligner,
       detacher: textes(corps?.detacher),
       deplacer: paires(corps?.deplacer),
+      sur: corps?.sur === true,
     });
   }
 }

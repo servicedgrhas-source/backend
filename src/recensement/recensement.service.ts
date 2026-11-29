@@ -1,3 +1,4 @@
+import { lieuDeLaStructure } from './lieu-service';
 import { CampagnesRecensementService } from './campagnes-recensement.service';
 import {
   BadRequestException,
@@ -842,14 +843,10 @@ export class RecensementService {
     const c = this.config.get();
     const existe = (code: string) =>
       c.champs.some((x) => x.code === code && x.actif);
-    // « DDEPPSA Pool » plutôt que le nom développé de la direction départementale (DG, 24/10/2026)
-    if (s.type === 'DDEPPSA') d.LIEU_SERVICE = s.sigle || s.nom;
-    else if (
-      ['ETABLISSEMENT', 'INSPECTION', 'SERVICE', 'DIRECTION_CENTRALE'].includes(
-        s.type,
-      )
-    )
-      d.LIEU_SERVICE = s.nom;
+    // Le lieu de service est la structure, quelle qu'elle soit (29/11/2026) ; « DDEPPSA Pool » plutôt
+    // que le nom développé de la direction départementale (DG, 24/10/2026). La base fait de même
+    // pour tout enregistrement (déclencheur lieu_suit_structure).
+    d.LIEU_SERVICE = lieuDeLaStructure(s);
     let insp: Structure | null = s.type === 'INSPECTION' ? s : null;
     if (!insp && s.parentId) {
       const parent = await this.structures.findOne({
@@ -957,7 +954,11 @@ export class RecensementService {
     if (!col.nomComplet)
       throw new BadRequestException('Écrivez les noms et prénoms de l’agent.');
     const r = await this.rattachement(u, p, dto.structureId, col.departementId);
+    // Un lieu écrit à la création est laissé à la base : s'il contredit la structure, il est gardé à
+    // trancher (déclencheur lieu_suit_structure), et le lieu de service devient le nom de la structure
+    const lieuEcrit = donnees.LIEU_SERVICE;
     await this.completerDepuisStructure(donnees, r.structure);
+    if (r.structure && !estVide(lieuEcrit)) donnees.LIEU_SERVICE = lieuEcrit;
     if (r.departementId && !donnees.DEPARTEMENT) {
       const d = (await this.departements()).parId.get(r.departementId);
       if (d) donnees.DEPARTEMENT = d.code;
@@ -996,6 +997,15 @@ export class RecensementService {
     enr.numeroFiche = numeroFiche(enr.id);
     await this.agents.update(enr.id, { numeroFiche: enr.numeroFiche });
     if (!enr.structureId) await this.rattacherAutomatiquement([enr.id]);
+    else {
+      // (le lieu de service tel que la base l'a écrit : le nom de la structure)
+      const [relu] = await this.agents.query<
+        { donnees: Record<string, unknown>; lieuEcrit: string | null }[]
+      >(`SELECT donnees, "lieuEcrit" FROM agent_recense WHERE id = $1`, [
+        enr.id,
+      ]);
+      if (relu) Object.assign(enr, relu);
+    }
     await this.journal.log(u, 'RECENSEMENT_CREATION', 'agent_recense', enr.id, {
       nom: enr.nomComplet,
       numero: enr.numeroFiche,

@@ -1685,6 +1685,13 @@ export class AgentRecense {
   /** Dernières valeurs reçues d'un autre module (registre des volontaires…) : une rubrique les suit tant qu'elle n'a pas été corrigée. */
   @Column({ type: 'jsonb', default: {} }) liaison: Record<string, unknown>;
   @Column({ type: 'jsonb', default: {} }) donnees: Record<string, unknown>;
+  /**
+   * Lieu de service écrit qui contredit la structure de rattachement (ancien texte, import, état
+   * nominatif), gardé pour être tranché dans « Lieu de service » ; sinon null. Le lieu de service
+   * lui-même (donnees.LIEU_SERVICE) est toujours le nom de la structure : déclencheur
+   * lieu_suit_structure (migration LieuSuitLaStructure, 29/11/2026).
+   */
+  @Column({ type: 'varchar', nullable: true }) lieuEcrit: string | null;
   /** Ce qui manque ou est à vérifier, recalculé à chaque enregistrement et à chaque changement de la configuration. */
   @Column({ type: 'jsonb', default: {} }) manques: {
     champs?: string[];

@@ -22,7 +22,11 @@ const BUREAU = 'BUREAU';
 const SERVICE_DGRHAS = 'SERVICE_DGRHAS';
 
 const bureauxDaaf = (p: string): Noeud[] => [
-  [`${p}-SAARH`, 'Service des affaires administratives et des ressources humaines', SERVICE],
+  [
+    `${p}-SAARH`,
+    'Service des affaires administratives et des ressources humaines',
+    SERVICE,
+  ],
   [`${p}-SFM`, 'Service des finances et du matériel', SERVICE],
   [`${p}-SAD`, 'Service des archives et de la documentation', SERVICE],
 ];
@@ -30,14 +34,31 @@ const bureauxDaaf = (p: string): Noeud[] => [
 /** Parent (sigles possibles : en ligne d'abord, puis la base d'essai) → structures à ajouter. */
 const AJOUTS: [string[], Noeud[], string[]?][] = [
   // Cabinet : direction de la lutte contre la fraude (décret 2017-514, art. 15)
-  [['DLCFMS'], [['DLCFMS-SGRI', 'Service de la gestion des risques informatiques', SERVICE]]],
+  [
+    ['DLCFMS'],
+    [
+      [
+        'DLCFMS-SGRI',
+        'Service de la gestion des risques informatiques',
+        SERVICE,
+      ],
+    ],
+  ],
   // DGEB (décret 2017-516 ; arrêté 15188 du 3/10/2013)
   [
     ['SD-DGEB', 'DGEB-SD'],
     [
       ['DGEB-BCAD', 'Bureau du courrier arrivée et départ', BUREAU],
-      ['DGEB-BCPP', 'Bureau de la coordination, de la planification et de la programmation des activités de la direction générale', BUREAU],
-      ['DGEB-BSR', 'Bureau de la saisie et de la reprographie des documents administratifs', BUREAU],
+      [
+        'DGEB-BCPP',
+        'Bureau de la coordination, de la planification et de la programmation des activités de la direction générale',
+        BUREAU,
+      ],
+      [
+        'DGEB-BSR',
+        'Bureau de la saisie et de la reprographie des documents administratifs',
+        BUREAU,
+      ],
     ],
   ],
   ...(['DEDP', 'DENP'] as const).map((d): [string[], Noeud[]] => [
@@ -49,9 +70,25 @@ const AJOUTS: [string[], Noeud[], string[]?][] = [
         SERVICE,
         [
           [`${d}-SP-BEF`, 'Bureau de l’encadrement et de la formation', BUREAU],
-          [`${d}-SP-BASD`, 'Bureau des analyses et synthèses des documents', BUREAU],
-          [`${d}-SP-BERPE`, 'Bureau des études, de la recherche et des projets éducatifs', BUREAU],
-          ...(d === 'DENP' ? [[`${d}-SP-BSS`, 'Bureau du suivi de la scolarité', BUREAU] as Noeud] : []),
+          [
+            `${d}-SP-BASD`,
+            'Bureau des analyses et synthèses des documents',
+            BUREAU,
+          ],
+          [
+            `${d}-SP-BERPE`,
+            'Bureau des études, de la recherche et des projets éducatifs',
+            BUREAU,
+          ],
+          ...(d === 'DENP'
+            ? [
+                [
+                  `${d}-SP-BSS`,
+                  'Bureau du suivi de la scolarité',
+                  BUREAU,
+                ] as Noeud,
+              ]
+            : []),
         ],
       ],
       [
@@ -59,8 +96,16 @@ const AJOUTS: [string[], Noeud[], string[]?][] = [
         'Service de l’évaluation',
         SERVICE,
         [
-          [`${d}-SE-BSAPA`, 'Bureau du suivi des activités pédagogiques et des apprentissages', BUREAU],
-          [`${d}-SE-BSEPE`, 'Bureau du suivi de l’exécution des programmes d’enseignement', BUREAU],
+          [
+            `${d}-SE-BSAPA`,
+            'Bureau du suivi des activités pédagogiques et des apprentissages',
+            BUREAU,
+          ],
+          [
+            `${d}-SE-BSEPE`,
+            'Bureau du suivi de l’exécution des programmes d’enseignement',
+            BUREAU,
+          ],
           [`${d}-SE-BS`, 'Bureau des statistiques', BUREAU],
         ],
       ],
@@ -75,7 +120,11 @@ const AJOUTS: [string[], Noeud[], string[]?][] = [
         SERVICE,
         [
           ['DAAF-DGEB-BPC', 'Bureau du personnel et du contentieux', BUREAU],
-          ['DAAF-DGEB-BSP', 'Bureau des statistiques et de la planification', BUREAU],
+          [
+            'DAAF-DGEB-BSP',
+            'Bureau des statistiques et de la planification',
+            BUREAU,
+          ],
         ],
       ],
       [
@@ -109,10 +158,22 @@ const AJOUTS: [string[], Noeud[], string[]?][] = [
   [
     ['DOOS'],
     [
-      ['DOOS-SOSS', 'Service de l’orientation scolaire et de la scolarité', SERVICE],
+      [
+        'DOOS-SOSS',
+        'Service de l’orientation scolaire et de la scolarité',
+        SERVICE,
+      ],
       ['DOOS-SBAS', 'Service des bourses et aides scolaires', SERVICE],
-      ['DOOS-SACS', 'Service des activités culturelles et sportives, des loisirs et des activités productives', SERVICE],
-      ['DOOS-SHAS', 'Service de l’hygiène, de l’assainissement et du suivi sanitaire en milieu scolaire', SERVICE],
+      [
+        'DOOS-SACS',
+        'Service des activités culturelles et sportives, des loisirs et des activités productives',
+        SERVICE,
+      ],
+      [
+        'DOOS-SHAS',
+        'Service de l’hygiène, de l’assainissement et du suivi sanitaire en milieu scolaire',
+        SERVICE,
+      ],
     ],
   ],
   [['DAAF-DGES', 'DGES-DAAF'], bureauxDaaf('DAAF-DGES')],
@@ -121,7 +182,11 @@ const AJOUTS: [string[], Noeud[], string[]?][] = [
     ['DENFES'],
     [
       ['DENFES-SENF', 'Service de l’éducation non formelle', SERVICE],
-      ['DENFES-SAPEQ', 'Service de l’alphabétisation professionnalisante et de l’éducation qualifiante', SERVICE],
+      [
+        'DENFES-SAPEQ',
+        'Service de l’alphabétisation professionnalisante et de l’éducation qualifiante',
+        SERVICE,
+      ],
     ],
   ],
   [
@@ -133,13 +198,41 @@ const AJOUTS: [string[], Noeud[], string[]?][] = [
   ],
   [['DAAF-DGAENF'], bureauxDaaf('DAAF-DGAENF')],
   // DGRHAS (décret 2017-517)
-  [['DFC'], [['DFC-SFP', 'Service de la formation et du perfectionnement', SERVICE_DGRHAS]], ['DIRECTION_DGRHAS']],
-  [['DAAF'], [['DAAF-SAD', 'Service des archives et de la documentation', SERVICE_DGRHAS]], ['DIRECTION_DGRHAS']],
+  [
+    ['DFC'],
+    [
+      [
+        'DFC-SFP',
+        'Service de la formation et du perfectionnement',
+        SERVICE_DGRHAS,
+      ],
+    ],
+    ['DIRECTION_DGRHAS'],
+  ],
+  [
+    ['DAAF'],
+    [
+      [
+        'DAAF-SAD',
+        'Service des archives et de la documentation',
+        SERVICE_DGRHAS,
+      ],
+    ],
+    ['DIRECTION_DGRHAS'],
+  ],
   [
     ['DCDD'],
     [
-      ['DCDD-SCRH', 'Service de la coordination des ressources humaines', SERVICE_DGRHAS],
-      ['DCDD-SCAS', 'Service de la coordination de l’administration scolaire', SERVICE_DGRHAS],
+      [
+        'DCDD-SCRH',
+        'Service de la coordination des ressources humaines',
+        SERVICE_DGRHAS,
+      ],
+      [
+        'DCDD-SCAS',
+        'Service de la coordination de l’administration scolaire',
+        SERVICE_DGRHAS,
+      ],
     ],
     ['DIRECTION_DGRHAS'],
   ],
@@ -169,8 +262,16 @@ const AJOUTS: [string[], Noeud[], string[]?][] = [
         'Division du contrôle andragogique et de l’éducation non formelle',
         SERVICE,
         [
-          ['IPA-DCAENF-SAEA', 'Section de l’alphabétisation et de l’éducation des adultes', BUREAU],
-          ['IPA-DCAENF-SREQ', 'Section de la rescolarisation et de l’éducation qualifiante', BUREAU],
+          [
+            'IPA-DCAENF-SAEA',
+            'Section de l’alphabétisation et de l’éducation des adultes',
+            BUREAU,
+          ],
+          [
+            'IPA-DCAENF-SREQ',
+            'Section de la rescolarisation et de l’éducation qualifiante',
+            BUREAU,
+          ],
         ],
       ],
       [
@@ -178,8 +279,16 @@ const AJOUTS: [string[], Noeud[], string[]?][] = [
         'Division de l’évaluation',
         SERVICE,
         [
-          ['IPA-DE-SSERC', 'Section du suivi et de l’évaluation des rapports, des curricula et des projets éducatifs', BUREAU],
-          ['IPA-DE-SAERS', 'Section de l’analyse et de l’évaluation des résultats scolaires', BUREAU],
+          [
+            'IPA-DE-SSERC',
+            'Section du suivi et de l’évaluation des rapports, des curricula et des projets éducatifs',
+            BUREAU,
+          ],
+          [
+            'IPA-DE-SAERS',
+            'Section de l’analyse et de l’évaluation des résultats scolaires',
+            BUREAU,
+          ],
         ],
       ],
     ],
@@ -193,7 +302,11 @@ const AJOUTS: [string[], Noeud[], string[]?][] = [
         SERVICE,
         [
           ['IAFP-DCA-SCA', 'Section du contrôle administratif', BUREAU],
-          ['IAFP-DCA-SESE', 'Section de l’étude, du suivi et de l’évaluation', BUREAU],
+          [
+            'IAFP-DCA-SESE',
+            'Section de l’étude, du suivi et de l’évaluation',
+            BUREAU,
+          ],
         ],
       ],
       [
@@ -202,7 +315,11 @@ const AJOUTS: [string[], Noeud[], string[]?][] = [
         SERVICE,
         [
           ['IAFP-DCF-SCF', 'Section du contrôle financier', BUREAU],
-          ['IAFP-DCF-SESE', 'Section de l’étude, du suivi et de l’évaluation', BUREAU],
+          [
+            'IAFP-DCF-SESE',
+            'Section de l’étude, du suivi et de l’évaluation',
+            BUREAU,
+          ],
         ],
       ],
       [
@@ -211,7 +328,11 @@ const AJOUTS: [string[], Noeud[], string[]?][] = [
         SERVICE,
         [
           ['IAFP-DCP-SCP', 'Section du contrôle du patrimoine', BUREAU],
-          ['IAFP-DCP-SPPL', 'Section de la préservation du patrimoine et des litiges', BUREAU],
+          [
+            'IAFP-DCP-SPPL',
+            'Section de la préservation du patrimoine et des litiges',
+            BUREAU,
+          ],
         ],
       ],
     ],
@@ -224,8 +345,16 @@ const AJOUTS: [string[], Noeud[], string[]?][] = [
         'Service des affaires administratives et des ressources humaines',
         SERVICE,
         [
-          ['DAAF-IGEPSA-BAAPC', 'Bureau des affaires administratives, du personnel et du contentieux', BUREAU],
-          ['DAAF-IGEPSA-BSP', 'Bureau des statistiques et de la planification', BUREAU],
+          [
+            'DAAF-IGEPSA-BAAPC',
+            'Bureau des affaires administratives, du personnel et du contentieux',
+            BUREAU,
+          ],
+          [
+            'DAAF-IGEPSA-BSP',
+            'Bureau des statistiques et de la planification',
+            BUREAU,
+          ],
         ],
       ],
       [
@@ -271,8 +400,16 @@ const SERVICES_DDEPPSA: [string, string][] = [
 /** Noms provisoires → noms officiels (l'ancien reste reconnu). */
 const RENOMMAGES: [string, string, string][] = [
   // [sigle, type, nom officiel]
-  ['ANTENNE PME', 'ORGANISME_TUTELLE', 'Antenne du Partenariat mondial pour l’éducation'],
-  ['SAARH', 'SERVICE_DGRHAS', 'Service des affaires administratives et des ressources humaines'],
+  [
+    'ANTENNE PME',
+    'ORGANISME_TUTELLE',
+    'Antenne du Partenariat mondial pour l’éducation',
+  ],
+  [
+    'SAARH',
+    'SERVICE_DGRHAS',
+    'Service des affaires administratives et des ressources humaines',
+  ],
   ['SFM', 'SERVICE_DGRHAS', 'Service des finances et du matériel'],
   ['SSS', 'SERVICE_DGRHAS', 'Service du suivi des stages'],
 ];
@@ -334,7 +471,11 @@ export class OrganigrammeTextesOfficiels1793850000000 implements MigrationInterf
       await ajouterSous(
         d.id,
         d.departementId,
-        SERVICES_DDEPPSA.map(([abr, nom]): Noeud => [`${abr} ${lieu}`.trim(), nom, SERVICE]),
+        SERVICES_DDEPPSA.map(([abr, nom]): Noeud => [
+          `${abr} ${lieu}`.trim(),
+          nom,
+          SERVICE,
+        ]),
         true,
       );
     }
@@ -347,7 +488,9 @@ export class OrganigrammeTextesOfficiels1793850000000 implements MigrationInterf
         [sigle, type, nom],
       );
     // Trace (journal des migrations de la console)
-    console.log(`Organigramme : ${ajoutes} structure(s) ajoutée(s) d’après les textes officiels`);
+    console.log(
+      `Organigramme : ${ajoutes} structure(s) ajoutée(s) d’après les textes officiels`,
+    );
   }
 
   public async down(): Promise<void> {

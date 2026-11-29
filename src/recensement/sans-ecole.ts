@@ -14,6 +14,7 @@ import { IndexStructures, type StructureRattachable } from './rattachement';
 
 export interface StructureSansEcole extends StructureRattachable {
   localite?: string | null;
+  parentId?: number | null;
 }
 
 export type EtatLieu = 'SUR' | 'PROBABLE' | 'INTROUVABLE';

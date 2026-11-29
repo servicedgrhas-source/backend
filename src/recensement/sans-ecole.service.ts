@@ -62,7 +62,7 @@ export class SansEcoleService {
 
   private async structures(): Promise<StructureSansEcole[]> {
     return this.ds.query(
-      `SELECT id, type, nom, coalesce(sigle, nom) AS sigle, cycle, "departementId", "anciensNoms", localite
+      `SELECT id, type, nom, coalesce(sigle, nom) AS sigle, cycle, "departementId", "parentId", "anciensNoms", localite
          FROM structure WHERE actif`,
     );
   }
@@ -78,10 +78,12 @@ export class SansEcoleService {
           ORDER BY id`,
       ),
       this.ds.query<FicheRattachee[]>(
-        `SELECT id, "structureId", "departementId", trim(donnees->>'LIEU_SERVICE') AS lieu, donnees->>'CYCLE' AS cycle
+        // Rattachées : le lieu de service est leur structure ; le texte qui la contredit est gardé
+        // dans « lieuEcrit » (29/11/2026), à trancher ici
+        `SELECT id, "structureId", "departementId", trim("lieuEcrit") AS lieu, donnees->>'CYCLE' AS cycle
            FROM agent_recense
           WHERE "structureId" IS NOT NULL AND coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND retrait IS NULL
-            AND coalesce(trim(donnees->>'LIEU_SERVICE'), '') <> ''
+            AND coalesce(trim("lieuEcrit"), '') <> ''
           ORDER BY id`,
       ),
       this.ds.query<{ id: number; nom: string }[]>(
@@ -130,9 +132,21 @@ export class SansEcoleService {
     return { groupes, props };
   }
 
-  /** Les fiches rattachées dont le lieu écrit ne dit pas leur école, regroupées. */
+  /**
+   * Les fiches rattachées dont le lieu écrit ne dit pas leur école, regroupées ; et (« memes ») celles
+   * dont le lieu écrit désigne bien leur structure, écrite autrement, ou l'inspection ou la DDEPPSA
+   * au-dessus de leur école (le rattachement est plus précis) : rien à trancher.
+   */
   private ecarts(avec: FicheRattachee[], structures: StructureSansEcole[]) {
     const parId = new Map(structures.map((s) => [s.id, s]));
+    const memes: number[] = [];
+    const auDessus = (haut: number | null | undefined, id: number) => {
+      for (let s = parId.get(id), n = 0; s?.parentId && n < 10; n++) {
+        if (s.parentId === haut) return true;
+        s = parId.get(s.parentId);
+      }
+      return false;
+    };
     const ecarts = new Map<
       string,
       {
@@ -149,8 +163,10 @@ export class SansEcoleService {
       const noms = [s.nom, s.sigle, ...(s.anciensNoms ?? [])]
         .filter(Boolean)
         .map((x) => normaliser(x).replace(/[^A-Z0-9]+/g, ''));
-      if (noms.includes(normaliser(f.lieu).replace(/[^A-Z0-9]+/g, '')))
+      if (noms.includes(normaliser(f.lieu).replace(/[^A-Z0-9]+/g, ''))) {
+        memes.push(f.id);
         continue;
+      }
       const cle = `${f.structureId}|${normaliser(f.lieu)
         .replace(/[^A-Z0-9]+/g, ' ')
         .trim()}`;
@@ -188,13 +204,18 @@ export class SansEcoleService {
       );
     const props = lire(true);
     const propsStructure = lire(false);
-    for (const [cle, e] of ecarts)
+    for (const [cle, e] of ecarts) {
+      const p = props.get(cle);
       if (
-        props.get(cle)?.structureId === e.structureId ||
-        propsStructure.get(cle)?.structureId === e.structureId
-      )
+        p?.structureId === e.structureId ||
+        propsStructure.get(cle)?.structureId === e.structureId ||
+        (p?.etat === 'SUR' && auDessus(p.structureId, e.structureId))
+      ) {
+        memes.push(...e.ids);
         ecarts.delete(cle);
-    return { ecarts, props, cycleDe };
+      }
+    }
+    return { ecarts, props, cycleDe, memes };
   }
 
   /**
@@ -290,7 +311,7 @@ export class SansEcoleService {
       .sort(
         (a, b) => b.fiches - a.fiches || a.lieu.localeCompare(b.lieu, 'fr'),
       );
-    const { ecarts, props: pe, cycleDe } = this.ecarts(avec, structures);
+    const { ecarts, props: pe, cycleDe, memes } = this.ecarts(avec, structures);
     const listeEcarts = [...ecarts.values()]
       .map((e) => {
         const s = parId.get(e.structureId);
@@ -339,6 +360,9 @@ export class SansEcoleService {
         introuvable: somme(lieux.filter((l) => l.etat === 'INTROUVABLE')),
         ecarts: somme(listeEcarts),
         douteux: somme(listeEcarts.filter((e) => e.douteux)),
+        // Lieu écrit autrement que la structure, mais c'est bien elle : rien à trancher
+        memes: memes.length,
+        surLieux: lieux.filter((l) => l.etat === 'SUR').length,
       },
       lieux,
       ecarts: listeEcarts,
@@ -380,7 +404,7 @@ export class SansEcoleService {
       `SELECT a.id, a."nomComplet" AS nom, a.statut, to_char(a."dateNaissance", 'DD/MM/YYYY') AS naissance,
               coalesce(nullif(trim(a.matricule), ''), nullif(trim(a.donnees->>'MATRICULE_SOLDE'), '')) AS matricule,
               nullif(trim(coalesce(a.donnees->>'TELEPHONE_1', a.telephone, '')), '') AS telephone,
-              trim(a.donnees->>'LIEU_SERVICE') AS lieu, nullif(trim(a.donnees->>'INSPECTION'), '') AS inspection,
+              coalesce(nullif(trim(a."lieuEcrit"), ''), trim(a.donnees->>'LIEU_SERVICE')) AS lieu, nullif(trim(a.donnees->>'INSPECTION'), '') AS inspection,
               a.donnees->>'CYCLE' AS cycle, s.nom AS ecole,
               nullif(trim(a.liaison->'volontaire'->>'LIEU_SERVICE'), '') AS source
          FROM agent_recense a LEFT JOIN structure s ON s.id = a."structureId"
@@ -676,8 +700,11 @@ export class SansEcoleService {
   }
 
   /**
-   * Rattache les fiches des lieux choisis à leur école ; pour un écart, écrit le nom de l'école de
-   * rattachement dans le lieu de service. Seules les fiches encore dans le même cas changent.
+   * Rattache les fiches des lieux choisis à leur école ; pour un écart, garde la structure (le lieu
+   * écrit qui la contredisait est oublié), détache, ou rattache au lieu écrit. « sur » : tout ce qui
+   * est sûr d'un coup (lieux trouvés à coup sûr, lieux écrits qui désignent bien la structure de la
+   * fiche). Seules les fiches encore dans le même cas changent. Le lieu de service suit la structure
+   * (déclencheur lieu_suit_structure).
    */
   async appliquer(
     u: UtilisateurConnecte,
@@ -688,6 +715,8 @@ export class SansEcoleService {
       detacher?: string[];
       /** Écarts à rattacher à une autre structure (du même département). */
       deplacer?: { cle: string; structureId: number }[];
+      /** Tout ce qui est sûr, d'un coup (29/11/2026). */
+      sur?: boolean;
     },
   ) {
     const detacher = choix.detacher ?? [];
@@ -696,8 +725,16 @@ export class SansEcoleService {
     memoireAnalyse = null;
     const { structures, sans, avec } = await this.donnees();
     const parId = new Map(structures.map((s) => [s.id, s]));
-    const { groupes } = this.groupes(sans, structures);
+    const { groupes, props } = this.groupes(sans, structures);
+    // Tout ce qui est sûr : les lieux trouvés à coup sûr (en plus de ceux cochés)
+    if (choix.sur) {
+      const deja = new Set(choix.rattacher.map((c) => c.cle));
+      for (const [cle, p] of props)
+        if (p.etat === 'SUR' && p.structureId && !deja.has(cle))
+          choix.rattacher.push({ cle, structureId: p.structureId });
+    }
     const res = {
+      confirmees: 0,
       rattachees: 0,
       alignees: 0,
       detachees: 0,
@@ -754,10 +791,18 @@ export class SansEcoleService {
       }
       const nLignes = (r: unknown[]) =>
         Array.isArray(r[0]) ? (r[0] as unknown[]).length : r.length;
-      const { ecarts } =
-        choix.aligner.length || detacher.length || deplacer.length
+      const { ecarts, memes } =
+        choix.aligner.length || detacher.length || deplacer.length || choix.sur
           ? this.ecarts(avec, structures)
-          : { ecarts: new Map<string, never>() };
+          : { ecarts: new Map<string, never>(), memes: [] as number[] };
+      // Le lieu écrit désigne bien la structure (écrite autrement) : le texte est oublié
+      if (choix.sur && memes.length)
+        res.confirmees += nLignes(
+          await m.query<unknown[]>(
+            `UPDATE agent_recense SET "lieuEcrit" = NULL WHERE id = ANY($1) AND "lieuEcrit" IS NOT NULL RETURNING id`,
+            [memes],
+          ),
+        );
       // Rattachement faux : la fiche n'est plus rattachée (elle revient dans « sans école », avec
       // son lieu écrit), et le rattachement automatique ne la reprendra pas
       for (const cle of detacher) {
@@ -769,6 +814,8 @@ export class SansEcoleService {
         const r = await m.query<unknown[]>(
           `UPDATE agent_recense
               SET "structureId" = NULL,
+                  donnees = jsonb_set(donnees, '{LIEU_SERVICE}', to_jsonb(coalesce("lieuEcrit", donnees->>'LIEU_SERVICE'))),
+                  "lieuEcrit" = NULL,
                   liaison = coalesce(liaison, '{}'::jsonb) - 'rattachementAuto'
                     || jsonb_build_object('detache', jsonb_build_object('par', $3::text, 'ancienne', $2::int))
             WHERE id = ANY($1) AND "structureId" = $2 RETURNING id`,
@@ -805,6 +852,7 @@ export class SansEcoleService {
         const r = await m.query<unknown[]>(
           `UPDATE agent_recense
               SET "structureId" = $3,
+                  "lieuEcrit" = NULL,
                   liaison = coalesce(liaison, '{}'::jsonb) - 'rattachementAuto' - 'detache'
                     || jsonb_build_object('rattachementLieu', $4::text)
             WHERE id = ANY($1) AND "structureId" = $2 RETURNING id`,
@@ -823,10 +871,11 @@ export class SansEcoleService {
           const e = ecarts.get(cle);
           const s = e ? parId.get(e.structureId) : undefined;
           if (!e || !s) continue;
+          // La structure est gardée : le lieu écrit qui la contredisait est oublié
           const r = await m.query<unknown[]>(
-            `UPDATE agent_recense SET donnees = jsonb_set(donnees, '{LIEU_SERVICE}', to_jsonb($3::text))
+            `UPDATE agent_recense SET "lieuEcrit" = NULL
               WHERE id = ANY($1) AND "structureId" = $2 RETURNING id`,
-            [e.ids, e.structureId, s.nom],
+            [e.ids, e.structureId],
           );
           res.alignees += Array.isArray(r[0])
             ? (r[0] as unknown[]).length
@@ -835,6 +884,7 @@ export class SansEcoleService {
       }
     });
     if (
+      !res.confirmees &&
       !res.rattachees &&
       !res.alignees &&
       !res.detachees &&
