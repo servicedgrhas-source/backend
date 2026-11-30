@@ -49,6 +49,21 @@ export class RetraitsController {
     );
   }
 
+  /** Les statuts à aligner sur le registre (DG). */
+  @Roles('DG')
+  @Get('statuts')
+  apercuStatuts() {
+    return this.service.apercuStatuts();
+  }
+
+  /** Aligner les statuts sur le registre ; les volontaires et communautaires gardés deviennent fonctionnaires (DG). */
+  @Roles('DG')
+  @Post('statuts')
+  @HttpCode(200)
+  alignerStatuts(@Utilisateur() u: UtilisateurConnecte) {
+    return this.service.alignerStatuts(u);
+  }
+
   /** Réintégrer des fiches dans la base (DG). */
   @Roles('DG')
   @Post('reintegrer')

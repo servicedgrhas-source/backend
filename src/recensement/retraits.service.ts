@@ -2,7 +2,8 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { UtilisateurConnecte } from '../auth/auth';
 import { JournalService } from '../core/core.service';
-import { RecensementService } from './recensement.service';
+import { etape, parcoursDe, RecensementService } from './recensement.service';
+import type { EtapeStatut } from '../entities';
 
 /**
  * Base des retraits (DG, 23/11/2026 : « les retraits ne doivent plus apparaître parmi les
@@ -243,6 +244,95 @@ export class RetraitsService {
   }
 
   /** Réintégrer des fiches : elles reviennent dans la base et les effectifs. */
+  /**
+   * Les statuts à aligner sur le registre (DG, 30/11/2026) : une fiche liée à une inscription en
+   * poste prend la population du registre (volontaire ou communautaire : c'est le registre qui paie) ;
+   * un volontaire ou un communautaire qui n'est pas en poste au registre et qui est resté compté
+   * (nomination, matricule, contrôle) devient fonctionnaire.
+   */
+  private aAligner() {
+    return this.ds.query<
+      {
+        id: number;
+        statut: string;
+        parcours: EtapeStatut[] | null;
+        vers: string;
+        registre: boolean;
+      }[]
+    >(
+      `SELECT a.id, a.statut, a.parcours,
+              CASE WHEN v.statut = 'EN_POSTE' THEN v.population ELSE 'FONCTIONNAIRE' END AS vers,
+              coalesce(v.statut = 'EN_POSTE', false) AS registre
+         FROM agent_recense a LEFT JOIN volontaire v ON v.id = a."volontaireId"
+        WHERE a.retrait IS NULL AND a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE')
+          AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'
+          AND (
+            (v.statut = 'EN_POSTE' AND v.population <> a.statut)
+            -- (fonctionnaires : seulement les gardés, ceux que la mise en retrait laisse comptés)
+            OR ((v.id IS NULL OR v.statut <> 'EN_POSTE')
+                AND (EXISTS (SELECT 1 FROM nomination n WHERE n."agentId" = a.id)
+                     OR coalesce(nullif(trim(a.matricule), ''), nullif(trim(a.donnees->>'MATRICULE_SOLDE'), '')) IS NOT NULL
+                     OR a.contentieux IS NOT NULL)))`,
+    );
+  }
+
+  /** Combien de fiches changeraient de statut, et vers quoi. */
+  async apercuStatuts() {
+    const l = await this.aAligner();
+    const n = (f: (x: (typeof l)[number]) => boolean) => l.filter(f).length;
+    return {
+      versVolontaire: n((x) => x.registre && x.vers === 'VOLONTAIRE'),
+      versCommunautaire: n((x) => x.registre && x.vers === 'COMMUNAUTAIRE'),
+      versFonctionnaire: n((x) => !x.registre),
+    };
+  }
+
+  /** Aligner les statuts (DG) : le parcours de chaque fiche garde le changement. */
+  async alignerStatuts(u: UtilisateurConnecte) {
+    const l = await this.aAligner();
+    const jour = new Date().toISOString().slice(0, 10);
+    await this.ds.transaction(async (m) => {
+      for (const x of l) {
+        const parcours = [
+          ...parcoursDe({
+            parcours: x.parcours ?? [],
+            statut: x.statut,
+          }),
+          etape(
+            x.vers,
+            u.nom,
+            jour,
+            x.registre
+              ? 'Statut aligné sur le registre des volontaires (bourse)'
+              : 'Pas en poste au registre, gardé (nomination, matricule ou contrôle) : fonctionnaire (DG, 30/11/2026)',
+          ),
+        ];
+        await m.query(
+          `UPDATE agent_recense SET statut = $2, parcours = $3::jsonb, "modifiePar" = $4 WHERE id = $1 AND statut = $5`,
+          [x.id, x.vers, JSON.stringify(parcours), u.nom, x.statut],
+        );
+      }
+    });
+    // Rubriques attendues du nouveau statut (matricule, grade…) : manques recalculés
+    if (l.length) await this.rec.reevaluer(l.map((x) => x.id));
+    const res = {
+      versVolontaire: l.filter((x) => x.registre && x.vers === 'VOLONTAIRE')
+        .length,
+      versCommunautaire: l.filter(
+        (x) => x.registre && x.vers === 'COMMUNAUTAIRE',
+      ).length,
+      versFonctionnaire: l.filter((x) => !x.registre).length,
+    };
+    await this.journal.log(
+      u,
+      'PERSONNEL_STATUTS_REGISTRE',
+      'agent_recense',
+      null,
+      res,
+    );
+    return res;
+  }
+
   async reintegrer(u: UtilisateurConnecte, ids: number[]) {
     const liste = ids.filter((x) => Number.isInteger(x)).slice(0, 20000);
     if (!liste.length)
