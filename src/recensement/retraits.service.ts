@@ -27,14 +27,18 @@ export const MOTIFS_RETRAIT: Record<string, string> = {
 };
 
 /**
- * Une fiche de volontaire ou de communautaire hors registre qui double une fiche liée au registre
- * (même nom, même naissance) : supprimée, ses informations rejoignent la fiche du registre (DG,
- * 30/11/2026 : « on supprime le doublon qui est hors, pas celui du registre »).
+ * Une fiche de volontaire ou de communautaire qui double la fiche d'une inscription EN POSTE au
+ * registre (même nom, même naissance) : supprimée, ses informations rejoignent la fiche du registre
+ * (DG, 30/11/2026 : « on supprime le doublon qui est hors, pas celui du registre » ; « les doublons
+ * probables, on les fusionne sans état d'âme »). La fiche absorbée est hors registre, ou liée à une
+ * inscription sortie du registre comme doublon.
  */
-const DOUBLON_DU_REGISTRE = `EXISTS (
-  SELECT 1 FROM agent_recense b
-   WHERE b.id <> a.id AND b."volontaireId" IS NOT NULL AND b.retrait IS NULL
-     AND b."nomNormalise" = a."nomNormalise" AND b."dateNaissance" = a."dateNaissance")`;
+const DOUBLE_DE_B = `b.id <> a.id AND b."volontaireId" IS NOT NULL AND b.retrait IS NULL
+     AND b."nomNormalise" = a."nomNormalise" AND b."dateNaissance" = a."dateNaissance"
+     AND EXISTS (SELECT 1 FROM volontaire vb WHERE vb.id = b."volontaireId" AND vb.statut <> 'SORTI')
+     AND (a."volontaireId" IS NULL OR EXISTS (
+       SELECT 1 FROM volontaire va WHERE va.id = a."volontaireId" AND va.statut = 'SORTI' AND va."motifSortie" = 'DOUBLON'))`;
+const DOUBLON_DU_REGISTRE = `EXISTS (SELECT 1 FROM agent_recense b WHERE ${DOUBLE_DE_B})`;
 export const DOUBLONS_FICHE_REGISTRE = 'DOUBLON_FICHE_REGISTRE';
 
 /** Le motif de chaque fiche candidate (volontaire ou communautaire non payé en bourse). */
@@ -59,7 +63,7 @@ const CANDIDATS = `
      AND a.retrait IS NULL
      AND (a."volontaireId" IS NULL OR v.statut = 'SORTI')
      -- (les doublons d'une fiche du registre sont supprimés, pas mis en retrait)
-     AND NOT (a."volontaireId" IS NULL AND ${DOUBLON_DU_REGISTRE})`;
+     AND NOT ${DOUBLON_DU_REGISTRE}`;
 
 @Injectable()
 export class RetraitsService {
@@ -69,14 +73,17 @@ export class RetraitsService {
     private readonly rec: RecensementService,
   ) {}
 
-  /** Les doublons hors registre et la fiche du registre qu'ils doublent (une paire par doublon). */
+  /**
+   * Les doublons et la fiche du registre qu'ils doublent (une paire par doublon). Un doublon déjà mis
+   * dans la base des retraits est aussi fusionné : c'est la même personne (30/11/2026 : les 14 fiches
+   * d'inscriptions sorties comme doublon, retirées avant que la fusion ne les prenne).
+   */
   private doublons() {
     return this.ds.query<{ hors: number; registre: number }[]>(
       `SELECT DISTINCT ON (a.id) a.id AS hors, b.id AS registre
          FROM agent_recense a
-         JOIN agent_recense b ON b.id <> a.id AND b."volontaireId" IS NOT NULL AND b.retrait IS NULL
-                             AND b."nomNormalise" = a."nomNormalise" AND b."dateNaissance" = a."dateNaissance"
-        WHERE a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE') AND a.retrait IS NULL AND a."volontaireId" IS NULL
+         JOIN agent_recense b ON ${DOUBLE_DE_B}
+        WHERE a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE')
         ORDER BY a.id, b.id`,
     );
   }

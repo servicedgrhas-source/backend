@@ -1815,10 +1815,18 @@ export class RecensementService {
       throw new BadRequestException('Choisissez deux fiches différentes.');
     const a = await this.trouver(u, id);
     const b = await this.trouver(u, autreId);
-    if (a.volontaireId && b.volontaireId)
-      throw new BadRequestException(
-        'Les deux fiches sont liées au registre des volontaires : la personne y est inscrite deux fois. Sortez le doublon du registre (motif « Doublon ») : sa fiche suivra.',
+    // Deux fiches liées au registre : seulement si l'inscription de la fiche absorbée est sortie du
+    // registre comme doublon (la fiche gardée reste celle de l'inscription en poste)
+    if (a.volontaireId && b.volontaireId) {
+      const [x] = await this.agents.query<{ doublon: boolean }[]>(
+        `SELECT (statut = 'SORTI' AND "motifSortie" = 'DOUBLON') AS doublon FROM volontaire WHERE id = $1`,
+        [b.volontaireId],
       );
+      if (!x?.doublon)
+        throw new BadRequestException(
+          'Les deux fiches sont liées au registre des volontaires : la personne y est inscrite deux fois. Sortez le doublon du registre (motif « Doublon »), puis fusionnez en gardant la fiche de l’inscription en poste.',
+        );
+    }
     const c = this.config.get();
     const d: Record<string, unknown> = { ...a.donnees };
     for (const [k, v] of Object.entries(b.donnees ?? {})) {
