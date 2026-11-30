@@ -376,6 +376,9 @@ export class EffectifsEcolesService {
     ): Resultat => {
       const s = structureId ? structures.get(structureId) : undefined;
       const t = (texte ?? '').trim();
+      // La structure de la fiche fait foi (30/11/2026) : une fiche rattachée à une inspection, une
+      // DDEPPSA, une direction… est dans l'administration, quoi qu'en dise un texte
+      if (s && s.type !== 'ETABLISSEMENT') return 'ADMINISTRATION';
       if (s && s.type === 'ETABLISSEMENT') {
         const cycle =
           (s.cycle && s.cycle in CYCLES_ECOLE
@@ -416,17 +419,19 @@ export class EffectifsEcolesService {
       const fiche = ficheDe.get(v.id);
       if (fiche && fc(fiche.statut)) continue;
       const cycle = cycleDeCategorie(v.categorie);
-      let r = lieuDe(v.departementId, null, v.etablissement, cycle);
-      let ref: { cible: 'P' | 'V'; id: string } = { cible: 'V', id: v.id };
-      if (r === 'SANS' && fiche) {
-        r = lieuDe(
-          v.departementId ?? fiche.departementId,
-          fiche.structureId,
-          fiche.lieu,
-          cycle,
-        );
-        ref = { cible: 'P', id: String(fiche.id) };
-      }
+      // La personne est comptée là où sa fiche du personnel la rattache (30/11/2026 : la base du
+      // personnel, stabilisée, fait foi) ; l'école écrite dans le registre seulement sans fiche
+      const r = fiche
+        ? lieuDe(
+            fiche.departementId ?? v.departementId,
+            fiche.structureId,
+            fiche.lieu,
+            cycle,
+          )
+        : lieuDe(v.departementId, null, v.etablissement, cycle);
+      const ref: { cible: 'P' | 'V'; id: string } = fiche
+        ? { cible: 'P', id: String(fiche.id) }
+        : { cible: 'V', id: v.id };
       gens.push({
         effectif:
           v.population === 'COMMUNAUTAIRE' ? 'communautaires' : 'volontaires',
@@ -651,13 +656,12 @@ export class EffectifsEcolesService {
       if (fiche && fc(fiche.statut)) continue;
       const g = gens[i++];
       if (typeof g.r === 'object') continue;
-      const k = `${v.departementId ?? ''}|${g.effectif}`;
+      const dep = fiche?.departementId ?? v.departementId;
+      const k = `${dep ?? ''}|${g.effectif}`;
       const x = sans.get(k) ?? {
-        departementId: v.departementId,
+        departementId: dep,
         departement:
-          v.departementId === null
-            ? 'DDEPPSA non renseignée'
-            : (nomDep.get(v.departementId) ?? '?'),
+          dep === null ? 'DDEPPSA non renseignée' : (nomDep.get(dep) ?? '?'),
         effectif: g.effectif,
         sans: 0,
         administration: 0,
