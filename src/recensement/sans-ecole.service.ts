@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import ExcelJS from 'exceljs';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 import type { UtilisateurConnecte } from '../auth/auth';
 import { normaliser } from '../common/texte';
 import { JournalService } from '../core/core.service';
@@ -367,6 +367,79 @@ export class SansEcoleService {
       lieux,
       ecarts: listeEcarts,
     };
+  }
+
+  /**
+   * Placement général (DG, 30/11/2026) : les lieux écrits qui contredisent la structure sont tranchés
+   * sans liste. La structure est gardée, sauf un rattachement douteux (cycle différent, nom de lieu
+   * rattaché à une inspection…) quand le lieu écrit désigne à coup sûr une autre structure : la fiche
+   * y passe. Ensuite, plus aucun lieu écrit n'attend.
+   */
+  async trancherDeForce(m: EntityManager) {
+    memoireAnalyse = null;
+    const lignes = (r: unknown) =>
+      (Array.isArray(r) && Array.isArray(r[0]) ? r[0] : r) as { id: number }[];
+    const deplacees: {
+      id: number;
+      avant: number;
+      apres: number;
+      lieu: string;
+    }[] = [];
+    for (const e of await this.aDeplacer()) {
+      const r = lignes(
+        await m.query(
+          `UPDATE agent_recense SET "structureId" = $3, "lieuEcrit" = NULL
+            WHERE id = ANY($1) AND "structureId" = $2 RETURNING id`,
+          [e.ids, e.de, e.vers],
+        ),
+      );
+      for (const x of r)
+        deplacees.push({ id: x.id, avant: e.de, apres: e.vers, lieu: e.lieu });
+    }
+    const gardees = lignes(
+      await m.query(
+        `UPDATE agent_recense SET "lieuEcrit" = NULL WHERE "lieuEcrit" IS NOT NULL RETURNING id`,
+      ),
+    ).length;
+    return { deplacees, gardees };
+  }
+
+  /** Pour l'aperçu : combien de fiches changeront de structure, combien ont un lieu écrit. */
+  async apercuTranche() {
+    const d = await this.aDeplacer();
+    const [{ n }] = await this.ds.query<{ n: number }[]>(
+      `SELECT count(*)::int AS n FROM agent_recense
+        WHERE "lieuEcrit" IS NOT NULL AND "structureId" IS NOT NULL AND retrait IS NULL
+          AND coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME'`,
+    );
+    return { deplacees: d.reduce((s, x) => s + x.ids.length, 0), ecrits: n };
+  }
+
+  /** Les groupes au rattachement douteux dont le lieu écrit désigne sûrement une autre structure. */
+  private async aDeplacer() {
+    const { structures, avec } = await this.donnees();
+    const parId = new Map(structures.map((s) => [s.id, s]));
+    const { ecarts, props, cycleDe } = this.ecarts(avec, structures);
+    const r: { ids: number[]; de: number; vers: number; lieu: string }[] = [];
+    for (const e of ecarts.values()) {
+      const s = parId.get(e.structureId);
+      const p = props.get(e.cle);
+      if (
+        s &&
+        p?.structureId &&
+        p.structureId !== e.structureId &&
+        p.etat === 'SUR' &&
+        natureDuLieu(e.lieu) &&
+        this.douteux(e.lieu, s, cycleDe(e))
+      )
+        r.push({
+          ids: e.ids,
+          de: e.structureId,
+          vers: p.structureId,
+          lieu: e.lieu,
+        });
+    }
+    return r;
   }
 
   /** Les fiches d'un groupe (un lieu écrit, ou un écart lieu écrit ≠ école) : exactement celles-là. */

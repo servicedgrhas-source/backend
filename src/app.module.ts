@@ -30,6 +30,7 @@ import { NomEcoleSubscriber } from './common/nom-ecole.subscriber';
 import { NomsEcolesController } from './etablissements/noms-ecoles.controller';
 import { NomsEcolesService } from './etablissements/noms-ecoles.service';
 import { SansEcoleService } from './recensement/sans-ecole.service';
+import { PlacementGeneralService } from './recensement/placement-general.service';
 import { RetraitsService } from './recensement/retraits.service';
 import { OriginesEnrolementController } from './enrolement/origines-enrolement.controller';
 import { OriginesEnrolementService } from './enrolement/origines-enrolement.service';
@@ -256,6 +257,7 @@ import { ReferentielsService } from './referentiels/referentiels.service';
     OriginesEnrolementService,
     ControleEffectifsService,
     SansEcoleService,
+    PlacementGeneralService,
     RetraitsService,
     TerrainService,
     RecenseursService,

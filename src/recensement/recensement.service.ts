@@ -1,4 +1,8 @@
 import { lieuDeLaStructure } from './lieu-service';
+import {
+  placementFait,
+  placerSansStructure,
+} from './placement-general.service';
 import { CampagnesRecensementService } from './campagnes-recensement.service';
 import {
   BadRequestException,
@@ -329,6 +333,14 @@ export class RecensementService {
    * touché. Renvoie le nombre de fiches rattachées.
    */
   async rattacherAutomatiquement(ids?: number[]) {
+    // Après le placement général (30/11/2026), toute fiche sans structure est placée de la même
+    // façon (lieu reconnu, nom proche, école créée sous son inspection, sinon sa DDEPPSA) : plus
+    // aucun agent ne flotte
+    if (await placementFait(this.agents.manager))
+      return this.agents.manager.transaction(
+        async (m) =>
+          (await placerSansStructure(m, ids ?? null, null)).placees.length,
+      );
     const fiches = await this.agents.query<
       {
         id: number;

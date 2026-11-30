@@ -6,13 +6,30 @@ import {
   Utilisateur,
   type UtilisateurConnecte,
 } from '../auth/auth';
+import { PlacementGeneralService } from './placement-general.service';
 import { SansEcoleService } from './sans-ecole.service';
 
 /** Lieu de service : lieux écrits à rattacher, lieux écrits qui contredisent la structure. */
 @Roles(...ROLES_TRAITEMENT)
 @Controller('recensement/sans-ecole')
 export class SansEcoleController {
-  constructor(private readonly service: SansEcoleService) {}
+  constructor(
+    private readonly service: SansEcoleService,
+    private readonly placement: PlacementGeneralService,
+  ) {}
+
+  /** Placement général (30/11/2026) : fait (compte rendu), en cours, ou à faire (aperçu). */
+  @Get('placement')
+  etatPlacement() {
+    return this.placement.etat();
+  }
+
+  /** Lance le placement général de tous les agents (DG et administrateurs). */
+  @Roles('DG')
+  @Post('placement')
+  lancerPlacement(@Utilisateur() u: UtilisateurConnecte) {
+    return this.placement.lancer(u);
+  }
 
   @Get()
   analyse() {
