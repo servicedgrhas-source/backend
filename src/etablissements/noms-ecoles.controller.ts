@@ -26,6 +26,14 @@ export class NomsEcolesController {
     return this.service.appliquer(u);
   }
 
+  /** Fusionner d'un coup toutes les écoles en double (règle du DG) : DG (et administrateurs). */
+  @Roles('DG')
+  @Post('fusionner-tout')
+  @HttpCode(200)
+  fusionnerTout(@Utilisateur() u: UtilisateurConnecte) {
+    return this.service.fusionnerTout(u);
+  }
+
   /** Fusionner deux écoles enregistrées deux fois : DG (et administrateurs). */
   @Roles('DG')
   @Post('fusionner')

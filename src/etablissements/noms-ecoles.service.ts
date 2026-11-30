@@ -167,6 +167,31 @@ export class NomsEcolesService {
    * reconnu (anciens noms). Ce qui existe déjà des deux côtés (même semaine de présence, même année
    * d'emploi du temps, même poste du cadre organique) reste à l'école fermée et est compté.
    */
+  /**
+   * Fusionner d'un coup toutes les écoles en double (30/11/2026 : « il faut les fusionner »), selon
+   * la règle du DG (même nom, même cycle, au même endroit) : dans chaque groupe, l'école gardée est
+   * celle qui a le plus d'agents (à égalité, celle dont la localité est écrite, puis la plus ancienne).
+   */
+  async fusionnerTout(u: UtilisateurConnecte) {
+    const { doublons } = await this.analyse();
+    const faits: { gardee: string; fermees: string[] }[] = [];
+    for (const g of doublons) {
+      const [garder, ...fermer] = [...g.ecoles].sort(
+        (a, b) =>
+          b.agents - a.agents ||
+          +!!b.localite?.includes('·') - +!!a.localite?.includes('·') ||
+          a.id - b.id,
+      );
+      for (const f of fermer) await this.fusionner(u, garder.id, f.id);
+      faits.push({ gardee: garder.nom, fermees: fermer.map((f) => f.nom) });
+    }
+    return {
+      groupes: faits.length,
+      fermees: faits.reduce((n, x) => n + x.fermees.length, 0),
+      faits,
+    };
+  }
+
   async fusionner(u: UtilisateurConnecte, garderId: number, fermerId: number) {
     if (!garderId || !fermerId || garderId === fermerId)
       throw new BadRequestException('Choisissez deux écoles différentes.');
