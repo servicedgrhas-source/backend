@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { UtilisateurConnecte } from '../auth/auth';
 import { JournalService } from '../core/core.service';
+import { RecensementService } from './recensement.service';
 
 /**
  * Base des retraits (DG, 23/11/2026 : « les retraits ne doivent plus apparaître parmi les
@@ -25,6 +26,17 @@ export const MOTIFS_RETRAIT: Record<string, string> = {
   ABSENT_REGISTRE: 'Absent du registre de la bourse (pas payé en bourse)',
 };
 
+/**
+ * Une fiche de volontaire ou de communautaire hors registre qui double une fiche liée au registre
+ * (même nom, même naissance) : supprimée, ses informations rejoignent la fiche du registre (DG,
+ * 30/11/2026 : « on supprime le doublon qui est hors, pas celui du registre »).
+ */
+const DOUBLON_DU_REGISTRE = `EXISTS (
+  SELECT 1 FROM agent_recense b
+   WHERE b.id <> a.id AND b."volontaireId" IS NOT NULL AND b.retrait IS NULL
+     AND b."nomNormalise" = a."nomNormalise" AND b."dateNaissance" = a."dateNaissance")`;
+export const DOUBLONS_FICHE_REGISTRE = 'DOUBLON_FICHE_REGISTRE';
+
 /** Le motif de chaque fiche candidate (volontaire ou communautaire non payé en bourse). */
 const CANDIDATS = `
   SELECT a.id,
@@ -45,14 +57,29 @@ const CANDIDATS = `
     LEFT JOIN volontaire v ON v.id = a."volontaireId"
    WHERE a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE')
      AND a.retrait IS NULL
-     AND (a."volontaireId" IS NULL OR v.statut = 'SORTI')`;
+     AND (a."volontaireId" IS NULL OR v.statut = 'SORTI')
+     -- (les doublons d'une fiche du registre sont supprimés, pas mis en retrait)
+     AND NOT (a."volontaireId" IS NULL AND ${DOUBLON_DU_REGISTRE})`;
 
 @Injectable()
 export class RetraitsService {
   constructor(
     private readonly ds: DataSource,
     private readonly journal: JournalService,
+    private readonly rec: RecensementService,
   ) {}
+
+  /** Les doublons hors registre et la fiche du registre qu'ils doublent (une paire par doublon). */
+  private doublons() {
+    return this.ds.query<{ hors: number; registre: number }[]>(
+      `SELECT DISTINCT ON (a.id) a.id AS hors, b.id AS registre
+         FROM agent_recense a
+         JOIN agent_recense b ON b.id <> a.id AND b."volontaireId" IS NOT NULL AND b.retrait IS NULL
+                             AND b."nomNormalise" = a."nomNormalise" AND b."dateNaissance" = a."dateNaissance"
+        WHERE a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE') AND a.retrait IS NULL AND a."volontaireId" IS NULL
+        ORDER BY a.id, b.id`,
+    );
+  }
 
   /** Ce qui partirait dans la base des retraits, groupe par groupe, et ce qui reste gardé. */
   async apercu() {
@@ -90,6 +117,7 @@ export class RetraitsService {
       `SELECT count(*)::int AS deja FROM agent_recense WHERE retrait IS NOT NULL`,
     );
     return {
+      doublons: (await this.doublons()).length,
       groupes,
       aRetirer: groupes.reduce((s, g) => s + g.aRetirer, 0),
       gardes: {
@@ -102,11 +130,23 @@ export class RetraitsService {
     };
   }
 
-  /** Mettre en retrait les groupes choisis (fiches non gardées). */
+  /**
+   * Supprimer les doublons d'une fiche du registre (fusionnés dans celle-ci), puis mettre en retrait
+   * les groupes choisis (fiches non gardées).
+   */
   async appliquer(u: UtilisateurConnecte, motifs: string[]) {
     const choisis = motifs.filter((m) => m in MOTIFS_RETRAIT);
-    if (!choisis.length)
+    const fusionner = motifs.includes(DOUBLONS_FICHE_REGISTRE);
+    if (!choisis.length && !fusionner)
       throw new BadRequestException('Choisissez au moins un groupe à retirer.');
+    // La fiche du registre est gardée ; la fiche hors registre y est fusionnée puis supprimée
+    let fusionnees = 0;
+    if (fusionner)
+      for (const d of await this.doublons()) {
+        await this.rec.fusionner(u, d.registre, d.hors);
+        fusionnees++;
+      }
+    if (!choisis.length) return { retires: 0, fusionnees };
     const r = await this.ds.query<unknown[]>(
       `UPDATE agent_recense a
           SET retrait = jsonb_build_object('motif', c.motif, 'le', now(), 'par', $2::text)
@@ -120,8 +160,9 @@ export class RetraitsService {
     await this.journal.log(u, 'PERSONNEL_RETRAITS', 'agent_recense', null, {
       groupes: choisis,
       fiches: n,
+      doublonsFusionnes: fusionnees,
     });
-    return { retires: n };
+    return { retires: n, fusionnees };
   }
 
   /** La base des retraits : par groupe, avec recherche (100 par page). */
