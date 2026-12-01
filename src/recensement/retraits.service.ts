@@ -42,6 +42,33 @@ const DOUBLE_DE_B = `b.id <> a.id AND b."volontaireId" IS NOT NULL AND b.retrait
 const DOUBLON_DU_REGISTRE = `EXISTS (SELECT 1 FROM agent_recense b WHERE ${DOUBLE_DE_B})`;
 export const DOUBLONS_FICHE_REGISTRE = 'DOUBLON_FICHE_REGISTRE';
 
+/**
+ * Les doublons cachés dans la base des retraits (01/12/2026 : « MOUSSIENGO Daila Padol » 1986 en poste,
+ * « MOUSSIENGO DAILA PADOLVI YRIEL » 1996 en retrait : même téléphone, même école) : une fiche de
+ * volontaire ou de communautaire en retrait (hors registre, ou d'une inscription sortie comme doublon)
+ * qui est la même personne qu'une fiche active d'une inscription en poste :
+ * - même téléphone, même nom de famille, et même jour et mois de naissance ou mêmes deux premiers noms
+ *   (deux frères ou sœurs peuvent partager un téléphone et un nom) ;
+ * - ou même nom de famille, même jour et mois de naissance, et un nom qui commence comme l'autre.
+ */
+const TEL = `nullif(right(regexp_replace(coalesce(x.donnees->>'TELEPHONE_1', x.telephone, ''), '\\D', '', 'g'), 9), '')`;
+const NOMS = `x."nomNormalise" AS nn, split_part(x."nomNormalise", ' ', 1) AS n1,
+              split_part(x."nomNormalise", ' ', 1) || ' ' || split_part(x."nomNormalise", ' ', 2) AS n2,
+              to_char(x."dateNaissance", 'MMDD') AS md, ${TEL} AS t`;
+const DOUBLONS_PROBABLES = `
+  WITH a AS (SELECT x.id, ${NOMS} FROM agent_recense x LEFT JOIN volontaire va ON va.id = x."volontaireId"
+              WHERE x.retrait IS NOT NULL AND x.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE')
+                AND (x."volontaireId" IS NULL OR (va.statut = 'SORTI' AND va."motifSortie" = 'DOUBLON'))),
+       b AS (SELECT x.id, ${NOMS} FROM agent_recense x JOIN volontaire vb ON vb.id = x."volontaireId" AND vb.statut <> 'SORTI'
+              WHERE x.retrait IS NULL)
+  SELECT DISTINCT ON (hors) hors, registre FROM (
+    SELECT a.id AS hors, b.id AS registre, 1 AS rang FROM a JOIN b ON b.t = a.t AND b.n1 = a.n1
+     WHERE length(a.t) >= 8 AND (b.md = a.md OR b.n2 = a.n2)
+    UNION ALL
+    SELECT a.id, b.id, 0 FROM a JOIN b ON b.n1 = a.n1 AND b.md = a.md
+     WHERE position(b.nn in a.nn) = 1 OR position(a.nn in b.nn) = 1
+  ) p WHERE hors <> registre ORDER BY hors, rang, registre`;
+
 /** Le motif de chaque fiche candidate (volontaire ou communautaire non payé en bourse). */
 const CANDIDATS = `
   SELECT a.id,
@@ -79,14 +106,23 @@ export class RetraitsService {
    * dans la base des retraits est aussi fusionné : c'est la même personne (30/11/2026 : les 14 fiches
    * d'inscriptions sorties comme doublon, retirées avant que la fusion ne les prenne).
    */
-  private doublons() {
-    return this.ds.query<{ hors: number; registre: number }[]>(
-      `SELECT DISTINCT ON (a.id) a.id AS hors, b.id AS registre
-         FROM agent_recense a
-         JOIN agent_recense b ON ${DOUBLE_DE_B}
-        WHERE a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE')
-        ORDER BY a.id, b.id`,
-    );
+  private async doublons() {
+    const [sures, probables] = await Promise.all([
+      this.ds.query<{ hors: number; registre: number }[]>(
+        `SELECT DISTINCT ON (a.id) a.id AS hors, b.id AS registre
+           FROM agent_recense a
+           JOIN agent_recense b ON ${DOUBLE_DE_B}
+          WHERE a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE')
+          ORDER BY a.id, b.id`,
+      ),
+      // Les doublons cachés dans la base des retraits (01/12/2026)
+      this.ds.query<{ hors: number; registre: number }[]>(DOUBLONS_PROBABLES),
+    ]);
+    // Une fiche fusionnée une seule fois ; une fiche gardée n'est jamais elle-même absorbée
+    const vus = new Set(sures.map((x) => x.hors));
+    const r = [...sures, ...probables.filter((x) => !vus.has(x.hors))];
+    const absorbees = new Set(r.map((x) => x.hors));
+    return r.filter((x) => !absorbees.has(x.registre));
   }
 
   /** Ce qui partirait dans la base des retraits, groupe par groupe, et ce qui reste gardé. */
