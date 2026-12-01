@@ -60,6 +60,18 @@ import {
 import { createHash } from 'crypto';
 import { IndexNoms } from '../common/index-noms';
 import { IndexStructures } from './rattachement';
+import {
+  conditionsCriteres,
+  SQL_CATEGORIE,
+  SQL_CYCLE,
+  SQL_GENRE,
+  SQL_LIEU,
+  SQL_RETRAITE_CONCERNE,
+  SQL_TRANCHE_AGE,
+  sqlAnneeRetraite,
+  type AgesRetraite,
+  type CriteresAgents,
+} from './criteres-agents';
 
 /** Périmètre d'un compte : tout (DGRHAS), un département (DDEPPSA), des structures (chef d'établissement, inspection…). */
 export type Perimetre =
@@ -67,7 +79,7 @@ export type Perimetre =
   | { departementId: number }
   | { structures: number[]; principale: number };
 
-export interface FiltresAgents {
+export interface FiltresAgents extends CriteresAgents {
   recherche?: string;
   statut?: string;
   departement?: number;
@@ -485,6 +497,13 @@ export class RecensementService {
         `EXISTS (SELECT 1 FROM structure s WHERE s.id = a."structureId" AND s.type = $X)`,
         f.rattachement,
       );
+    conditionsCriteres(
+      f,
+      f.retraite
+        ? await this.agesRetraite()
+        : { parCategorie: {}, defaut: null },
+      ajouter,
+    );
     if (f.complet === 'oui') conds.push('a.complet');
     if (f.complet === 'non') conds.push('NOT a.complet');
     if (f.manque) {
@@ -510,6 +529,71 @@ export class RecensementService {
     if (f.effectif)
       ajouter('a.id = ANY($X)', await this.effectifs.ids(f.effectif));
     return { where: conds.join(' AND ') || 'TRUE', params, ctl };
+  }
+
+  /** Âge de la retraite par catégorie (Référentiels › Catégories d'agents), et l'âge général. */
+  async agesRetraite(): Promise<AgesRetraite> {
+    const lignes = await this.agents.query<
+      { code: string; age: string | null }[]
+    >(
+      `SELECT code, donnees->>'ageRetraite' AS age FROM referentiel WHERE type = 'CATEGORIE_AGENT' AND actif`,
+    );
+    return {
+      parCategorie: Object.fromEntries(
+        lignes
+          .filter((x) => Number(x.age) > 0)
+          .map((x) => [x.code, Number(x.age)]),
+      ),
+      defaut: this.config.get().ageRetraite || null,
+    };
+  }
+
+  /**
+   * Compter les agents (catalogue des calculs) : le total, et la répartition demandée. Les mêmes
+   * conditions que la liste : ouvrir la liste donne exactement ce nombre de fiches.
+   */
+  async compter(
+    u: UtilisateurConnecte,
+    f: FiltresAgents,
+    par?:
+      | 'statut'
+      | 'departement'
+      | 'genre'
+      | 'categorie'
+      | 'cycle'
+      | 'lieu'
+      | 'age'
+      | 'retraite',
+  ): Promise<{ total: number; lignes: { cle: string; n: number }[] }> {
+    const { where, params } = await this.filtres(u, f);
+    const cle = !par
+      ? null
+      : {
+          statut: 'a.statut',
+          departement: `coalesce(a."departementId"::text, 'INCONNU')`,
+          genre: SQL_GENRE,
+          categorie: SQL_CATEGORIE,
+          cycle: SQL_CYCLE,
+          lieu: SQL_LIEU,
+          age: SQL_TRANCHE_AGE,
+          retraite:
+            par === 'retraite'
+              ? sqlAnneeRetraite(await this.agesRetraite())
+              : '',
+        }[par];
+    const concerne = par === 'retraite' ? ` AND ${SQL_RETRAITE_CONCERNE}` : '';
+    if (!cle) {
+      const [{ n }] = await this.agents.query<{ n: number }[]>(
+        `SELECT count(*)::int AS n FROM agent_recense a WHERE ${where}`,
+        params,
+      );
+      return { total: n, lignes: [] };
+    }
+    const lignes = await this.agents.query<{ cle: string; n: number }[]>(
+      `SELECT ${cle} AS cle, count(*)::int AS n FROM agent_recense a WHERE ${where}${concerne} GROUP BY 1`,
+      params,
+    );
+    return { total: lignes.reduce((s, l) => s + l.n, 0), lignes };
   }
 
   /** Les fiches d'une liste filtrée, dans son ordre (export Excel), en une seule requête. */
