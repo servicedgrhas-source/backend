@@ -143,6 +143,19 @@ export class DashboardController {
              'sansSuperieure', count(*) FILTER (WHERE "parentId" IS NULL AND type IN
                ('INSPECTION', 'DIRECTION_CENTRALE', 'SERVICE', 'BUREAU', 'DIRECTION_DGRHAS', 'SERVICE_DGRHAS', 'BUREAU_DGRHAS')))
              FROM structure WHERE actif) AS structures,
+          -- Tableau de bord du DG (01/12/2026) : établissements par cycle, structures par type
+          (SELECT coalesce(json_object_agg(c, n), '{}') FROM (
+             SELECT coalesce(cycle, 'SANS_CYCLE') AS c, count(*)::int AS n FROM structure
+              WHERE type = 'ETABLISSEMENT' AND actif GROUP BY 1) e) AS "etablissementsParCycle",
+          (SELECT coalesce(json_object_agg(k, n), '{}') FROM (
+             SELECT CASE
+                      WHEN type = 'ETABLISSEMENT' THEN 'ECOLES'
+                      WHEN type = 'INSPECTION' THEN 'INSPECTIONS'
+                      WHEN type = 'DDEPPSA' THEN 'DDEPPSA'
+                      WHEN type IN ('SERVICE', 'SERVICE_DGRHAS') THEN 'SERVICES'
+                      WHEN type IN ('BUREAU', 'BUREAU_DGRHAS') THEN 'BUREAUX'
+                      ELSE 'DIRECTIONS' END AS k, count(*)::int AS n
+               FROM structure WHERE actif GROUP BY 1) s) AS "structuresParType",
           (SELECT coalesce(json_agg(x), '[]') FROM (
              SELECT population, statut, effectif, total FROM etat_bourse WHERE mois = to_char(now(), 'YYYY-MM')) x) AS "paiementsDuMois",
           (SELECT json_build_object('ecoles', count(DISTINCT "structureId"), 'classes', count(*)) FROM classe
