@@ -43,7 +43,7 @@ export class AssistantController {
     return this.ia.etat(u);
   }
 
-  /** Allumer (DG seulement : c'est son accord) ou éteindre. */
+  /** Allumer ou éteindre : le DG et le compte créé par le système au tout début. */
   @Post('ia')
   @HttpCode(200)
   activer(

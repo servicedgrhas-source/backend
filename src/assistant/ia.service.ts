@@ -86,6 +86,7 @@ export class IaService {
 
   async etat(u: UtilisateurConnecte) {
     const active = await this.activee();
+    const peut = await this.peutActiver(u);
     return {
       /** Une clé est enregistrée sur le serveur (jamais montrée). */
       cle: !!this.cle(),
@@ -94,17 +95,18 @@ export class IaService {
       modele: MODELE(),
       limite: LIMITE_JOUR(),
       envoyees: await this.envoyeesAujourdhui(),
-      peutActiver: u.role === 'DG' && !u.informatique,
-      visibleEteint:
-        !u.informatique && (u.role === 'DG' || (await this.compteInitial(u))),
+      peutActiver: peut,
+      visibleEteint: peut,
     };
   }
 
   /**
-   * Le compte créé par le système au tout début (administrateur) : il voit l'icône même éteinte
-   * (01/12/2026). La voir seulement : allumer reste l'accord du DG.
+   * Deux comptes allument et éteignent (01/12/2026) : le DG, et le compte créé par le système au
+   * tout début (le développeur, qui essaie avant le DG). Ils voient l'icône même éteinte.
    */
-  private async compteInitial(u: UtilisateurConnecte): Promise<boolean> {
+  private async peutActiver(u: UtilisateurConnecte): Promise<boolean> {
+    if (u.informatique) return false;
+    if (u.role === 'DG') return true;
     if (u.role !== 'ADMIN') return false;
     const [premier] = await this.ds.query<{ id: string }[]>(
       `SELECT id FROM utilisateur ORDER BY "creeLe", id LIMIT 1`,
@@ -112,11 +114,11 @@ export class IaService {
     return premier?.id === u.id;
   }
 
-  /** Le DG allume l'IA (son accord) ; le DG ou l'administrateur l'éteint. */
+  /** Allumer ou éteindre : noté au journal avec le nom de la personne. */
   async activer(u: UtilisateurConnecte, active: boolean) {
-    if (u.informatique || (active && u.role !== 'DG'))
+    if (!(await this.peutActiver(u)))
       throw new ForbiddenException(
-        'Seul le DG peut allumer l’assistant : les questions partent vers un service étranger.',
+        'Seuls le DG et le compte créateur du système peuvent allumer ou éteindre l’assistant.',
       );
     await this.ds.query(
       `INSERT INTO parametre (cle, valeur, description) VALUES ($1, $2, $3)
