@@ -864,7 +864,7 @@ export class AssistantService {
   /* ------------------------------ Qualité ------------------------------ */
 
   private async qualite(u: UtilisateurConnecte) {
-    const t = await this.rec.tableau(u);
+    const t = await this.rec.calculerTableau(u);
     return {
       total: t.total,
       sommable: false,

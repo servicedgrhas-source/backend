@@ -13,6 +13,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { type UtilisateurConnecte, voitToutLePays } from '../auth/auth';
+import { CalculMemorise } from '../common/calcul-memorise';
 import {
   ENVOIS_SIMULTANES,
   parallele,
@@ -179,6 +180,14 @@ const CONTROLES_GARDES = new Map<
   string,
   { empreinte: string; resultat: Promise<ControlesCalcules> }
 >();
+/** Tableau de bord du personnel déjà calculé, par périmètre (voir `tableau`). */
+const TABLEAUX_GARDES = new Map<
+  string,
+  { jour: string; memoire: CalculMemorise<TableauCalcule> }
+>();
+type TableauCalcule = Awaited<
+  ReturnType<RecensementService['calculerTableau']>
+>;
 type ControlesCalcules = Awaited<
   ReturnType<RecensementService['calculerControles']>
 >;
@@ -206,7 +215,12 @@ export class RecensementService {
     private readonly params: ParametresService,
     private readonly effectifs: ControleEffectifsService,
     private readonly campagnes: CampagnesRecensementService,
-  ) {}
+  ) {
+    // Au démarrage : le tableau de tout le pays est préparé, le premier visiteur n'attend pas
+    this.tableauMemorise(this.filtrePerimetre({ tous: true }), {
+      role: 'ADMIN',
+    } as UtilisateurConnecte).memoire.prechauffer(90_000);
+  }
 
   /** Le recensement ouvert : ce que le recensement produit est rangé sous lui. */
   private async campagneOuverte() {
@@ -666,10 +680,6 @@ export class RecensementService {
   async liste(u: UtilisateurConnecte, f: FiltresAgents) {
     const { where, params, ctl } = await this.filtres(u, f);
     const page = Math.max(1, f.page ?? 1);
-    const [{ n }] = await this.agents.query<{ n: number }[]>(
-      `SELECT count(*)::int AS n FROM agent_recense a WHERE ${where}`,
-      params,
-    );
     const lignes = await this.agents.query<Record<string, unknown>[]>(
       `SELECT a.id, a."numeroFiche", a.statut, a."nomComplet", a."dateNaissance", a.matricule, a.telephone,
               a."departementId", a."structureId", s.nom AS "structureNom", a.donnees->>'LIEU_SERVICE' AS "lieuService",
@@ -684,7 +694,23 @@ export class RecensementService {
         LIMIT ${PAR_PAGE} OFFSET ${(page - 1) * PAR_PAGE}`,
       params,
     );
-    if (!ctl) return { total: n, page, parPage: PAR_PAGE, lignes };
+    // Une page incomplète donne déjà le total : on ne recompte que s'il peut y avoir une suite
+    let n = (page - 1) * PAR_PAGE + lignes.length;
+    if (lignes.length === PAR_PAGE || (!lignes.length && page > 1))
+      [{ n }] = await this.agents.query<{ n: number }[]>(
+        `SELECT count(*)::int AS n FROM agent_recense a WHERE ${where}`,
+        params,
+      );
+    // Agents ajoutés : combien dans chaque onglet, en une seule lecture (page « Contrôle des données »)
+    const parAjout = f.ajout ? await this.compterAjouts(u, f.campagne) : null;
+    if (!ctl)
+      return {
+        total: n,
+        page,
+        parPage: PAR_PAGE,
+        lignes,
+        ...(parAjout ? { parAjout } : {}),
+      };
     // Fiches présentant des anomalies : leurs problèmes, et combien de fiches par problème
     const parFiche = await this.anomaliesDe(
       ctl,
@@ -706,6 +732,23 @@ export class RecensementService {
           n: s.size,
         }))
         .sort((a, b) => b.n - a.n),
+    };
+  }
+
+  /** Agents ajoutés au recensement : le nombre à contrôler, à décider, acceptés et rejetés. */
+  private async compterAjouts(u: UtilisateurConnecte, campagne?: number) {
+    const { where, params } = await this.filtres(u, { campagne });
+    const n = await this.agents.query<{ etat: string; n: number }[]>(
+      `SELECT a.contentieux->>'etat' AS etat, count(*)::int AS n FROM agent_recense a
+        WHERE ${where} AND a.contentieux->>'etat' IN ('EN_COURS', 'CONTROLE', 'CONFIRME', 'REJETE') GROUP BY 1`,
+      params,
+    );
+    const de = (etat: string) => n.find((x) => x.etat === etat)?.n ?? 0;
+    return {
+      A_CONTROLER: de('EN_COURS'),
+      A_DECIDER: de('CONTROLE'),
+      ACCEPTES: de('CONFIRME'),
+      REJETES: de('REJETE'),
     };
   }
 
@@ -2974,71 +3017,138 @@ export class RecensementService {
     return { anomalies: (await this.anomaliesDe(ctl, [id])).get(id) ?? [] };
   }
 
+  /** Le calcul gardé d'un périmètre (les comptes qui voient les mêmes fiches partagent le même). */
+  private tableauMemorise(
+    fp: { sql: string; params: unknown[] },
+    u: UtilisateurConnecte,
+  ) {
+    const cle = JSON.stringify([fp.sql, fp.params]);
+    const g = TABLEAUX_GARDES.get(cle) ?? {
+      jour: jourIso(),
+      memoire: new CalculMemorise(
+        this.agents.manager.connection,
+        [
+          'agent_recense',
+          'volontaire',
+          'structure',
+          'referentiel',
+          'parametre',
+        ],
+        () => this.calculerTableau(u),
+        'Tableau de bord du personnel',
+      ),
+    };
+    // Le plus récemment ouvert en dernier : c'est le plus ancien qui part
+    TABLEAUX_GARDES.delete(cle);
+    TABLEAUX_GARDES.set(cle, g);
+    const [ancienne] = TABLEAUX_GARDES.keys();
+    if (TABLEAUX_GARDES.size > 12 && ancienne) TABLEAUX_GARDES.delete(ancienne);
+    return g;
+  }
+
+  /**
+   * Le tableau de bord du personnel, gardé en mémoire (01/12/2026) : rendu tout de suite, refait en
+   * arrière-plan quand les données ont changé, ou quand le jour change (âges, avancements dus).
+   */
   async tableau(u: UtilisateurConnecte) {
+    const g = this.tableauMemorise(
+      this.filtrePerimetre(await this.perimetre(u)),
+      u,
+    );
+    if (g.jour !== jourIso()) {
+      g.jour = jourIso();
+      g.memoire.perimer();
+    }
+    const r = await g.memoire.lire();
+    return {
+      ...r.donnees,
+      calculeLe: new Date(r.le).toISOString(),
+      aJour: r.aJour,
+    };
+  }
+
+  /** Le tableau refait maintenant : chiffres exacts (« Questions et chiffres »). */
+  async calculerTableau(u: UtilisateurConnecte) {
     const c = this.config.get();
     const p = await this.perimetre(u);
     const fp = this.filtrePerimetre(p);
     const w = fp.sql.replace('$X', '$1');
     const q = <T>(sql: string) => this.agents.query<T[]>(sql, fp.params);
-    // Les comptes sont indépendants : lancés ensemble
-    const [
-      [totaux],
-      parStatut,
-      parDepartement,
-      champs,
-      pieces,
-      ctl,
-      parRattachement,
-    ] = await Promise.all([
-      q<{
-        total: number;
-        complets: number;
-        taux: number | null;
-      }>(
-        `SELECT count(*)::int AS total, count(*) FILTER (WHERE complet)::int AS complets, round(avg(taux))::int AS taux FROM agent_recense a WHERE ${w}`,
-      ),
-      q<{ statut: string; n: number; complets: number }>(
-        `SELECT statut, count(*)::int AS n, count(*) FILTER (WHERE complet)::int AS complets FROM agent_recense a WHERE ${w} GROUP BY 1 ORDER BY 2 DESC`,
-      ),
-      q<{
-        departementId: number | null;
-        n: number;
-        complets: number;
-      }>(
-        `SELECT "departementId", count(*)::int AS n, count(*) FILTER (WHERE complet)::int AS complets FROM agent_recense a WHERE ${w} GROUP BY 1 ORDER BY 2 DESC`,
-      ),
-      q<{ code: string; n: number }>(
-        `SELECT x AS code, count(*)::int AS n FROM agent_recense a, jsonb_array_elements_text(coalesce(a.manques->'champs','[]'::jsonb)) x WHERE ${w} GROUP BY 1 ORDER BY 2 DESC`,
-      ),
-      q<{ code: string; n: number; total: number }>(
-        `SELECT x->>'code' AS code, count(*)::int AS n, sum((x->>'manque')::int)::int AS total FROM agent_recense a, jsonb_array_elements(coalesce(a.manques->'pieces','[]'::jsonb)) x WHERE ${w} GROUP BY 1 ORDER BY 2 DESC`,
-      ),
-      this.controles(u),
-      // Où sont rattachées les fiches (DG, 24/11/2026 : « je ne sais même pas combien de fiches
-      // ont des structures de rattachement ») : par type de structure, puis les fiches sans
-      // structure, avec ou sans lieu de service écrit
-      q<{ rattachement: string; n: number }>(
-        `SELECT coalesce(s.type, CASE WHEN coalesce(trim(a.donnees->>'LIEU_SERVICE'), '') <> '' THEN 'SANS_LIEU' ELSE 'SANS_RIEN' END) AS rattachement,
-                  count(*)::int AS n
-             FROM agent_recense a LEFT JOIN structure s ON s.id = a."structureId"
-            WHERE ${w} GROUP BY 1 ORDER BY 2 DESC`,
-      ),
-    ]);
+    // Deux lectures de la table seulement (avant : six en même temps, qui prenaient toutes les
+    // connexions à la base et faisaient attendre les autres pages)
+    const groupes = await q<{
+      g: number;
+      statut: string;
+      departementId: number | null;
+      rattachement: string;
+      n: number;
+      complets: number;
+      taux: number | null;
+    }>(
+      // Où sont rattachées les fiches (DG, 24/11/2026 : « je ne sais même pas combien de fiches ont
+      // des structures de rattachement ») : par type de structure, puis les fiches sans structure,
+      // avec ou sans lieu de service écrit
+      `SELECT grouping(statut, "departementId", rattachement)::int AS g, statut, "departementId", rattachement,
+              count(*)::int AS n, count(*) FILTER (WHERE complet)::int AS complets, round(avg(taux))::int AS taux
+         FROM (SELECT a.statut, a."departementId", a.complet, a.taux,
+                      coalesce(s.type, CASE WHEN coalesce(trim(a.donnees->>'LIEU_SERVICE'), '') <> '' THEN 'SANS_LIEU' ELSE 'SANS_RIEN' END) AS rattachement
+                 FROM agent_recense a LEFT JOIN structure s ON s.id = a."structureId"
+                WHERE ${w}) f
+        GROUP BY GROUPING SETS ((), (statut), ("departementId"), (rattachement))
+        ORDER BY n DESC`,
+    );
+    const manques = await q<{
+      piece: boolean;
+      code: string;
+      n: number;
+      total: number | null;
+    }>(
+      `SELECT x.piece, x.code, count(*)::int AS n, sum(x.manque)::int AS total
+         FROM agent_recense a CROSS JOIN LATERAL (
+           SELECT false AS piece, c AS code, NULL::int AS manque FROM jsonb_array_elements_text(coalesce(a.manques->'champs','[]'::jsonb)) c
+           UNION ALL
+           SELECT true, p->>'code', (p->>'manque')::int FROM jsonb_array_elements(coalesce(a.manques->'pieces','[]'::jsonb)) p
+         ) x WHERE ${w} GROUP BY 1, 2 ORDER BY n DESC`,
+    );
+    const ctl = await this.controles(u);
+    // Les groupes : 7 = tout, 3 = par statut, 5 = par département, 6 = par rattachement
+    const totaux = groupes.find((x) => x.g === 7) ?? {
+      n: 0,
+      complets: 0,
+      taux: null,
+    };
     return {
-      total: totaux.total,
-      parRattachement,
+      total: totaux.n,
+      parRattachement: groupes
+        .filter((x) => x.g === 6)
+        .map((x) => ({ rattachement: x.rattachement, n: x.n })),
       complets: totaux.complets,
       tauxMoyen: totaux.taux ?? 0,
-      parStatut,
-      parDepartement,
-      champsManquants: champs.map((x) => ({
-        ...x,
-        libelle: c.champs.find((ch) => ch.code === x.code)?.libelle ?? x.code,
-      })),
-      piecesManquantes: pieces.map((x) => ({
-        ...x,
-        libelle: c.pieces.find((pc) => pc.code === x.code)?.libelle ?? x.code,
-      })),
+      parStatut: groupes
+        .filter((x) => x.g === 3)
+        .map((x) => ({ statut: x.statut, n: x.n, complets: x.complets })),
+      parDepartement: groupes
+        .filter((x) => x.g === 5)
+        .map((x) => ({
+          departementId: x.departementId,
+          n: x.n,
+          complets: x.complets,
+        })),
+      champsManquants: manques
+        .filter((x) => !x.piece)
+        .map((x) => ({
+          code: x.code,
+          n: x.n,
+          libelle: c.champs.find((ch) => ch.code === x.code)?.libelle ?? x.code,
+        })),
+      piecesManquantes: manques
+        .filter((x) => x.piece)
+        .map((x) => ({
+          code: x.code,
+          n: x.n,
+          total: x.total,
+          libelle: c.pieces.find((pc) => pc.code === x.code)?.libelle ?? x.code,
+        })),
       controles: [...ctl.ids.entries()]
         .map(([code, s]) => ({
           code,

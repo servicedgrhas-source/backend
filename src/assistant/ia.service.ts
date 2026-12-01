@@ -118,7 +118,7 @@ export class IaService {
   async activer(u: UtilisateurConnecte, active: boolean) {
     if (!(await this.peutActiver(u)))
       throw new ForbiddenException(
-        'Seuls le DG et le compte créateur du système peuvent allumer ou éteindre l’assistant.',
+        'Seuls le DG et le compte créateur du système peuvent allumer ou éteindre SIRA.',
       );
     await this.ds.query(
       `INSERT INTO parametre (cle, valeur, description) VALUES ($1, $2, $3)
@@ -126,7 +126,7 @@ export class IaService {
       [
         CLE_ACTIVE,
         active ? 'OUI' : 'NON',
-        'Assistant du DG : les questions (sans nom) partent vers l’IA',
+        'SIRA (assistant du DG) : les questions (sans nom) partent vers l’IA',
       ],
     );
     await this.journal.log(
@@ -143,8 +143,7 @@ export class IaService {
     u: UtilisateurConnecte,
     texte: unknown,
   ): Promise<ReponseQuestion> {
-    if (u.informatique)
-      throw new ForbiddenException('L’assistant est ouvert au DG.');
+    if (u.informatique) throw new ForbiddenException('SIRA est ouvert au DG.');
     const question = typeof texte === 'string' ? texte.trim() : '';
     if (question.length < 5)
       throw new BadRequestException('Écrivez votre question.');
@@ -154,7 +153,7 @@ export class IaService {
       );
     if (!this.cle() || !(await this.activee()))
       throw new ServiceUnavailableException(
-        'L’assistant n’est pas allumé. Choisissez une question dans la liste.',
+        'SIRA n’est pas allumé. Choisissez une question dans la liste.',
       );
     const catalogue = await this.assistant.catalogue();
     const manque = (debut: string) =>
@@ -291,19 +290,19 @@ export class IaService {
         `Assistant : ${e instanceof Error ? e.constructor.name : 'erreur'}${e instanceof Anthropic.APIError && e.status ? ` ${e.status}` : ''}`,
       );
       let message =
-        'L’assistant ne répond pas pour le moment. Choisissez une question dans la liste.';
+        'SIRA ne répond pas pour le moment. Choisissez une question dans la liste.';
       if (
         e instanceof Anthropic.AuthenticationError ||
         e instanceof Anthropic.PermissionDeniedError
       )
         message =
-          'La clé de l’assistant est refusée : l’administrateur doit la vérifier. Choisissez une question dans la liste.';
+          'La clé de SIRA est refusée : l’administrateur doit la vérifier. Choisissez une question dans la liste.';
       else if (e instanceof Anthropic.RateLimitError)
         message =
           'Trop de questions à la fois : réessayez dans une minute, ou choisissez une question dans la liste.';
       else if (e instanceof Anthropic.APIError && e.status === 402)
         message =
-          'Le crédit de l’assistant est épuisé. Choisissez une question dans la liste.';
+          'Le crédit de SIRA est épuisé. Choisissez une question dans la liste.';
       throw new ServiceUnavailableException(message);
     }
   }

@@ -1655,6 +1655,8 @@ export class ModificationRecensement {
 }
 
 @Entity('agent_recense')
+// (index sur contentieux->>'etat' : créé par la migration IndexAgentsAjoutes, à ne pas supprimer)
+@Index('IDX_agent_recense_contentieux_etat', { synchronize: false })
 export class AgentRecense {
   @PrimaryGeneratedColumn() id: number;
   /** N° de fiche donné automatiquement (REC-000123). */

@@ -88,6 +88,12 @@ export class CalculMemorise<T> {
     this.valeur = null;
   }
 
+  /** Le résultat gardé reste affiché, mais le prochain appel le refait en arrière-plan. */
+  perimer() {
+    if (this.valeur) this.valeur.signature = 'perime';
+    this.derniereVerification = 0;
+  }
+
   /** Préparer le calcul en arrière-plan (démarrage du serveur). */
   prechauffer(delai = 20_000) {
     if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID) return;
