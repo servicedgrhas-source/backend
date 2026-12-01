@@ -93,6 +93,18 @@ const CANDIDATS = `
      -- (les doublons d'une fiche du registre sont supprimés, pas mis en retrait)
      AND NOT ${DOUBLON_DU_REGISTRE}`;
 
+/**
+ * L'opération longue en cours (01/12/2026 : 413 fusions = 3 min 30 ; l'hébergeur coupe une demande
+ * après ~100 s, la page tournait sans fin) : lancée en arrière-plan, la page suit son avancement.
+ */
+let operation: {
+  quoi: 'RETRAITS' | 'STATUTS';
+  debut: number;
+  fin?: number;
+  resultat?: unknown;
+  erreur?: string;
+} | null = null;
+
 @Injectable()
 export class RetraitsService {
   constructor(
@@ -178,6 +190,52 @@ export class RetraitsService {
    * Supprimer les doublons d'une fiche du registre (fusionnés dans celle-ci), puis mettre en retrait
    * les groupes choisis (fiches non gardées).
    */
+  /** Lance en arrière-plan une opération qui peut durer plusieurs minutes. */
+  private lancer(
+    quoi: 'RETRAITS' | 'STATUTS',
+    travail: () => Promise<unknown>,
+  ) {
+    if (operation && !operation.fin)
+      throw new BadRequestException(
+        'Une opération est déjà en cours : attendez qu’elle finisse.',
+      );
+    const op: NonNullable<typeof operation> = { quoi, debut: Date.now() };
+    operation = op;
+    travail()
+      .then((r) => (op.resultat = r))
+      .catch((e: Error) => (op.erreur = e.message))
+      .finally(() => (op.fin = Date.now()));
+    return { lance: true };
+  }
+
+  /** Où en est l'opération lancée (la page la relit toutes les 3 secondes). */
+  etatOperation() {
+    if (!operation) return { enCours: false };
+    const { quoi, debut, fin, resultat, erreur } = operation;
+    return {
+      quoi,
+      enCours: !fin,
+      depuis: Math.round(((fin ?? Date.now()) - debut) / 1000),
+      resultat: resultat ?? null,
+      erreur: erreur ?? null,
+    };
+  }
+
+  /** Mise en retrait (et fusion des doublons), en arrière-plan. */
+  lancerRetraits(u: UtilisateurConnecte, motifs: string[]) {
+    if (
+      !motifs.some((m) => m in MOTIFS_RETRAIT) &&
+      !motifs.includes(DOUBLONS_FICHE_REGISTRE)
+    )
+      throw new BadRequestException('Choisissez au moins un groupe à retirer.');
+    return this.lancer('RETRAITS', () => this.appliquer(u, motifs));
+  }
+
+  /** Statuts alignés sur le registre, en arrière-plan. */
+  lancerStatuts(u: UtilisateurConnecte) {
+    return this.lancer('STATUTS', () => this.alignerStatuts(u));
+  }
+
   async appliquer(u: UtilisateurConnecte, motifs: string[]) {
     const choisis = motifs.filter((m) => m in MOTIFS_RETRAIT);
     const fusionner = motifs.includes(DOUBLONS_FICHE_REGISTRE);

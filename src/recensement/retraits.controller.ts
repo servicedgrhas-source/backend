@@ -43,10 +43,18 @@ export class RetraitsController {
     @Utilisateur() u: UtilisateurConnecte,
     @Body() corps: { motifs?: unknown },
   ) {
-    return this.service.appliquer(
+    // (en arrière-plan : la page suit l'avancement par « operation »)
+    return this.service.lancerRetraits(
       u,
       Array.isArray(corps?.motifs) ? corps.motifs.map(String) : [],
     );
+  }
+
+  /** Où en est l'opération lancée (mise en retrait, statuts) : DG. */
+  @Roles('DG')
+  @Get('operation')
+  operation() {
+    return this.service.etatOperation();
   }
 
   /** Les statuts à aligner sur le registre (DG). */
@@ -61,7 +69,7 @@ export class RetraitsController {
   @Post('statuts')
   @HttpCode(200)
   alignerStatuts(@Utilisateur() u: UtilisateurConnecte) {
-    return this.service.alignerStatuts(u);
+    return this.service.lancerStatuts(u);
   }
 
   /** Réintégrer des fiches dans la base (DG). */
