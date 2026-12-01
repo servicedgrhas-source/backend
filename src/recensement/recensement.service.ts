@@ -1943,6 +1943,16 @@ export class RecensementService {
         indices.push(
           'inscrite deux fois au registre : la fusion sort l’inscription en trop comme « Doublon »',
         );
+      const etat = [a, b].some((y) => STATUTS_ETAT.includes(y.statut));
+      const enPoste = [a, b].some(
+        (y) =>
+          !!y.volontaireId &&
+          inscriptions.get(y.volontaireId)?.statut === 'EN_POSTE',
+      );
+      if (etat && enPoste)
+        indices.push(
+          'la fusion sort l’inscription en poste du registre : « Recruté à la Fonction Publique »',
+        );
       if (a.nomNormalise === b.nomNormalise) indices.push('nom écrit pareil');
       if (a.dateNaissance && a.dateNaissance === b.dateNaissance)
         indices.push('même date de naissance');
@@ -2062,6 +2072,16 @@ export class RecensementService {
     if (parcours[parcours.length - 1]?.statut !== statut)
       parcours.push(etape(statut, u.nom, jourIso(), 'Fusion de deux fiches'));
     const volontaireId = inscriptionGardee ?? a.volontaireId ?? b.volontaireId;
+    // Agent de l'État lié à une inscription encore en poste au registre (01/12/2026) : il sort du
+    // registre, motif « Recruté à la Fonction Publique » ; sinon la bourse continue de le payer
+    let inscriptionRecrutee: string | null = null;
+    if (STATUTS_ETAT.includes(statut) && volontaireId) {
+      const [v] = await this.agents.query<{ statut: string }[]>(
+        `SELECT statut FROM volontaire WHERE id = $1`,
+        [volontaireId],
+      );
+      if (v?.statut === 'EN_POSTE') inscriptionRecrutee = volontaireId;
+    }
     const contentieux =
       enAttente(a.contentieux) && !enAttente(b.contentieux)
         ? {
@@ -2078,6 +2098,23 @@ export class RecensementService {
     for (const [k, n] of Object.entries(f.get(b.id) ?? {}))
       fournies[k] = (fournies[k] ?? 0) + n;
     await this.agents.manager.transaction(async (m) => {
+      if (inscriptionRecrutee) {
+        await m.query(
+          `UPDATE volontaire SET statut = 'SORTI', "motifSortie" = 'RECRUTE_FP', "dateSortie" = CURRENT_DATE
+            WHERE id = $1 AND statut = 'EN_POSTE'`,
+          [inscriptionRecrutee],
+        );
+        await m.save(MouvementVolontaire, {
+          volontaireId: inscriptionRecrutee,
+          type: 'SORTIE',
+          dateEffet: jourIso(),
+          motif: 'RECRUTE_FP',
+          details: {
+            observation: `Agent de l’État (${statut.toLowerCase()}${a.matricule || b.matricule ? `, matricule ${a.matricule || b.matricule}` : ''}) : fusion des fiches ${a.numeroFiche} et ${b.numeroFiche}`,
+          },
+          par: u.nom,
+        });
+      }
       if (inscriptionDoublon) {
         await m.query(
           `UPDATE volontaire SET statut = 'SORTI', "motifSortie" = 'DOUBLON',
@@ -2182,6 +2219,9 @@ export class RecensementService {
       fusionnee: `${b.nomComplet} (${b.numeroFiche}, ${b.statut})`,
       ...(inscriptionDoublon
         ? { inscriptionSortieCommeDoublon: inscriptionDoublon.id }
+        : {}),
+      ...(inscriptionRecrutee
+        ? { inscriptionSortieRecruteeFP: inscriptionRecrutee }
         : {}),
     });
     return a;
