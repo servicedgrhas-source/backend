@@ -98,7 +98,7 @@ const CANDIDATS = `
  * après ~100 s, la page tournait sans fin) : lancée en arrière-plan, la page suit son avancement.
  */
 let operation: {
-  quoi: 'RETRAITS' | 'STATUTS';
+  quoi: 'RETRAITS' | 'STATUTS' | 'MEMES_PERSONNES';
   debut: number;
   fin?: number;
   resultat?: unknown;
@@ -191,8 +191,8 @@ export class RetraitsService {
    * les groupes choisis (fiches non gardées).
    */
   /** Lance en arrière-plan une opération qui peut durer plusieurs minutes. */
-  private lancer(
-    quoi: 'RETRAITS' | 'STATUTS',
+  lancer(
+    quoi: 'RETRAITS' | 'STATUTS' | 'MEMES_PERSONNES',
     travail: () => Promise<unknown>,
   ) {
     if (operation && !operation.fin)

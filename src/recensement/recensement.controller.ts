@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
   Param,
   ParseIntPipe,
   Post,
@@ -32,6 +33,7 @@ import {
 } from './retards-echelons.service';
 import { configDefaut, LIBELLES_TYPES } from './configuration';
 import { ExcelRecensementService } from './excel-recensement.service';
+import { RetraitsService } from './retraits.service';
 import {
   RecensementService,
   type ChangementStatutDto,
@@ -94,6 +96,7 @@ export class RecensementController {
     private readonly carriere: CarriereService,
     private readonly effectifs: ControleEffectifsService,
     private readonly retards: RetardsEchelonsService,
+    private readonly retraits: RetraitsService,
   ) {}
 
   /* ------------------------------ Configuration ------------------------------ */
@@ -151,6 +154,35 @@ export class RecensementController {
     @Query('q') q?: string,
   ) {
     return this.rec.rechercheRapide(u, String(q ?? ''));
+  }
+
+  /**
+   * « Même personne probable » traitée en série (01/12/2026) : les paires sûrement différentes
+   * (deux matricules, deux inscriptions au registre) et sûrement la même personne (nom écrit pareil).
+   */
+  @Roles(...ROLES_TRAITEMENT)
+  @Get('agents/memes-personnes')
+  memesPersonnesEnSerie(@Utilisateur() u: UtilisateurConnecte) {
+    return this.rec.memesPersonnesEnSerie(u);
+  }
+
+  /** Déclarer différentes, d'un coup, les paires qui sont sûrement deux personnes (DG). */
+  @Roles('DG')
+  @Post('agents/memes-personnes/distinguer')
+  @HttpCode(200)
+  distinguerEnSerie(@Utilisateur() u: UtilisateurConnecte) {
+    return this.rec.distinguerEnSerie(u);
+  }
+
+  /** Fusionner, d'un coup, les paires qui sont sûrement la même personne (DG, en arrière-plan). */
+  @Roles('DG')
+  @Post('agents/memes-personnes/fusionner')
+  @HttpCode(200)
+  fusionnerEnSerie(@Utilisateur() u: UtilisateurConnecte) {
+    // (la page suit l'avancement par « recensement/retraits/operation »)
+    return this.retraits.lancer('MEMES_PERSONNES', () =>
+      this.rec.fusionnerEnSerie(u),
+    );
   }
 
   /** Bottin imprimable : toute la liste filtrée, par ordre alphabétique. */

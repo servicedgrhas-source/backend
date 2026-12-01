@@ -36,6 +36,7 @@ import {
   Structure,
 } from '../entities';
 import { motsDuNom, ressemblance } from '../common/ressemblance';
+import { pairesMemePersonne } from './memes-personnes';
 import { AffectationService } from '../affectation/affectation.service';
 import { ControleEffectifsService } from './controle-effectifs.service';
 import {
@@ -1806,6 +1807,147 @@ export class RecensementService {
   }
 
   /**
+   * « Même personne probable sous deux fiches », rangé pour un traitement en série (01/12/2026 :
+   * 538 fiches, 280 paires) :
+   * - différentes : deux matricules différents, ou deux inscriptions différentes au registre ;
+   * - mêmes : nom écrit pareil, rien de contraire, et chaque fiche dans une seule paire. La fiche
+   *   gardée est la plus sûre (date de naissance, puis matricule, puis agent de l'État) ; l'autre
+   *   est le plus souvent la fiche venue du registre de l'enrôlement, sans date ;
+   * - le reste se regarde une paire à la fois (« Corriger » sur la fiche).
+   */
+  private async pairesEnSerie(u: UtilisateurConnecte) {
+    const fp = this.filtrePerimetre(await this.perimetre(u));
+    const lignes = await this.agents.query<
+      {
+        id: number;
+        numeroFiche: string;
+        nomComplet: string;
+        nomNormalise: string;
+        dateNaissance: string | null;
+        distinctes: number[] | null;
+        statut: string;
+        matricule: string | null;
+        volontaireId: string | null;
+        structure: string | null;
+        departementId: number | null;
+      }[]
+    >(
+      `SELECT a.id, a."numeroFiche", a."nomComplet", a."nomNormalise",
+              to_char(a."dateNaissance", 'YYYY-MM-DD') AS "dateNaissance", a.distinctes, a.statut,
+              coalesce(nullif(trim(a.matricule), ''), nullif(trim(a.donnees->>'MATRICULE_SOLDE'), '')) AS matricule,
+              a."volontaireId", s.nom AS structure, a."departementId"
+         FROM agent_recense a LEFT JOIN structure s ON s.id = a."structureId"
+        WHERE ${fp.sql.replace('$X', '$1')}
+        ORDER BY a.id`,
+      fp.params,
+    );
+    const paires = pairesMemePersonne(lignes);
+    const combien = new Map<number, number>();
+    for (const [a, b] of paires)
+      for (const x of [a, b]) combien.set(x.id, (combien.get(x.id) ?? 0) + 1);
+    type L = (typeof lignes)[number];
+    const mat = (x: L) =>
+      x.matricule?.toUpperCase().replace(/\s+/g, '') || null;
+    const fiche = (x: L) => ({
+      id: x.id,
+      numeroFiche: x.numeroFiche,
+      nomComplet: x.nomComplet,
+      dateNaissance: x.dateNaissance,
+      statut: x.statut,
+      matricule: x.matricule,
+      structure: x.structure,
+      departementId: x.departementId,
+      registre: !!x.volontaireId,
+    });
+    type F = ReturnType<typeof fiche>;
+    // La fiche à garder : date de naissance, puis matricule, puis agent de l'État, puis la plus ancienne
+    const poids = (x: L) =>
+      (x.dateNaissance ? 4 : 0) +
+      (mat(x) ? 2 : 0) +
+      (STATUTS_ETAT.includes(x.statut) ? 1 : 0);
+    const differentes: { a: F; b: F; raison: string }[] = [];
+    const memes: { garder: F; absorber: F }[] = [];
+    let aRegarder = 0;
+    for (const [a, b] of paires) {
+      const ma = mat(a);
+      const mb = mat(b);
+      if (ma && mb && ma !== mb)
+        differentes.push({
+          a: fiche(a),
+          b: fiche(b),
+          raison: `deux matricules : ${a.matricule} et ${b.matricule}`,
+        });
+      else if (
+        a.volontaireId &&
+        b.volontaireId &&
+        a.volontaireId !== b.volontaireId
+      )
+        differentes.push({
+          a: fiche(a),
+          b: fiche(b),
+          raison: 'deux inscriptions au registre de l’enrôlement',
+        });
+      else if (
+        a.nomNormalise === b.nomNormalise &&
+        combien.get(a.id) === 1 &&
+        combien.get(b.id) === 1
+      ) {
+        const [g, x] =
+          poids(b) > poids(a) || (poids(b) === poids(a) && b.id < a.id)
+            ? [b, a]
+            : [a, b];
+        memes.push({ garder: fiche(g), absorber: fiche(x) });
+      } else aRegarder++;
+    }
+    const tri = (x: { nomComplet: string }, y: { nomComplet: string }) =>
+      x.nomComplet.localeCompare(y.nomComplet, 'fr');
+    differentes.sort((x, y) => tri(x.a, y.a));
+    memes.sort((x, y) => tri(x.garder, y.garder));
+    return { paires: paires.length, differentes, memes, aRegarder };
+  }
+
+  memesPersonnesEnSerie(u: UtilisateurConnecte) {
+    return this.pairesEnSerie(u);
+  }
+
+  /** Les paires sûrement différentes, déclarées différentes d'un coup (elles ne sont plus proposées). */
+  async distinguerEnSerie(u: UtilisateurConnecte) {
+    const { differentes } = await this.pairesEnSerie(u);
+    if (!differentes.length)
+      throw new BadRequestException('Aucune paire à déclarer différente.');
+    // (distinctes est une liste jsonb d'identifiants)
+    const ajouter = `UPDATE agent_recense
+         SET distinctes = coalesce(distinctes, '[]'::jsonb) || jsonb_build_array($2::int)
+       WHERE id = $1 AND NOT coalesce(distinctes, '[]'::jsonb) @> jsonb_build_array($2::int)`;
+    await this.agents.manager.transaction(async (m) => {
+      for (const { a, b } of differentes) {
+        await m.query(ajouter, [a.id, b.id]);
+        await m.query(ajouter, [b.id, a.id]);
+      }
+    });
+    await this.journal.log(u, 'PERSONNEL_DISTINCTS', 'agent_recense', null, {
+      enSerie: differentes.length,
+      paires: differentes.map((p) => `${p.a.numeroFiche} / ${p.b.numeroFiche}`),
+    });
+    return { declarees: differentes.length };
+  }
+
+  /** Les paires sûrement la même personne, fusionnées une à une (la fiche la plus sûre est gardée). */
+  async fusionnerEnSerie(u: UtilisateurConnecte) {
+    const { memes } = await this.pairesEnSerie(u);
+    let fusionnees = 0;
+    const echecs: string[] = [];
+    for (const p of memes)
+      try {
+        await this.fusionner(u, p.garder.id, p.absorber.id);
+        fusionnees++;
+      } catch (e) {
+        echecs.push(`${p.garder.nomComplet} : ${(e as Error).message}`);
+      }
+    return { fusionnees, echecs };
+  }
+
+  /**
    * Fusion de deux fiches de la même personne (venue de deux bases : volontaire puis fonctionnaire…).
    * La fiche gardée prend ce qui lui manque dans l'autre ; pièces et parcours sont réunis ; un statut
    * d'agent de l'État l'emporte sur volontaire ou communautaire. L'autre fiche disparaît.
@@ -2430,23 +2572,8 @@ export class RecensementService {
     const cle = empreinte.digest('hex');
     let memes = MEMES_PERSONNES.get(cle);
     if (!memes) {
-      memes = [];
-      const index = new IndexNoms<(typeof lignes)[number]>();
-      for (const l of lignes) {
-        for (const x of index.probables(l.nomComplet, l.dateNaissance))
-          if (
-            !(l.distinctes ?? []).includes(x.id) &&
-            !(x.distinctes ?? []).includes(l.id) &&
-            // Même nom écrit pareil et même date : déjà « DOUBLON »
-            !(
-              x.nomNormalise === l.nomNormalise &&
-              x.dateNaissance &&
-              x.dateNaissance === l.dateNaissance
-            )
-          )
-            memes.push(l.id, x.id);
-        index.ajouter(l.nomComplet, l.dateNaissance, l);
-      }
+      // (même règle que le traitement en série : memes-personnes.ts)
+      memes = pairesMemePersonne(lignes).flatMap(([x, l]) => [l.id, x.id]);
       MEMES_PERSONNES.delete(cle);
       MEMES_PERSONNES.set(cle, memes);
       // Quelques périmètres seulement (DGRHAS, une DDEPPSA, une école…)
