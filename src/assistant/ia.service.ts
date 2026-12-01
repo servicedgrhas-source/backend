@@ -95,7 +95,21 @@ export class IaService {
       limite: LIMITE_JOUR(),
       envoyees: await this.envoyeesAujourdhui(),
       peutActiver: u.role === 'DG' && !u.informatique,
+      visibleEteint:
+        !u.informatique && (u.role === 'DG' || (await this.compteInitial(u))),
     };
+  }
+
+  /**
+   * Le compte créé par le système au tout début (administrateur) : il voit l'icône même éteinte
+   * (01/12/2026). La voir seulement : allumer reste l'accord du DG.
+   */
+  private async compteInitial(u: UtilisateurConnecte): Promise<boolean> {
+    if (u.role !== 'ADMIN') return false;
+    const [premier] = await this.ds.query<{ id: string }[]>(
+      `SELECT id FROM utilisateur ORDER BY "creeLe", id LIMIT 1`,
+    );
+    return premier?.id === u.id;
   }
 
   /** Le DG allume l'IA (son accord) ; le DG ou l'administrateur l'éteint. */
