@@ -1,6 +1,15 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { Roles, Utilisateur, type UtilisateurConnecte } from '../auth/auth';
 import { AssistantService } from './assistant.service';
+import { IaService } from './ia.service';
 
 /**
  * Questions et chiffres du DG (01/12/2026) : lecture seule, au DG et à l'administrateur pendant
@@ -9,7 +18,10 @@ import { AssistantService } from './assistant.service';
 @Roles('DG')
 @Controller('assistant')
 export class AssistantController {
-  constructor(private readonly service: AssistantService) {}
+  constructor(
+    private readonly service: AssistantService,
+    private readonly ia: IaService,
+  ) {}
 
   @Get('catalogue')
   catalogue() {
@@ -23,5 +35,28 @@ export class AssistantController {
     @Query() q: Record<string, unknown>,
   ) {
     return this.service.calculer(u, code, q);
+  }
+
+  /** L'assistant en langage courant est-il allumé ? */
+  @Get('ia')
+  etat(@Utilisateur() u: UtilisateurConnecte) {
+    return this.ia.etat(u);
+  }
+
+  /** Allumer (DG seulement : c'est son accord) ou éteindre. */
+  @Post('ia')
+  @HttpCode(200)
+  activer(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Body() b: { active?: unknown },
+  ) {
+    return this.ia.activer(u, b?.active === true);
+  }
+
+  /** Une question en français : traduite en un calcul du catalogue, jamais répondue par l'IA. */
+  @Post('question')
+  @HttpCode(200)
+  poser(@Utilisateur() u: UtilisateurConnecte, @Body() b: { texte?: unknown }) {
+    return this.ia.poser(u, b?.texte);
   }
 }

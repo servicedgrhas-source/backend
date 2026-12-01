@@ -110,6 +110,7 @@ import { PlacementNominationsController } from './nominations/placement.controll
 import { PlacementNominationsService } from './nominations/placement.service';
 import { SuiviController } from './etablissements/suivi.controller';
 import { AssistantController } from './assistant/assistant.controller';
+import { IaService } from './assistant/ia.service';
 import { AssistantService } from './assistant/assistant.service';
 import { ClassesDeclareesController } from './etablissements/classes-declarees.controller';
 import { ClassesDeclareesService } from './etablissements/classes-declarees.service';
@@ -285,6 +286,7 @@ import { ReferentielsService } from './referentiels/referentiels.service';
     RepertoireEcolesService,
     ClassesDeclareesService,
     AssistantService,
+    IaService,
     DemandesService,
     PrestationsService,
     ExcelRecensementService,

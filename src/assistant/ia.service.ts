@@ -1,0 +1,365 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import Anthropic from '@anthropic-ai/sdk';
+import { DataSource } from 'typeorm';
+import type { UtilisateurConnecte } from '../auth/auth';
+import { normaliser } from '../common/texte';
+import { JournalService } from '../core/core.service';
+import { AssistantService } from './assistant.service';
+import { questionsPretes } from './catalogue';
+import {
+  consigne,
+  lireReponse,
+  parleDeMatiere,
+  SCHEMA,
+  type Interpretation,
+} from './interprete';
+import { masquer } from './masque';
+
+/** Modèle choisi le 01/12/2026 (le moins cher) ; IA_MODELE permet d'en changer sans rien réécrire. */
+const MODELE = () => process.env.IA_MODELE?.trim() || 'claude-haiku-5-5';
+/** Questions envoyées à l'IA par jour, tous comptes ensemble. */
+const LIMITE_JOUR = () => {
+  const n = Number(process.env.IA_LIMITE_JOUR);
+  return Number.isInteger(n) && n > 0 ? n : 100;
+};
+const CLE_ACTIVE = 'ASSISTANT_IA';
+const LONGUEUR_MAX = 300;
+
+export interface ReponseQuestion {
+  statut: 'COMPRISE' | 'PAS_COMPRISE';
+  calcul?: string;
+  valeurs?: Record<string, string>;
+  par?: string | null;
+  message?: string;
+  proches?: {
+    texte: string;
+    calcul: string;
+    valeurs: Record<string, string>;
+  }[];
+  lien?: { href: string; libelle: string };
+  /** Exactement ce qui est parti vers l'IA ; null : rien n'est parti. */
+  envoye: string | null;
+}
+
+/** Noms de nos bases (mots à plat), gardés 30 minutes ; hors de l'instance, refaite à chaque demande. */
+let memoireNoms: { le: number; noms: Promise<Set<string>> } | null = null;
+/** Interprétations déjà demandées aujourd'hui : la même question ne repart pas. */
+const dejaLues = new Map<string, { jour: string; i: Interpretation }>();
+
+@Injectable()
+export class IaService {
+  private readonly log = new Logger(IaService.name);
+
+  constructor(
+    private readonly ds: DataSource,
+    private readonly assistant: AssistantService,
+    private readonly journal: JournalService,
+  ) {}
+
+  private cle() {
+    return process.env.ANTHROPIC_API_KEY?.trim() || null;
+  }
+
+  private async activee(): Promise<boolean> {
+    const [p] = await this.ds.query<{ valeur: string }[]>(
+      `SELECT valeur FROM parametre WHERE cle = $1`,
+      [CLE_ACTIVE],
+    );
+    return p?.valeur === 'OUI';
+  }
+
+  private async envoyeesAujourdhui(): Promise<number> {
+    const [{ n }] = await this.ds.query<{ n: number }[]>(
+      `SELECT count(*)::int AS n FROM journal
+        WHERE action = 'ASSISTANT_QUESTION' AND date >= current_date AND details->>'envoyee' = 'true'`,
+    );
+    return n;
+  }
+
+  async etat(u: UtilisateurConnecte) {
+    const active = await this.activee();
+    return {
+      /** Une clé est enregistrée sur le serveur (jamais montrée). */
+      cle: !!this.cle(),
+      active,
+      prete: active && !!this.cle(),
+      modele: MODELE(),
+      limite: LIMITE_JOUR(),
+      envoyees: await this.envoyeesAujourdhui(),
+      peutActiver: u.role === 'DG' && !u.informatique,
+    };
+  }
+
+  /** Le DG allume l'IA (son accord) ; le DG ou l'administrateur l'éteint. */
+  async activer(u: UtilisateurConnecte, active: boolean) {
+    if (u.informatique || (active && u.role !== 'DG'))
+      throw new ForbiddenException(
+        'Seul le DG peut allumer l’assistant : les questions partent vers un service étranger.',
+      );
+    await this.ds.query(
+      `INSERT INTO parametre (cle, valeur, description) VALUES ($1, $2, $3)
+       ON CONFLICT (cle) DO UPDATE SET valeur = excluded.valeur`,
+      [
+        CLE_ACTIVE,
+        active ? 'OUI' : 'NON',
+        'Assistant du DG : les questions (sans nom) partent vers l’IA',
+      ],
+    );
+    await this.journal.log(
+      u,
+      active ? 'ASSISTANT_IA_ALLUMEE' : 'ASSISTANT_IA_ETEINTE',
+      'assistant',
+      null,
+      { modele: MODELE() },
+    );
+    return this.etat(u);
+  }
+
+  async poser(
+    u: UtilisateurConnecte,
+    texte: unknown,
+  ): Promise<ReponseQuestion> {
+    if (u.informatique)
+      throw new ForbiddenException('L’assistant est ouvert au DG.');
+    const question = typeof texte === 'string' ? texte.trim() : '';
+    if (question.length < 5)
+      throw new BadRequestException('Écrivez votre question.');
+    if (question.length > LONGUEUR_MAX)
+      throw new BadRequestException(
+        `Question trop longue : ${LONGUEUR_MAX} caractères au plus.`,
+      );
+    if (!this.cle() || !(await this.activee()))
+      throw new ServiceUnavailableException(
+        'L’assistant n’est pas allumé. Choisissez une question dans la liste.',
+      );
+    const catalogue = await this.assistant.catalogue();
+    const manque = (debut: string) =>
+      catalogue.sansReponse.find((x) => x.question.includes(debut));
+
+    // La matière : le système sait déjà que l'information manque, rien ne part
+    const specialite = manque('professeurs de maths');
+    if (specialite && parleDeMatiere(question))
+      return this.pasComprise(u, 'SPECIALITE', [], null, catalogue.sansReponse);
+
+    const masquee = masquer(
+      question,
+      await this.noms(),
+      new Set(
+        catalogue.departements.flatMap((d) =>
+          normaliser(d.nom)
+            .split(/[^A-Z]+/)
+            .filter(Boolean),
+        ),
+      ),
+    );
+    if (masquee.personne)
+      return this.pasComprise(u, 'PERSONNE', [], null, catalogue.sansReponse);
+
+    const jour = new Date().toISOString().slice(0, 10);
+    const cle = normaliser(masquee.texte);
+    const lue = dejaLues.get(cle);
+    let i: Interpretation;
+    let usage: { entree: number; sortie: number } | null = null;
+    if (lue?.jour === jour) i = lue.i;
+    else {
+      if ((await this.envoyeesAujourdhui()) >= LIMITE_JOUR())
+        throw new HttpException(
+          `La limite de ${LIMITE_JOUR()} questions par jour est atteinte. Choisissez une question dans la liste.`,
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      const r = await this.interpreter(masquee.texte, catalogue.departements);
+      i = r.i;
+      usage = r.usage;
+      if (dejaLues.size > 500) dejaLues.clear();
+      dejaLues.set(cle, { jour, i });
+    }
+    await this.journal.log(u, 'ASSISTANT_QUESTION', 'assistant', null, {
+      envoye: masquee.texte,
+      envoyee: !!usage,
+      ...(i.compris
+        ? { calcul: i.calcul, criteres: i.valeurs, par: i.par }
+        : { motif: i.motif }),
+      ...(usage ? { modele: MODELE(), ...usage } : {}),
+    });
+    const envoye = usage ? masquee.texte : null;
+    if (!i.compris)
+      return this.pasComprise(
+        null,
+        i.motif,
+        i.proches,
+        envoye,
+        catalogue.sansReponse,
+      );
+    return {
+      statut: 'COMPRISE',
+      calcul: i.calcul,
+      valeurs: i.valeurs,
+      par: i.par,
+      envoye,
+    };
+  }
+
+  /** L'appel à l'IA : la question masquée et la consigne, rien d'autre. */
+  async interpreter(
+    texte: string,
+    departements: { id: number; nom: string }[],
+  ): Promise<{ i: Interpretation; usage: { entree: number; sortie: number } }> {
+    const client = new Anthropic({
+      apiKey: this.cle()!,
+      timeout: 20_000,
+      maxRetries: 1,
+    });
+    try {
+      const r = await client.messages.create({
+        model: MODELE(),
+        max_tokens: 4000,
+        output_config: {
+          effort: 'low',
+          format: {
+            type: 'json_schema',
+            schema: SCHEMA as unknown as Record<string, unknown>,
+          },
+        },
+        // La consigne ne change pas d'une question à l'autre : relue à moindre coût
+        system: [
+          {
+            type: 'text',
+            text: consigne(departements),
+            cache_control: { type: 'ephemeral' },
+          },
+        ],
+        messages: [
+          {
+            role: 'user',
+            content: `Nous sommes en ${new Date().toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}.\nQuestion : ${texte}`,
+          },
+        ],
+      });
+      const usage = {
+        entree:
+          r.usage.input_tokens +
+          (r.usage.cache_read_input_tokens ?? 0) +
+          (r.usage.cache_creation_input_tokens ?? 0),
+        sortie: r.usage.output_tokens,
+      };
+      // Refus du service, ou réponse coupée : la question n'est pas comprise
+      if (r.stop_reason !== 'end_turn')
+        return {
+          i: { compris: false, motif: 'PAS_CLAIR', proches: [] },
+          usage,
+        };
+      const json = r.content
+        .map((b) => (b.type === 'text' ? b.text : ''))
+        .join('');
+      let lu: unknown = null;
+      try {
+        lu = JSON.parse(json);
+      } catch {
+        lu = null;
+      }
+      return {
+        i: lireReponse(lu, new Set(departements.map((d) => d.id))),
+        usage,
+      };
+    } catch (e) {
+      // (jamais la clé ni la question dans le journal du serveur)
+      this.log.warn(
+        `Assistant : ${e instanceof Error ? e.constructor.name : 'erreur'}${e instanceof Anthropic.APIError && e.status ? ` ${e.status}` : ''}`,
+      );
+      let message =
+        'L’assistant ne répond pas pour le moment. Choisissez une question dans la liste.';
+      if (
+        e instanceof Anthropic.AuthenticationError ||
+        e instanceof Anthropic.PermissionDeniedError
+      )
+        message =
+          'La clé de l’assistant est refusée : l’administrateur doit la vérifier. Choisissez une question dans la liste.';
+      else if (e instanceof Anthropic.RateLimitError)
+        message =
+          'Trop de questions à la fois : réessayez dans une minute, ou choisissez une question dans la liste.';
+      else if (e instanceof Anthropic.APIError && e.status === 402)
+        message =
+          'Le crédit de l’assistant est épuisé. Choisissez une question dans la liste.';
+      throw new ServiceUnavailableException(message);
+    }
+  }
+
+  private async pasComprise(
+    u: UtilisateurConnecte | null,
+    motif: Exclude<Interpretation, { compris: true }>['motif'],
+    proches: number[],
+    envoye: string | null,
+    sansReponse: { question: string; pourquoi: string; aFaire: string }[],
+  ): Promise<ReponseQuestion> {
+    // (u : rien n'est parti, la question n'a pas encore été notée)
+    if (u)
+      await this.journal.log(u, 'ASSISTANT_QUESTION', 'assistant', null, {
+        envoyee: false,
+        motif,
+      });
+    const cherche = {
+      SPECIALITE: 'professeurs de maths',
+      POSITION: 'détachement',
+      PRESENCE: 'présence',
+    }[motif as string];
+    const info = cherche
+      ? sansReponse.find((x) => x.question.includes(cherche))
+      : undefined;
+    const questions = questionsPretes();
+    return {
+      statut: 'PAS_COMPRISE',
+      envoye,
+      message: info
+        ? `Je ne peux pas répondre de façon fiable. ${info.pourquoi} À faire : ${info.aFaire}`
+        : motif === 'PERSONNE'
+          ? 'Cette question semble porter sur une personne. Aucun nom ne part vers l’IA : cherchez la personne dans la base du personnel.'
+          : motif === 'PAS_CLAIR'
+            ? 'Je n’ai pas compris tout ce que vous demandez, et un chiffre à moitié juste vous tromperait. Dites-le autrement, ou choisissez une question proche.'
+            : 'Le système ne sait pas calculer cela.',
+      ...(motif === 'PERSONNE'
+        ? {
+            lien: {
+              href: '/personnel/agents',
+              libelle: 'Chercher dans la base du personnel',
+            },
+          }
+        : {}),
+      proches: proches.map((n) => ({
+        texte: questions[n].texte,
+        calcul: questions[n].calcul,
+        valeurs: questions[n].valeurs ?? {},
+      })),
+    };
+  }
+
+  /** Tous les mots des noms écrits dans nos bases. S'ils ne se lisent pas, rien ne part. */
+  private noms(): Promise<Set<string>> {
+    if (!memoireNoms || Date.now() - memoireNoms.le > 30 * 60_000) {
+      const noms = this.ds
+        .query<{ mot: string }[]>(
+          `SELECT DISTINCT regexp_split_to_table("nomNormalise", '[^A-Z]+') AS mot FROM (
+             SELECT "nomNormalise" FROM agent_recense UNION SELECT "nomNormalise" FROM volontaire
+             UNION SELECT "nomNormalise" FROM enrole UNION SELECT "nomNormalise" FROM agent
+             UNION SELECT "nomNormalise" FROM nomination UNION SELECT "nomNormalise" FROM ancien_recrute
+             UNION SELECT upper(translate("nomComplet", 'àâäéèêëîïôöùûüçÀÂÄÉÈÊËÎÏÔÖÙÛÜÇ', 'aaaeeeeiioouuucAAAEEEEIIOOUUUC')) FROM demande_mutation
+             UNION SELECT upper(translate(nom, 'àâäéèêëîïôöùûüçÀÂÄÉÈÊËÎÏÔÖÙÛÜÇ', 'aaaeeeeiioouuucAAAEEEEIIOOUUUC')) FROM utilisateur
+             UNION SELECT upper(translate(nom, 'àâäéèêëîïôöùûüçÀÂÄÉÈÊËÎÏÔÖÙÛÜÇ', 'aaaeeeeiioouuucAAAEEEEIIOOUUUC')) FROM membre_commission) x`,
+        )
+        .then((l) => new Set(l.map((x) => x.mot).filter((m) => m.length >= 2)));
+      const m = { le: Date.now(), noms };
+      memoireNoms = m;
+      noms.catch(() => {
+        if (memoireNoms === m) memoireNoms = null;
+      });
+    }
+    return memoireNoms.noms;
+  }
+}

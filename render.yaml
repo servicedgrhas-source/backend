@@ -46,3 +46,6 @@ services:
       # Copie des sauvegardes chez Cloudinary (Administration › Sauvegarde) : cloudinary://clé:secret@nom
       - key: CLOUDINARY_URL
         sync: false
+      # Assistant du DG : clé du compte Anthropic de la DGRHAS (vide : assistant éteint)
+      - key: ANTHROPIC_API_KEY
+        sync: false

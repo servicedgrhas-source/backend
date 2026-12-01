@@ -20,11 +20,13 @@
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "r2:tester": "node scripts/r2.js tester",
     "r2:migrer": "node scripts/r2.js migrer",
+    "assistant:essai": "ts-node -T src/assistant/essai-ia.ts",
     "migration:generer": "typeorm-ts-node-commonjs -d src/data-source.ts migration:generate",
     "migration:jouer": "typeorm-ts-node-commonjs -d src/data-source.ts migration:run",
     "migration:annuler": "typeorm-ts-node-commonjs -d src/data-source.ts migration:revert"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.10.0",
     "@aws-sdk/client-s3": "3.1145.0",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.4",
