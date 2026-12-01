@@ -32,6 +32,7 @@ import {
   type EtapeStatut,
   EvenementCarriere,
   ModificationRecensement,
+  MouvementVolontaire,
   PieceRecensement,
   Structure,
 } from '../entities';
@@ -1848,88 +1849,117 @@ export class RecensementService {
     type L = (typeof lignes)[number];
     const mat = (x: L) =>
       x.matricule?.toUpperCase().replace(/\s+/g, '') || null;
-    const fiche = (x: L) => ({
-      id: x.id,
-      numeroFiche: x.numeroFiche,
-      nomComplet: x.nomComplet,
-      dateNaissance: x.dateNaissance,
-      statut: x.statut,
-      matricule: x.matricule,
-      structure: x.structure,
-      departementId: x.departementId,
-      registre: !!x.volontaireId,
-    });
+    const vids = lignes
+      .map((x) => x.volontaireId)
+      .filter(
+        (x): x is string =>
+          !!x &&
+          paires.some(([a, b]) => a.volontaireId === x || b.volontaireId === x),
+      );
+    const inscriptions = new Map(
+      (vids.length
+        ? await this.agents.query<
+            {
+              id: string;
+              statut: string;
+              motifSortie: string | null;
+              population: string;
+              etablissement: string | null;
+            }[]
+          >(
+            `SELECT id, statut, "motifSortie", population, etablissement FROM volontaire WHERE id = ANY($1::uuid[])`,
+            [vids],
+          )
+        : []
+      ).map((v) => [v.id, v]),
+    );
+    const fiche = (x: L) => {
+      const v = x.volontaireId ? inscriptions.get(x.volontaireId) : undefined;
+      return {
+        id: x.id,
+        numeroFiche: x.numeroFiche,
+        nomComplet: x.nomComplet,
+        dateNaissance: x.dateNaissance,
+        statut: x.statut,
+        matricule: x.matricule,
+        structure: x.structure,
+        departementId: x.departementId,
+        registre: !!x.volontaireId,
+        // L'inscription au registre : « communautaire en poste », « volontaire sorti (recruté FP) »…
+        inscription: v
+          ? {
+              population: v.population,
+              statut: v.statut,
+              motif: v.motifSortie,
+              etablissement: v.etablissement,
+            }
+          : null,
+      };
+    };
     type F = ReturnType<typeof fiche>;
     // La fiche à garder : date de naissance, puis matricule, puis agent de l'État, puis la plus ancienne
     const poids = (x: L) =>
       (x.dateNaissance ? 4 : 0) +
       (mat(x) ? 2 : 0) +
       (STATUTS_ETAT.includes(x.statut) ? 1 : 0);
-    const differentes: { a: F; b: F; raison: string }[] = [];
+    // Deux matricules à un ou deux caractères près : souvent une faute de frappe (245806W / 245809W)
+    const presque = (x: string, y: string) =>
+      x.length === y.length && [...x].filter((c, i) => c !== y[i]).length <= 2;
     const memes: { garder: F; absorber: F }[] = [];
-    let aRegarder = 0;
+    const aDecider: { garder: F; absorber: F; indice: string }[] = [];
     for (const [a, b] of paires) {
       const ma = mat(a);
       const mb = mat(b);
-      if (ma && mb && ma !== mb)
-        differentes.push({
-          a: fiche(a),
-          b: fiche(b),
-          raison: `deux matricules : ${a.matricule} et ${b.matricule}`,
-        });
-      else if (
-        a.volontaireId &&
-        b.volontaireId &&
-        a.volontaireId !== b.volontaireId
-      )
-        differentes.push({
-          a: fiche(a),
-          b: fiche(b),
-          raison: 'deux inscriptions au registre de l’enrôlement',
-        });
-      else if (
+      const [g, x] =
+        poids(b) > poids(a) || (poids(b) === poids(a) && b.id < a.id)
+          ? [b, a]
+          : [a, b];
+      const deuxInscriptions =
+        !!a.volontaireId &&
+        !!b.volontaireId &&
+        a.volontaireId !== b.volontaireId;
+      const deuxMatricules = !!ma && !!mb && ma !== mb;
+      if (
+        !deuxMatricules &&
+        !deuxInscriptions &&
         a.nomNormalise === b.nomNormalise &&
         combien.get(a.id) === 1 &&
         combien.get(b.id) === 1
       ) {
-        const [g, x] =
-          poids(b) > poids(a) || (poids(b) === poids(a) && b.id < a.id)
-            ? [b, a]
-            : [a, b];
         memes.push({ garder: fiche(g), absorber: fiche(x) });
-      } else aRegarder++;
+        continue;
+      }
+      const indices: string[] = [];
+      if (deuxMatricules)
+        indices.push(
+          presque(ma, mb)
+            ? `matricules presque pareils (${a.matricule} / ${b.matricule}) : sans doute une faute de frappe`
+            : `deux matricules (${a.matricule} / ${b.matricule}) : deux personnes, ou un matricule faux`,
+        );
+      if (deuxInscriptions)
+        indices.push(
+          'inscrite deux fois au registre : la fusion sort l’inscription en trop comme « Doublon »',
+        );
+      if (a.nomNormalise === b.nomNormalise) indices.push('nom écrit pareil');
+      if (a.dateNaissance && a.dateNaissance === b.dateNaissance)
+        indices.push('même date de naissance');
+      else if (!a.dateNaissance || !b.dateNaissance)
+        indices.push('une date de naissance manque');
+      aDecider.push({
+        garder: fiche(g),
+        absorber: fiche(x),
+        indice: indices.join(' · '),
+      });
     }
     const tri = (x: { nomComplet: string }, y: { nomComplet: string }) =>
       x.nomComplet.localeCompare(y.nomComplet, 'fr');
-    differentes.sort((x, y) => tri(x.a, y.a));
     memes.sort((x, y) => tri(x.garder, y.garder));
-    return { paires: paires.length, differentes, memes, aRegarder };
+    aDecider.sort((x, y) => tri(x.garder, y.garder));
+    return { paires: paires.length, memes, aDecider };
   }
 
   memesPersonnesEnSerie(u: UtilisateurConnecte) {
     return this.pairesEnSerie(u);
-  }
-
-  /** Les paires sûrement différentes, déclarées différentes d'un coup (elles ne sont plus proposées). */
-  async distinguerEnSerie(u: UtilisateurConnecte) {
-    const { differentes } = await this.pairesEnSerie(u);
-    if (!differentes.length)
-      throw new BadRequestException('Aucune paire à déclarer différente.');
-    // (distinctes est une liste jsonb d'identifiants)
-    const ajouter = `UPDATE agent_recense
-         SET distinctes = coalesce(distinctes, '[]'::jsonb) || jsonb_build_array($2::int)
-       WHERE id = $1 AND NOT coalesce(distinctes, '[]'::jsonb) @> jsonb_build_array($2::int)`;
-    await this.agents.manager.transaction(async (m) => {
-      for (const { a, b } of differentes) {
-        await m.query(ajouter, [a.id, b.id]);
-        await m.query(ajouter, [b.id, a.id]);
-      }
-    });
-    await this.journal.log(u, 'PERSONNEL_DISTINCTS', 'agent_recense', null, {
-      enSerie: differentes.length,
-      paires: differentes.map((p) => `${p.a.numeroFiche} / ${p.b.numeroFiche}`),
-    });
-    return { declarees: differentes.length };
   }
 
   /** Les paires sûrement la même personne, fusionnées une à une (la fiche la plus sûre est gardée). */
@@ -1952,22 +1982,51 @@ export class RecensementService {
    * La fiche gardée prend ce qui lui manque dans l'autre ; pièces et parcours sont réunis ; un statut
    * d'agent de l'État l'emporte sur volontaire ou communautaire. L'autre fiche disparaît.
    */
-  async fusionner(u: UtilisateurConnecte, id: number, autreId: number) {
+  async fusionner(
+    u: UtilisateurConnecte,
+    id: number,
+    autreId: number,
+    /**
+     * Les deux fiches sont liées au registre (la personne y est inscrite deux fois) : l'inscription
+     * en poste reste celle de la fiche, l'autre sort du registre comme « Doublon » (01/12/2026).
+     * Sans cela, une inscription sans fiche recrée une fiche au passage suivant de la liaison.
+     */
+    doublonRegistre = false,
+  ) {
     if (id === autreId)
       throw new BadRequestException('Choisissez deux fiches différentes.');
     const a = await this.trouver(u, id);
     const b = await this.trouver(u, autreId);
-    // Deux fiches liées au registre : seulement si l'inscription de la fiche absorbée est sortie du
-    // registre comme doublon (la fiche gardée reste celle de l'inscription en poste)
-    if (a.volontaireId && b.volontaireId) {
-      const [x] = await this.agents.query<{ doublon: boolean }[]>(
-        `SELECT (statut = 'SORTI' AND "motifSortie" = 'DOUBLON') AS doublon FROM volontaire WHERE id = $1`,
-        [b.volontaireId],
+    let inscriptionGardee: string | null = null;
+    let inscriptionDoublon: {
+      id: string;
+      statut: string;
+      motifSortie: string | null;
+    } | null = null;
+    if (a.volontaireId && b.volontaireId && a.volontaireId !== b.volontaireId) {
+      const insc = await this.agents.query<
+        { id: string; statut: string; motifSortie: string | null }[]
+      >(
+        `SELECT id, statut, "motifSortie" FROM volontaire WHERE id = ANY($1::uuid[])`,
+        [[a.volontaireId, b.volontaireId]],
       );
-      if (!x?.doublon)
-        throw new BadRequestException(
-          'Les deux fiches sont liées au registre des volontaires : la personne y est inscrite deux fois. Sortez le doublon du registre (motif « Doublon »), puis fusionnez en gardant la fiche de l’inscription en poste.',
-        );
+      const ia = insc.find((x) => x.id === a.volontaireId);
+      const ib = insc.find((x) => x.id === b.volontaireId);
+      const estDoublon = (x?: { statut: string; motifSortie: string | null }) =>
+        x?.statut === 'SORTI' && x.motifSortie === 'DOUBLON';
+      if (!estDoublon(ib) || !ia) {
+        if (!doublonRegistre)
+          throw new BadRequestException(
+            'Les deux fiches sont liées au registre des volontaires : la personne y est inscrite deux fois. Sortez le doublon du registre (motif « Doublon »), puis fusionnez en gardant la fiche de l’inscription en poste.',
+          );
+        // L'inscription gardée : celle qui est en poste (sinon celle de la fiche gardée)
+        const [garde, autre] =
+          ib?.statut === 'EN_POSTE' && ia?.statut !== 'EN_POSTE'
+            ? [ib, ia]
+            : [ia, ib];
+        inscriptionGardee = garde?.id ?? null;
+        inscriptionDoublon = autre && !estDoublon(autre) ? autre : null;
+      }
     }
     const c = this.config.get();
     const d: Record<string, unknown> = { ...a.donnees };
@@ -1999,7 +2058,7 @@ export class RecensementService {
       .filter((e, i, t) => i === 0 || t[i - 1].statut !== e.statut);
     if (parcours[parcours.length - 1]?.statut !== statut)
       parcours.push(etape(statut, u.nom, jourIso(), 'Fusion de deux fiches'));
-    const volontaireId = a.volontaireId ?? b.volontaireId;
+    const volontaireId = inscriptionGardee ?? a.volontaireId ?? b.volontaireId;
     const contentieux =
       enAttente(a.contentieux) && !enAttente(b.contentieux)
         ? {
@@ -2016,6 +2075,27 @@ export class RecensementService {
     for (const [k, n] of Object.entries(f.get(b.id) ?? {}))
       fournies[k] = (fournies[k] ?? 0) + n;
     await this.agents.manager.transaction(async (m) => {
+      if (inscriptionDoublon) {
+        await m.query(
+          `UPDATE volontaire SET statut = 'SORTI', "motifSortie" = 'DOUBLON',
+                  "dateSortie" = coalesce("dateSortie", CURRENT_DATE) WHERE id = $1`,
+          [inscriptionDoublon.id],
+        );
+        await m.save(MouvementVolontaire, {
+          volontaireId: inscriptionDoublon.id,
+          type: 'SORTIE',
+          dateEffet: jourIso(),
+          motif: 'DOUBLON',
+          details: {
+            observation: `Inscrit deux fois : même personne que la fiche n° ${a.numeroFiche} (fusion des deux fiches)`,
+            avant: {
+              statut: inscriptionDoublon.statut,
+              motif: inscriptionDoublon.motifSortie,
+            },
+          },
+          par: u.nom,
+        });
+      }
       await m.update(PieceRecensement, { agentId: b.id }, { agentId: a.id });
       await m.update(EvenementCarriere, { agentId: b.id }, { agentId: a.id });
       // Suivi de la fiche absorbée : gardé sauf doublon (même jour, même année)
@@ -2097,6 +2177,9 @@ export class RecensementService {
     await this.journal.log(u, 'PERSONNEL_FUSION', 'agent_recense', a.id, {
       nom: a.nomComplet,
       fusionnee: `${b.nomComplet} (${b.numeroFiche}, ${b.statut})`,
+      ...(inscriptionDoublon
+        ? { inscriptionSortieCommeDoublon: inscriptionDoublon.id }
+        : {}),
     });
     return a;
   }

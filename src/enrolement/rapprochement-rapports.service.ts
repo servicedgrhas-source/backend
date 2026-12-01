@@ -77,6 +77,10 @@ interface Fiche {
   priseService: string | null;
   /** Les paires de lettres du nom (tri rapide avant la comparaison fine). */
   lettres: Set<string>;
+  /** Personnel : la fiche est dans la base des retraits. */
+  retrait?: boolean;
+  /** Registre : la fiche du personnel reliée à cette inscription (c'est la même personne). */
+  fiche?: number | null;
 }
 
 /** Les paires de lettres d'un nom (« MBAMA » → MB, BA, AM, MA). */
@@ -424,10 +428,11 @@ export class RapprochementRapportsService {
         departement: string | null;
         lieu: string | null;
         priseService: string | null;
+        retrait: boolean;
       }[]
     >(
       `SELECT a.id, a."nomComplet", a."dateNaissance"::text AS "dateNaissance", a.matricule, a.statut,
-              a."departementId", d.nom AS departement,
+              a.retrait IS NOT NULL AS retrait, a."departementId", d.nom AS departement,
               coalesce(s.nom, a.donnees->>'LIEU_SERVICE') AS lieu,
               a.donnees->>'DATE_PRISE_SERVICE' AS "priseService"
          FROM agent_recense a
@@ -446,11 +451,14 @@ export class RapprochementRapportsService {
         departement: string | null;
         lieu: string | null;
         priseService: string | null;
+        fiche: number | null;
       }[]
     >(
       `SELECT v.id, v."nomComplet", v."dateNaissance"::text AS "dateNaissance", v.population, v.statut,
               v."departementId", d.nom AS departement, v.etablissement AS lieu,
-              v."datePriseService"::text AS "priseService"
+              v."datePriseService"::text AS "priseService",
+              (SELECT a.id FROM agent_recense a WHERE a."volontaireId" = v.id
+                  AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' LIMIT 1) AS fiche
          FROM volontaire v LEFT JOIN departement d ON d.id = v."departementId"`,
     );
     const fiches: Fiche[] = [
@@ -472,6 +480,7 @@ export class RapprochementRapportsService {
         lieu: a.lieu,
         priseService: a.priseService,
         lettres: new Set<string>(),
+        retrait: a.retrait,
       })),
       ...registre.map((v) => ({
         cle: `V${v.id}`,
@@ -491,6 +500,7 @@ export class RapprochementRapportsService {
         lieu: v.lieu,
         priseService: v.priseService,
         lettres: new Set<string>(),
+        fiche: v.fiche,
       })),
     ];
     for (const f of fiches) f.lettres = pairesDe(f.mots);
@@ -676,6 +686,20 @@ export class RapprochementRapportsService {
       }
     }
 
+    // Une inscription au registre reliée à une fiche du personnel, c'est cette fiche : la même
+    // personne (01/12/2026 : 939 « autres fiches possibles » sur 1 209 n'étaient que la ligne du
+    // registre de la fiche proposée, et faisaient croire à des doublons)
+    const representant = (x: Fiche) =>
+      x.type === 'REGISTRE' && x.fiche ? (parCle.get(`P${x.fiche}`) ?? x) : x;
+    if (choisie) choisie = representant(choisie);
+    autres = autres.map(representant).filter(
+      (x, i, t) =>
+        x !== choisie &&
+        t.indexOf(x) === i &&
+        // Une fiche de la base des retraits n'est pas une autre possibilité quand la personne a
+        // déjà sa fiche dans la base (108 cas le 01/12/2026)
+        !(x.retrait && choisie && !choisie.retrait),
+    );
     // La fiche du personnel passe avant celle du registre ; le registre est rappelé à côté
     if (choisie?.type === 'REGISTRE') {
       const perso = autres.find((f) => f.type === 'PERSONNEL');
@@ -821,6 +845,80 @@ export class RapprochementRapportsService {
   }
 
   /** Un rapport : ses lignes, chacune avec la fiche de la base qui lui correspond. */
+  /**
+   * Les « autres fiches possibles » gardées dans une ligne, sans ce qui n'en est pas une : la ligne
+   * du registre de la fiche proposée (même personne), une fiche fusionnée depuis (disparue), une
+   * fiche de la base des retraits quand la personne a déjà sa fiche ; une inscription reliée à une
+   * autre fiche est montrée comme cette fiche.
+   */
+  private async candidatsUtiles(lignes: LigneRapportPersonnel[]) {
+    type Candidat = {
+      agentId?: number;
+      volontaireId?: string;
+      nom: string;
+      detail: string;
+    };
+    const liste = (l: LigneRapportPersonnel) =>
+      (l.candidats ?? []) as unknown as Candidat[];
+    const ids = new Set<number>();
+    const vols = new Set<string>();
+    for (const l of lignes) {
+      if (l.agentId) ids.add(l.agentId);
+      for (const c of liste(l)) {
+        if (c.agentId) ids.add(c.agentId);
+        if (c.volontaireId) vols.add(c.volontaireId);
+      }
+    }
+    const fiches =
+      ids.size || vols.size
+        ? await this.ds.query<
+            {
+              id: number;
+              volontaireId: string | null;
+              retrait: boolean;
+              nomComplet: string;
+              statut: string;
+            }[]
+          >(
+            `SELECT id, "volontaireId", retrait IS NOT NULL AS retrait, "nomComplet", statut
+               FROM agent_recense WHERE id = ANY($1::int[]) OR "volontaireId" = ANY($2::uuid[])`,
+            [[...ids], [...vols]],
+          )
+        : [];
+    const parId = new Map(fiches.map((f) => [f.id, f]));
+    const parVol = new Map(
+      fiches.filter((f) => f.volontaireId).map((f) => [f.volontaireId!, f]),
+    );
+    return (l: LigneRapportPersonnel): Candidat[] => {
+      const proposee = l.agentId ? parId.get(l.agentId) : undefined;
+      const vus = new Set<number>();
+      const res: Candidat[] = [];
+      for (const c of liste(l)) {
+        const f = c.agentId
+          ? parId.get(c.agentId)
+          : c.volontaireId
+            ? parVol.get(c.volontaireId)
+            : undefined;
+        if (c.agentId && !f) continue;
+        if (f) {
+          if (f.id === l.agentId || vus.has(f.id)) continue;
+          if (f.retrait && proposee && !proposee.retrait) continue;
+          vus.add(f.id);
+          res.push(
+            c.agentId
+              ? c
+              : {
+                  agentId: f.id,
+                  nom: f.nomComplet,
+                  detail: `${STATUTS[f.statut] ?? f.statut} · ${c.detail}`,
+                },
+          );
+        } else res.push(c);
+      }
+      return res;
+    };
+  }
+
   async detail(id: number) {
     const rapport = await this.ds.query<
       (RapportPersonnel & { departement: string | null })[]
@@ -858,6 +956,7 @@ export class RapprochementRapportsService {
       lignes.map((l) => `L${l.id}`),
     );
     const lieux = await this.lieuxDesLignes(rapport[0], lignes);
+    const candidatsUtiles = await this.candidatsUtiles(lignes);
     const ajoutDe = (id: number) => {
       const p = ajouts.get(`L${id}`);
       return p
@@ -868,6 +967,7 @@ export class RapprochementRapportsService {
       rapport: rapport[0],
       lignes: lignes.map((l) => ({
         ...l,
+        candidats: candidatsUtiles(l),
         // Les autres informations du bottin (genre, téléphone, diplômes…), lisibles, et celles qui
         // manquent à la fiche du personnel (à proposer à nos bases)
         ...pourEcran(

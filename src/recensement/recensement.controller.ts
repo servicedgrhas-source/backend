@@ -157,21 +157,13 @@ export class RecensementController {
   }
 
   /**
-   * « Même personne probable » traitée en série (01/12/2026) : les paires sûrement différentes
-   * (deux matricules, deux inscriptions au registre) et sûrement la même personne (nom écrit pareil).
+   * « Même personne probable » traitée en série (01/12/2026) : les paires sûrement la même personne
+   * (nom écrit pareil, fusion d'un clic) et les autres, à décider une à une (indices à côté).
    */
   @Roles(...ROLES_TRAITEMENT)
   @Get('agents/memes-personnes')
   memesPersonnesEnSerie(@Utilisateur() u: UtilisateurConnecte) {
     return this.rec.memesPersonnesEnSerie(u);
-  }
-
-  /** Déclarer différentes, d'un coup, les paires qui sont sûrement deux personnes (DG). */
-  @Roles('DG')
-  @Post('agents/memes-personnes/distinguer')
-  @HttpCode(200)
-  distinguerEnSerie(@Utilisateur() u: UtilisateurConnecte) {
-    return this.rec.distinguerEnSerie(u);
   }
 
   /** Fusionner, d'un coup, les paires qui sont sûrement la même personne (DG, en arrière-plan). */
@@ -312,8 +304,9 @@ export class RecensementController {
     @Utilisateur() u: UtilisateurConnecte,
     @Param('id', ParseIntPipe) id: number,
     @Body('avec', ParseIntPipe) avec: number,
+    @Body('doublonRegistre') doublonRegistre?: unknown,
   ) {
-    return this.rec.fusionner(u, id, avec);
+    return this.rec.fusionner(u, id, avec, doublonRegistre === true);
   }
 
   @Roles(...ROLES_TRAITEMENT)
