@@ -687,7 +687,10 @@ export class RecensementService {
 
   async trouver(u: UtilisateurConnecte, id: number) {
     const a = await this.agents.findOne({ where: { id } });
-    if (!a) throw new NotFoundException('Agent recensé introuvable');
+    if (!a)
+      throw new NotFoundException(
+        'Fiche introuvable : elle a sans doute déjà été fusionnée dans une autre fiche.',
+      );
     if (!this.dansPerimetre(await this.perimetre(u), a))
       throw new ForbiddenException(
         'Cet agent n’est pas rattaché à votre établissement ou à votre département.',
