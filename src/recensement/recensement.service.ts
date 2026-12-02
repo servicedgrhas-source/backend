@@ -2091,7 +2091,9 @@ export class RecensementService {
         indices.push(
           'inscrite deux fois au registre : la fusion sort l’inscription en trop comme « Doublon »',
         );
-      const etat = [a, b].some((y) => STATUTS_ETAT.includes(y.statut));
+      const etat = [a, b].some(
+        (y) => STATUTS_ETAT.includes(y.statut) && !!mat(y),
+      );
       const enPoste = [a, b].some(
         (y) =>
           !!y.volontaireId &&
@@ -2099,7 +2101,7 @@ export class RecensementService {
       );
       if (etat && enPoste)
         indices.push(
-          'la fusion sort l’inscription en poste du registre : « Recruté à la Fonction Publique »',
+          'agent de l’État avec matricule solde : la fusion sort l’inscription en poste du registre (« Recruté à la Fonction Publique »)',
         );
       if (a.nomNormalise === b.nomNormalise) indices.push('nom écrit pareil');
       if (a.dateNaissance && a.dateNaissance === b.dateNaissance)
@@ -2221,9 +2223,13 @@ export class RecensementService {
       parcours.push(etape(statut, u.nom, jourIso(), 'Fusion de deux fiches'));
     const volontaireId = inscriptionGardee ?? a.volontaireId ?? b.volontaireId;
     // Agent de l'État lié à une inscription encore en poste au registre (01/12/2026) : il sort du
-    // registre, motif « Recruté à la Fonction Publique » ; sinon la bourse continue de le payer
+    // registre, motif « Recruté à la Fonction Publique », SEULEMENT s'il a son matricule solde
+    // (sinon il est « en attente de matricule » et reste au registre : règle de la DGRHAS, 02/12/2026)
     let inscriptionRecrutee: string | null = null;
-    if (STATUTS_ETAT.includes(statut) && volontaireId) {
+    const matriculeSolde = [d.MATRICULE_SOLDE, a.matricule, b.matricule].some(
+      (x) => typeof x === 'string' && x.trim() !== '',
+    );
+    if (STATUTS_ETAT.includes(statut) && volontaireId && matriculeSolde) {
       const [v] = await this.agents.query<{ statut: string }[]>(
         `SELECT statut FROM volontaire WHERE id = $1`,
         [volontaireId],

@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 import type { UtilisateurConnecte } from '../auth/auth';
 import { JournalService } from '../core/core.service';
 import { etape, parcoursDe, RecensementService } from './recensement.service';
+import { RapprochementRapportsService } from '../enrolement/rapprochement-rapports.service';
 import type { EtapeStatut } from '../entities';
 
 /**
@@ -98,7 +99,7 @@ const CANDIDATS = `
  * après ~100 s, la page tournait sans fin) : lancée en arrière-plan, la page suit son avancement.
  */
 let operation: {
-  quoi: 'RETRAITS' | 'STATUTS' | 'MEMES_PERSONNES';
+  quoi: 'RETRAITS' | 'STATUTS' | 'MEMES_PERSONNES' | 'SUPPRESSION';
   debut: number;
   fin?: number;
   resultat?: unknown;
@@ -111,6 +112,7 @@ export class RetraitsService {
     private readonly ds: DataSource,
     private readonly journal: JournalService,
     private readonly rec: RecensementService,
+    private readonly rapports: RapprochementRapportsService,
   ) {}
 
   /**
@@ -192,7 +194,7 @@ export class RetraitsService {
    */
   /** Lance en arrière-plan une opération qui peut durer plusieurs minutes. */
   lancer(
-    quoi: 'RETRAITS' | 'STATUTS' | 'MEMES_PERSONNES',
+    quoi: 'RETRAITS' | 'STATUTS' | 'MEMES_PERSONNES' | 'SUPPRESSION',
     travail: () => Promise<unknown>,
   ) {
     if (operation && !operation.fin)
@@ -229,6 +231,89 @@ export class RetraitsService {
     )
       throw new BadRequestException('Choisissez au moins un groupe à retirer.');
     return this.lancer('RETRAITS', () => this.appliquer(u, motifs));
+  }
+
+  /**
+   * Supprimer définitivement toutes les fiches de la base des retraits (DGRHAS, 02/12/2026 : « elles
+   * posent énormément de problèmes »). Au 02/12 : 7 208 fiches, sans matricule, pièce, nomination ni
+   * demande. Ce qui les citait est nettoyé : historique des modifications, suivi (présence, horaires,
+   * évaluations, carrière), constats du terrain ; les lignes des états nominatifs qui les proposaient
+   * sont détachées puis rapprochées de nouveau. Les inscriptions du registre qui leur étaient liées
+   * (sorties : retirées par la DDEPPSA, doublons) restent au registre, sans fiche : la liaison ne
+   * recrée pas de fiche pour une inscription sortie (sauf « Recruté à la Fonction Publique »).
+   */
+  lancerSuppression(u: UtilisateurConnecte) {
+    return this.lancer('SUPPRESSION', () => this.supprimerTout(u));
+  }
+
+  async supprimerTout(u: UtilisateurConnecte) {
+    const ids = (
+      await this.ds.query<{ id: number }[]>(
+        `SELECT id FROM agent_recense WHERE retrait IS NOT NULL`,
+      )
+    ).map((x) => x.id);
+    if (!ids.length)
+      throw new BadRequestException('La base des retraits est déjà vide.');
+    const lignesEtats = await this.ds.query<
+      { id: number; rapportId: number }[]
+    >(
+      `SELECT id, "rapportId" FROM ligne_rapport_personnel WHERE "agentId" = ANY($1)`,
+      [ids],
+    );
+    const parMotif = await this.ds.query<{ motif: string; n: number }[]>(
+      `SELECT coalesce(retrait->>'motif', '?') AS motif, count(*)::int AS n
+         FROM agent_recense WHERE id = ANY($1) GROUP BY 1`,
+      [ids],
+    );
+    await this.ds.transaction(async (m) => {
+      for (const t of [
+        'presence',
+        'horaire_agent',
+        'evaluation_agent',
+        'evenement_carriere',
+        'piece_recensement',
+        'modification_recensement',
+        'constat_agent',
+        'signalement_terrain',
+      ])
+        await m.query(`DELETE FROM ${t} WHERE "agentId" = ANY($1)`, [ids]);
+      // États nominatifs : la ligne ne propose plus de fiche ; elle est rapprochée de nouveau ensuite
+      await m.query(
+        `UPDATE ligne_rapport_personnel
+            SET "agentId" = NULL, resultat = 'ABSENT',
+                decision = CASE WHEN decision IN ('CONFIRME', 'AUTRE_FICHE') THEN NULL ELSE decision END
+          WHERE "agentId" = ANY($1)`,
+        [ids],
+      );
+      for (const [t, c] of [
+        ['demande_mutation', 'agentId'],
+        ['nomination', 'agentId'],
+        ['agent', 'agentRecenseId'],
+        ['structure', 'responsableId'],
+      ])
+        await m.query(`UPDATE ${t} SET "${c}" = NULL WHERE "${c}" = ANY($1)`, [
+          ids,
+        ]);
+      await m.query(
+        `DELETE FROM agent_recense WHERE id = ANY($1) AND retrait IS NOT NULL`,
+        [ids],
+      );
+    });
+    // Les lignes détachées retrouvent une fiche de la base, s'il y en a une
+    const parRapport = new Map<number, number[]>();
+    for (const l of lignesEtats)
+      parRapport.set(l.rapportId, [
+        ...(parRapport.get(l.rapportId) ?? []),
+        l.id,
+      ]);
+    for (const [rapportId, lignes] of parRapport)
+      await this.rapports.rapprocher(rapportId, lignes);
+    await this.journal.log(u, 'RETRAITS_SUPPRIMES', 'agent_recense', null, {
+      supprimees: ids.length,
+      parMotif,
+      lignesEtatsNominatifs: lignesEtats.length,
+    });
+    return { supprimees: ids.length, lignesEtats: lignesEtats.length };
   }
 
   /** Statuts alignés sur le registre, en arrière-plan. */

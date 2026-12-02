@@ -78,11 +78,12 @@ export class LiaisonVolontairesService implements OnApplicationBootstrap {
     const [{ maintenant }] = await this.agents.query<{ maintenant: string }[]>(
       `SELECT now()::text AS maintenant`,
     );
-    // (une inscription sortie du registre comme doublon n'a pas de fiche à elle : la personne a déjà
-    // la sienne, celle de son inscription en poste ; sa fiche en double a été fusionnée, 30/11/2026)
+    // Une inscription sortie du registre n'a pas de nouvelle fiche (doublon : la personne a déjà la
+    // sienne, 30/11/2026 ; retirée, abandon… : sa fiche a été supprimée avec la base des retraits,
+    // 02/12/2026) ; seule une inscription « Recrutée à la Fonction Publique » en reçoit une
     const vols = await this.volontaires.query<Volontaire[]>(
       `SELECT v.* FROM volontaire v LEFT JOIN agent_recense a ON a."volontaireId" = v.id
-        WHERE (a.id IS NULL AND NOT (v.statut = 'SORTI' AND v."motifSortie" = 'DOUBLON'))
+        WHERE (a.id IS NULL AND (v.statut <> 'SORTI' OR v."motifSortie" = 'RECRUTE_FP'))
            OR ($1::timestamptz IS NOT NULL AND v."modifieLe" > $1::timestamptz AND a.id IS NOT NULL)`,
       [this.depuis],
     );

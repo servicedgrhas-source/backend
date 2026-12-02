@@ -72,6 +72,14 @@ export class RetraitsController {
     return this.service.lancerStatuts(u);
   }
 
+  /** Supprimer définitivement toute la base des retraits (DG, en arrière-plan). */
+  @Roles('DG')
+  @Post('supprimer-tout')
+  @HttpCode(200)
+  supprimerTout(@Utilisateur() u: UtilisateurConnecte) {
+    return this.service.lancerSuppression(u);
+  }
+
   /** Réintégrer des fiches dans la base (DG). */
   @Roles('DG')
   @Post('reintegrer')
