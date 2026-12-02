@@ -81,6 +81,7 @@ function filtres(q: Record<string, string | undefined>): FiltresAgents {
     campagne: nombre(q.campagne),
     effectif: q.effectif?.slice(0, 40) || undefined,
     rattachement: q.rattachement?.slice(0, 40) || undefined,
+    bourse: q.bourse?.slice(0, 20) || undefined,
     ...criteresDe(q),
     page: nombre(q.page),
   };

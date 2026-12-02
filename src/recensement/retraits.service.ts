@@ -426,8 +426,10 @@ export class RetraitsService {
   /**
    * Les statuts à aligner sur le registre (DG, 30/11/2026) : une fiche liée à une inscription en
    * poste prend la population du registre (volontaire ou communautaire : c'est le registre qui paie) ;
-   * un volontaire ou un communautaire qui n'est pas en poste au registre et qui est resté compté
-   * (nomination, matricule, contrôle) devient fonctionnaire.
+   * un communautaire qui n'est pas en poste au registre et qui est resté compté (nomination,
+   * matricule, contrôle) devient fonctionnaire ; un volontaire qui n'est pas dans la bourse devient
+   * fonctionnaire dans tous les cas (DG, 02/12/2026 : le tableau de bord ne compte comme volontaires
+   * que ceux de la bourse).
    */
   private aAligner() {
     return this.ds.query<
@@ -437,16 +439,20 @@ export class RetraitsService {
         parcours: EtapeStatut[] | null;
         vers: string;
         registre: boolean;
+        horsBourse: boolean;
       }[]
     >(
       `SELECT a.id, a.statut, a.parcours,
               CASE WHEN v.statut = 'EN_POSTE' THEN v.population ELSE 'FONCTIONNAIRE' END AS vers,
-              coalesce(v.statut = 'EN_POSTE', false) AS registre
+              coalesce(v.statut = 'EN_POSTE', false) AS registre,
+              (a.statut = 'VOLONTAIRE' AND (v.id IS NULL OR v.statut <> 'EN_POSTE')) AS "horsBourse"
          FROM agent_recense a LEFT JOIN volontaire v ON v.id = a."volontaireId"
         WHERE a.retrait IS NULL AND a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE')
           AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'
           AND (
             (v.statut = 'EN_POSTE' AND v.population <> a.statut)
+            -- (volontaires hors de la bourse : tous, DG 02/12/2026)
+            OR (a.statut = 'VOLONTAIRE' AND (v.id IS NULL OR v.statut <> 'EN_POSTE'))
             -- (fonctionnaires : seulement les gardés, ceux que la mise en retrait laisse comptés)
             OR ((v.id IS NULL OR v.statut <> 'EN_POSTE')
                 AND (EXISTS (SELECT 1 FROM nomination n WHERE n."agentId" = a.id)
@@ -463,6 +469,7 @@ export class RetraitsService {
       versVolontaire: n((x) => x.registre && x.vers === 'VOLONTAIRE'),
       versCommunautaire: n((x) => x.registre && x.vers === 'COMMUNAUTAIRE'),
       versFonctionnaire: n((x) => !x.registre),
+      volontairesHorsBourse: n((x) => x.horsBourse),
     };
   }
 
@@ -483,7 +490,9 @@ export class RetraitsService {
             jour,
             x.registre
               ? 'Statut aligné sur le registre des volontaires (bourse)'
-              : 'Pas en poste au registre, gardé (nomination, matricule ou contrôle) : fonctionnaire (DG, 30/11/2026)',
+              : x.horsBourse
+                ? 'Volontaire hors de la bourse : fonctionnaire (DG, 02/12/2026)'
+                : 'Pas en poste au registre, gardé (nomination, matricule ou contrôle) : fonctionnaire (DG, 30/11/2026)',
           ),
         ];
         await m.query(
@@ -501,6 +510,7 @@ export class RetraitsService {
         (x) => x.registre && x.vers === 'COMMUNAUTAIRE',
       ).length,
       versFonctionnaire: l.filter((x) => !x.registre).length,
+      volontairesHorsBourse: l.filter((x) => x.horsBourse).length,
     };
     await this.journal.log(
       u,

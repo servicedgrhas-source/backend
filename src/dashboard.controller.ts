@@ -128,6 +128,16 @@ export class DashboardController {
              'parStatut', (SELECT coalesce(json_object_agg(statut, n), '{}') FROM (
                 SELECT statut, count(*)::int AS n FROM agent_recense
                  WHERE coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND retrait IS NULL GROUP BY 1) s),
+             -- Volontaires et communautaires : payés en bourse (rangés selon la bourse qui les paie)
+             -- ou non payés (DG, 02/12/2026 : les cartes ne montrent que la bourse, l'écart est justifié)
+             'bourse', (SELECT json_build_object(
+                'volontaires', count(*) FILTER (WHERE v.population = 'VOLONTAIRE'),
+                'communautaires', count(*) FILTER (WHERE v.population = 'COMMUNAUTAIRE'),
+                'volontairesNonPayes', count(*) FILTER (WHERE v.id IS NULL AND b.statut = 'VOLONTAIRE'),
+                'communautairesNonPayes', count(*) FILTER (WHERE v.id IS NULL AND b.statut = 'COMMUNAUTAIRE'))
+                FROM agent_recense b LEFT JOIN volontaire v ON v.id = b."volontaireId" AND v.statut = 'EN_POSTE'
+               WHERE b.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE') AND b.retrait IS NULL
+                 AND coalesce(b.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'),
              'retraits', (SELECT count(*) FROM agent_recense WHERE retrait IS NOT NULL))
            FROM (SELECT complet, contentieux, "structureId",
                    (coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND retrait IS NULL) AS admise FROM agent_recense) a) AS personnel,

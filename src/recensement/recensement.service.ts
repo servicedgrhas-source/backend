@@ -101,6 +101,11 @@ export interface FiltresAgents extends CriteresAgents {
    * SANS_LIEU (aucune structure, un lieu de service écrit), SANS_RIEN (ni structure ni lieu écrit).
    */
   rattachement?: string;
+  /**
+   * Volontaires et communautaires selon la bourse (DG, 02/12/2026) : VOLONTAIRE ou COMMUNAUTAIRE
+   * (payés par cette bourse), PAYE (par l'une ou l'autre), NON_PAYE (sur aucune des deux).
+   */
+  bourse?: string;
   page?: number;
 }
 
@@ -499,6 +504,13 @@ export class RecensementService {
     if (f.statut) ajouter('a.statut = $X', f.statut);
     if (f.departement) ajouter('a."departementId" = $X', f.departement);
     if (f.structure) ajouter('a."structureId" = $X', f.structure);
+    // Payé en bourse : lié à une inscription en poste du registre des volontaires et communautaires
+    const enBourse = `EXISTS (SELECT 1 FROM volontaire vb WHERE vb.id = a."volontaireId" AND vb.statut = 'EN_POSTE'`;
+    const vc = `a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE')`;
+    if (f.bourse === 'VOLONTAIRE' || f.bourse === 'COMMUNAUTAIRE')
+      ajouter(`${vc} AND ${enBourse} AND vb.population = $X)`, f.bourse);
+    else if (f.bourse === 'PAYE') conds.push(`${vc} AND ${enBourse})`);
+    else if (f.bourse === 'NON_PAYE') conds.push(`${vc} AND NOT ${enBourse})`);
     const lieuEcrit = `coalesce(trim(a.donnees->>'LIEU_SERVICE'), '') <> ''`;
     if (f.rattachement === 'SANS_LIEU')
       conds.push(`a."structureId" IS NULL AND ${lieuEcrit}`);
@@ -682,6 +694,9 @@ export class RecensementService {
       `SELECT a.id, a."numeroFiche", a.statut, a."nomComplet", a."dateNaissance", a.matricule, a.telephone,
               a."departementId", a."structureId", s.nom AS "structureNom", a.donnees->>'LIEU_SERVICE' AS "lieuService",
               a.donnees->>'FONCTION' AS fonction, a.donnees->>'GENRE' AS genre, a.donnees->>'LIEU_NAISSANCE' AS "lieuNaissance",
+              -- Volontaires et communautaires : la bourse qui les paie, ou NON_PAYE (DG, 02/12/2026)
+              CASE WHEN a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE') THEN coalesce(
+                (SELECT vl.population FROM volontaire vl WHERE vl.id = a."volontaireId" AND vl.statut = 'EN_POSTE'), 'NON_PAYE') END AS bourse,
               a.taux, a.complet, a.manques, a.source, a."modifieLe", a.contentieux->>'etat' AS contentieux,
               a.contentieux->>'ouvertLe' AS "ajouteLe", a.contentieux->>'ouvertPar' AS "ajoutePar",
               a.contentieux->>'motif' AS "motifAjout", a.contentieux->>'avisControle' AS "avisControle",
