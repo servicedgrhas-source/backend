@@ -518,6 +518,31 @@ export class CircuitService implements OnModuleInit {
     });
   }
 
+  /**
+   * Organisation de la DGRHAS pour le site public : la direction générale, ses directions,
+   * services et bureaux (noms et sigles seulement, aucune personne), dans l'ordre des textes.
+   */
+  organisationDgrhas(): Promise<
+    {
+      id: number;
+      type: string;
+      sigle: string;
+      nom: string;
+      parentId: number | null;
+    }[]
+  > {
+    return this.structures.query(
+      `WITH RECURSIVE arbre AS (
+         SELECT id, type, sigle, nom, "parentId", ordre FROM structure WHERE type = 'DGRHAS' AND actif
+         UNION ALL
+         SELECT s.id, s.type, s.sigle, s.nom, s."parentId", s.ordre
+           FROM structure s JOIN arbre a ON s."parentId" = a.id
+          WHERE s.actif AND s.type <> 'ETABLISSEMENT'
+       )
+       SELECT id, type, sigle, nom, "parentId" FROM arbre ORDER BY ordre, nom`,
+    );
+  }
+
   async enregistrerStructure(
     u: UtilisateurConnecte,
     id: number | null,

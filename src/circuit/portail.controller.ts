@@ -43,6 +43,12 @@ export class PortailController {
     private readonly stockage: StockageService,
   ) {}
 
+  /** Site public, page « La Direction » : directions, services et bureaux de la DGRHAS. */
+  @Get('organisation')
+  organisation() {
+    return this.circuit.organisationDgrhas();
+  }
+
   /** Ce qu'il faut pour remplir le formulaire : départements, structures, types ouverts. */
   @Get('references')
   async references() {
