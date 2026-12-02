@@ -92,9 +92,18 @@ export class RapprochementRapportsController {
     });
   }
 
+  /** Le rapport ; ?lignes=1,2,3 : seulement ces lignes (relecture après une action). */
   @Get(':id')
-  detail(@Param('id', ParseIntPipe) id: number) {
-    return this.rap.detail(id);
+  detail(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('lignes') lignes?: string,
+  ) {
+    const ids = String(lignes ?? '')
+      .split(',')
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n > 0)
+      .slice(0, 500);
+    return this.rap.detail(id, ids.length ? ids : undefined);
   }
 
   /** Refaire le rapprochement (après des corrections dans la base) ; les décisions restent. */

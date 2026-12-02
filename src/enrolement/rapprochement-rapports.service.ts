@@ -919,7 +919,11 @@ export class RapprochementRapportsService {
     };
   }
 
-  async detail(id: number) {
+  /**
+   * Le rapport et ses lignes. Avec `seulement` : seulement ces lignes (relecture après une action sur
+   * une personne, 02/12/2026 : relire 2 000 lignes après chaque clic faisait attendre la carte).
+   */
+  async detail(id: number, seulement?: number[]) {
     const rapport = await this.ds.query<
       (RapportPersonnel & { departement: string | null })[]
     >(
@@ -928,9 +932,16 @@ export class RapprochementRapportsService {
       [id],
     );
     if (!rapport.length) throw new NotFoundException('Rapport introuvable.');
-    const lignes = await this.ds
+    const toutes = await this.ds
       .getRepository(LigneRapportPersonnel)
       .find({ where: { rapportId: id }, order: { ordre: 'ASC' } });
+    const voulues = seulement?.length ? new Set(seulement) : null;
+    const lignes = voulues ? toutes.filter((l) => voulues.has(l.id)) : toutes;
+    // Le lieu d'une école se cherche avec toutes les lignes de cette école (leurs cycles)
+    const ecoles = new Set(lignes.map((l) => l.ecole?.trim() ?? ''));
+    const pourLieux = voulues
+      ? toutes.filter((l) => ecoles.has(l.ecole?.trim() ?? ''))
+      : toutes;
     const fiches = await this.fichesDe(lignes);
     const pids = lignes
       .map((l) => l.propositionId)
@@ -955,7 +966,7 @@ export class RapprochementRapportsService {
       'AGENT',
       lignes.map((l) => `L${l.id}`),
     );
-    const lieux = await this.lieuxDesLignes(rapport[0], lignes);
+    const lieux = await this.lieuxDesLignes(rapport[0], pourLieux);
     const candidatsUtiles = await this.candidatsUtiles(lignes);
     const ajoutDe = (id: number) => {
       const p = ajouts.get(`L${id}`);

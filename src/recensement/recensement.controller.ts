@@ -261,13 +261,23 @@ export class RecensementController {
   @Post('modifications/controle')
   controlerModifications(
     @Utilisateur() u: UtilisateurConnecte,
-    @Body() corps: { ids: number[]; decision: string; note?: string },
+    @Body()
+    corps: {
+      ids: number[];
+      decision: string;
+      note?: string;
+      /** Rubriques laissées de côté à la validation : { idModification: [codes] }. */
+      retirer?: Record<string, string[]>;
+    },
   ) {
     return this.rec.controlerModifications(
       u,
       (corps.ids ?? []).map(Number).filter(Number.isInteger),
       corps.decision,
       corps.note,
+      corps.retirer && typeof corps.retirer === 'object'
+        ? corps.retirer
+        : undefined,
     );
   }
 

@@ -1562,10 +1562,21 @@ export class RecensementService {
     ids: number[],
     decision: string,
     note?: string,
+    /**
+     * Rubriques laissées de côté à la validation, par modification (02/12/2026) : une seule rubrique
+     * qui pose problème (matricule déjà porté par une autre fiche…) ne bloque plus tout le reste.
+     */
+    retirer?: Record<string, string[]>,
   ) {
     if (!['VALIDER', 'REJETER'].includes(decision))
       throw new BadRequestException('Décision attendue : valider ou rejeter.');
     const n = note?.replace(/\s+/g, ' ').trim().slice(0, 500) || null;
+    const retireesDe = (id: number) =>
+      new Set(
+        decision === 'VALIDER' && Array.isArray(retirer?.[id])
+          ? retirer[id].map(String)
+          : [],
+      );
     if (decision === 'REJETER' && !n)
       throw new BadRequestException(
         'Dites pourquoi la modification est rejetée : la personne qui l’a faite le lira.',
@@ -1583,11 +1594,39 @@ export class RecensementService {
     let restaurees = 0;
     let gardees = 0;
     let appliquees = 0;
-    const erreurs: { id: number; message: string }[] = [];
+    let retirees = 0;
+    const erreurs: {
+      id: number;
+      message: string;
+      /** Rubriques qui causent le refus : la validation peut se refaire sans elles. */
+      champs?: string[];
+    }[] = [];
     const eq = (x: unknown, y: unknown) =>
       JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
     for (const m of liste) {
       const a = await this.trouver(u, m.agentId);
+      const sans = retireesDe(m.id);
+      if (sans.size && !m.proposition) {
+        // Modification déjà dans la fiche : la rubrique retirée reprend son ancienne valeur
+        for (const k of sans) {
+          const x = m.champs[k];
+          if (!x) continue;
+          if (k === 'TYPE_AGENT') {
+            if (a.statut === x.apres && typeof x.avant === 'string')
+              a.statut = x.avant;
+          } else if (k === 'STRUCTURE') {
+            if (eq(a.structureId, x.apres))
+              a.structureId = typeof x.avant === 'number' ? x.avant : null;
+          } else if (eq(a.donnees[k], x.apres)) {
+            if (x.avant === null || x.avant === undefined) delete a.donnees[k];
+            else a.donnees[k] = x.avant;
+          }
+          retirees++;
+        }
+        a.donnees = { ...a.donnees };
+        Object.assign(a, await this.colonnes(a.donnees), { modifiePar: u.nom });
+        await this.agents.save(a);
+      }
       if (m.proposition && decision === 'VALIDER') {
         // Seules les rubriques encore telles qu'au moment de la proposition
         const donnees: Record<string, unknown> = {};
@@ -1595,7 +1634,8 @@ export class RecensementService {
         // la fiche est encore là où elle était quand on l'a proposé
         let structureId: number | undefined;
         for (const [k, x] of Object.entries(m.champs))
-          if (k === 'STRUCTURE') {
+          if (sans.has(k)) retirees++;
+          else if (k === 'STRUCTURE') {
             if (eq(a.structureId, x.avant) && typeof x.apres === 'number')
               structureId = x.apres;
             else gardees++;
@@ -1611,10 +1651,14 @@ export class RecensementService {
             });
             appliquees += n;
           } catch (e) {
-            // Refusée (doublon, valeur…) : la proposition reste à contrôler
+            // Refusée (doublon, valeur…) : la proposition reste à contrôler, avec la rubrique en cause
+            const message = (e as Error).message;
             erreurs.push({
               id: m.id,
-              message: `${a.nomComplet} : ${(e as Error).message}`,
+              message: `${a.nomComplet} : ${message}`,
+              champs: /Déjà recensé/i.test(message)
+                ? await this.champsEnDoublon(a.id, donnees)
+                : undefined,
             });
             continue;
           }
@@ -1644,10 +1688,17 @@ export class RecensementService {
         );
         await this.agents.save(a);
       }
+      // Validée sans certaines rubriques : la note le dit (la personne qui a proposé le lira)
+      const sansTexte = [...sans]
+        .filter((k) => m.champs[k])
+        .map((k) => this.libelleRubrique(k))
+        .join(', ');
       m.etat = decision === 'VALIDER' ? 'VALIDEE' : 'REJETEE';
       m.controlePar = u.nom;
       m.controleLe = new Date();
-      m.note = n;
+      m.note = sansTexte
+        ? `Validée sans : ${sansTexte}${n ? `. ${n}` : ''}`.slice(0, 500)
+        : n;
       await this.agents.manager.save(m);
       await this.journal.log(
         u,
@@ -1656,7 +1707,11 @@ export class RecensementService {
           : 'RECENSEMENT_MODIFICATION_REJETEE',
         'agent_recense',
         m.agentId,
-        { champs: Object.keys(m.champs), note: n },
+        {
+          champs: Object.keys(m.champs),
+          ...(sans.size ? { sans: [...sans] } : {}),
+          note: m.note,
+        },
       );
     }
     return {
@@ -1664,8 +1719,41 @@ export class RecensementService {
       restaurees,
       gardees,
       appliquees,
+      retirees,
       erreurs,
     };
+  }
+
+  /**
+   * Doublon à la validation d'une proposition : la ou les rubriques qui le causent (le matricule
+   * déjà porté par une autre fiche, ou le nom et la date de naissance d'une autre fiche).
+   */
+  private async champsEnDoublon(
+    agentId: number,
+    donnees: Record<string, unknown>,
+  ): Promise<string[]> {
+    const champs: string[] = [];
+    if (donnees.MATRICULE_SOLDE) {
+      const mat = normaliser(enTexte(donnees.MATRICULE_SOLDE));
+      const [x] = await this.agents.query<{ n: number }[]>(
+        `SELECT count(*)::int AS n FROM agent_recense WHERE id <> $1 AND matricule = $2`,
+        [agentId, mat],
+      );
+      if (x?.n) champs.push('MATRICULE_SOLDE');
+    }
+    if (!champs.length)
+      for (const k of ['NOMS_PRENOMS', 'DATE_NAISSANCE'])
+        if (k in donnees) champs.push(k);
+    return champs;
+  }
+
+  /** Libellé d'une rubrique de la fiche (pour les notes). */
+  private libelleRubrique(code: string) {
+    if (code === 'STRUCTURE') return 'école ou structure';
+    if (code === 'TYPE_AGENT') return 'type d’agent';
+    return (
+      this.config.get().champs.find((c) => c.code === code)?.libelle ?? code
+    ).toLowerCase();
   }
 
   async supprimer(u: UtilisateurConnecte, id: number) {
