@@ -123,6 +123,9 @@ export interface PointageBottin {
   proposition: PropositionStatut;
 }
 
+/** Ligne du bottin lue pour le pointage (avec sa date d'import, pour les écarts déjà décidés). */
+type LigneLue = PointageBottin['ligne'] & { creeLe: string };
+
 export interface PropositionStatut {
   statut: 'FONCTIONNAIRE' | 'CONTRACTUEL';
   categorie: string | null;
@@ -360,6 +363,8 @@ export class BottinService {
       colonnes: [...colonnesVues],
       sansMatricule: [...uniques.values()].filter((x) => !x.matricule).length,
       ignorees: ignorees.slice(0, 10),
+      /** Volontaires et communautaires encore payés par la bourse retrouvés dans ce fichier. */
+      retrouves: await this.apercuParPopulation([...uniques.values()]),
     };
     if (
       !rapport.colonnes.includes('matricule') &&
@@ -403,21 +408,19 @@ export class BottinService {
   async pointage(): Promise<{
     resultats: PointageBottin[];
     enPoste: number;
+    /** Encore payés par la bourse, par liste : la Solde mélange volontaires et communautaires. */
+    enPosteParPopulation: Record<string, number>;
     lignes: number;
   }> {
     const deps = new Map((await this.deps.find()).map((d) => [d.id, d.nom]));
     const vols = await this.volontaires.find({ where: { statut: 'EN_POSTE' } });
-    const lignes = await this.lignes.query<
-      (PointageBottin['ligne'] & { creeLe: string })[]
-    >(
+    const lignes = await this.lignes.query<LigneLue[]>(
       `SELECT DISTINCT ON (coalesce(matricule, "nomNormalise" || coalesce("dateNaissance"::text, '')))
               id, mois, matricule, "nomComplet", to_char("dateNaissance", 'YYYY-MM-DD') AS "dateNaissance",
               departement, grade, indice, brut, "creeLe"
          FROM ligne_bottin
         ORDER BY coalesce(matricule, "nomNormalise" || coalesce("dateNaissance"::text, '')), mois`,
     );
-    const index = new IndexNoms<(typeof lignes)[number]>();
-    for (const l of lignes) index.ajouter(l.nomComplet, l.dateNaissance, l);
     const regles = await this.regles.find();
     const fiches = new Map(
       (
@@ -427,9 +430,66 @@ export class BottinService {
         })
       ).map((a) => [a.volontaireId, a]),
     );
-    const resultats: PointageBottin[] = [];
+    const resultats: PointageBottin[] = this.rapprocher(vols, lignes, deps).map(
+      ({ v, l, dep, ...r }) => {
+        const ligne: PointageBottin['ligne'] = { ...l };
+        delete (ligne as Partial<LigneLue>).creeLe;
+        return {
+          volontaire: {
+            id: v.id,
+            nomComplet: v.nomComplet,
+            dateNaissance: v.dateNaissance,
+            departement: dep,
+            etablissement: v.etablissement,
+            categorie: v.categorie,
+            vague: v.vague,
+            population: v.population,
+          },
+          ligne,
+          ...r,
+          proposition: this.proposer(v, l, fiches.get(v.id), regles),
+        };
+      },
+    );
+    resultats.sort(
+      (a, b) =>
+        a.certitude.localeCompare(b.certitude) * -1 ||
+        a.ligne.mois.localeCompare(b.ligne.mois) ||
+        a.volontaire.nomComplet.localeCompare(b.volontaire.nomComplet),
+    );
+    const enPosteParPopulation: Record<string, number> = {};
+    for (const v of vols)
+      enPosteParPopulation[v.population] =
+        (enPosteParPopulation[v.population] ?? 0) + 1;
+    return {
+      resultats,
+      enPoste: vols.length,
+      enPosteParPopulation,
+      lignes: lignes.length,
+    };
+  }
+
+  /**
+   * Chaque personne encore payée par la bourse (volontaire ou communautaire) cherchée dans les
+   * lignes du bottin : la ligne retenue (même département d'abord, puis le plus ancien mois).
+   */
+  private rapprocher(
+    vols: Volontaire[],
+    lignes: LigneLue[],
+    deps: Map<number, string>,
+  ) {
+    const index = new IndexNoms<LigneLue>();
+    for (const l of lignes) index.ajouter(l.nomComplet, l.dateNaissance, l);
+    const res: {
+      v: Volontaire;
+      l: LigneLue;
+      dep: string | null;
+      certitude: 'PROBABLE' | 'POSSIBLE';
+      memeDepartement: boolean;
+      memeNaissance: boolean;
+      autres: number;
+    }[] = [];
     for (const v of vols) {
-      const mots = motsDuNom(v.nomComplet);
       const dep = v.departementId ? (deps.get(v.departementId) ?? null) : null;
       const verif = v.verifications?.BOTTIN;
       const candidats = index
@@ -438,7 +498,7 @@ export class BottinService {
         .filter((l) => !verif || new Date(l.creeLe) > new Date(verif.le));
       if (!candidats.length) continue;
       // La Solde garde les anciens découpages (« Kouilou » pour Pointe-Noire, « BZ/VILLE »)
-      const memeDep = (l: (typeof lignes)[number]) =>
+      const memeDep = (l: LigneLue) =>
         !!dep &&
         !!l.departement &&
         (normaliser(l.departement).includes(normaliser(dep)) ||
@@ -449,44 +509,59 @@ export class BottinService {
           a.mois.localeCompare(b.mois),
       );
       const l = candidats[0];
-      const ligne: PointageBottin['ligne'] = { ...l };
-      delete (ligne as Partial<typeof l>).creeLe;
-      resultats.push({
-        volontaire: {
-          id: v.id,
-          nomComplet: v.nomComplet,
-          dateNaissance: v.dateNaissance,
-          departement: dep,
-          etablissement: v.etablissement,
-          categorie: v.categorie,
-          vague: v.vague,
-          population: v.population,
-        },
-        ligne,
+      const memeNaissance =
+        !!v.dateNaissance && v.dateNaissance === l.dateNaissance;
+      res.push({
+        v,
+        l,
+        dep,
         certitude:
           ressemblance(
-            mots,
+            motsDuNom(v.nomComplet),
             v.dateNaissance,
             motsDuNom(l.nomComplet),
             l.dateNaissance,
           ) === 'PROBABLE' &&
-          ((!!v.dateNaissance && v.dateNaissance === l.dateNaissance) ||
-            memeDep(l))
+          (memeNaissance || memeDep(l))
             ? 'PROBABLE'
             : 'POSSIBLE',
         memeDepartement: memeDep(l),
-        memeNaissance: !!v.dateNaissance && v.dateNaissance === l.dateNaissance,
+        memeNaissance,
         autres: candidats.length - 1,
-        proposition: this.proposer(v, l, fiches.get(v.id), regles),
       });
     }
-    resultats.sort(
-      (a, b) =>
-        a.certitude.localeCompare(b.certitude) * -1 ||
-        a.ligne.mois.localeCompare(b.ligne.mois) ||
-        a.volontaire.nomComplet.localeCompare(b.volontaire.nomComplet),
-    );
-    return { resultats, enPoste: vols.length, lignes: lignes.length };
+    return res;
+  }
+
+  /**
+   * Avant d'enregistrer un fichier : combien de volontaires et de communautaires encore payés par la
+   * bourse il contient (la Solde mélange les deux listes).
+   */
+  private async apercuParPopulation(lues: LigneBottin[]) {
+    const deps = new Map((await this.deps.find()).map((d) => [d.id, d.nom]));
+    const vols = await this.volontaires.find({ where: { statut: 'EN_POSTE' } });
+    const lignes: LigneLue[] = lues.map((x, i) => ({
+      id: -(i + 1),
+      mois: x.mois,
+      matricule: x.matricule,
+      nomComplet: x.nomComplet,
+      dateNaissance: x.dateNaissance,
+      departement: x.departement,
+      grade: x.grade,
+      indice: x.indice,
+      brut: x.brut,
+      creeLe: new Date().toISOString(),
+    }));
+    const t: Record<string, { probables: number; aRegarder: number }> = {
+      VOLONTAIRE: { probables: 0, aRegarder: 0 },
+      COMMUNAUTAIRE: { probables: 0, aRegarder: 0 },
+    };
+    for (const r of this.rapprocher(vols, lignes, deps)) {
+      const p = (t[r.v.population] ??= { probables: 0, aRegarder: 0 });
+      if (r.certitude === 'PROBABLE') p.probables++;
+      else p.aRegarder++;
+    }
+    return t;
   }
 
   /**
@@ -499,9 +574,21 @@ export class BottinService {
   ) {
     if (!Array.isArray(choix) || !choix.length)
       throw new BadRequestException(
-        'Cochez les volontaires à sortir du registre.',
+        'Cochez les personnes retrouvées dans le bottin.',
       );
-    const res = { sortis: 0, erreurs: [] as string[] };
+    const res = {
+      sortis: 0,
+      parPopulation: {} as Record<string, number>,
+      erreurs: [] as string[],
+    };
+    const populations = new Map(
+      (
+        await this.volontaires.find({
+          where: { id: In(choix.map((c) => c.volontaireId)) },
+          select: { id: true, population: true },
+        })
+      ).map((v) => [v.id, v.population]),
+    );
     for (const c of choix.slice(0, 500)) {
       const l = await this.lignes.findOne({ where: { id: Number(c.ligneId) } });
       if (!l) {
@@ -529,12 +616,15 @@ export class BottinService {
           `Premier salaire au bottin de ${moisEnClair(l.mois)}`,
         );
         res.sortis++;
+        const p = populations.get(c.volontaireId) ?? 'VOLONTAIRE';
+        res.parPopulation[p] = (res.parPopulation[p] ?? 0) + 1;
       } catch (e) {
         res.erreurs.push(`${(e as Error).message}`);
       }
     }
     await this.journal.log(u, 'BOTTIN_POINTAGE', 'volontaire', null, {
       sortis: res.sortis,
+      parPopulation: res.parPopulation,
       erreurs: res.erreurs.length,
     });
     return res;
