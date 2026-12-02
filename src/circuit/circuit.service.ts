@@ -978,7 +978,16 @@ export class CircuitService implements OnModuleInit {
           (TYPES_STRUCTURE[s.type]?.niveau ?? 9) <= NIVEAU_FIN_CIRCUIT
         )
           break;
-        if (decideur === 'LIEU_SERVICE') break;
+        // Décidée sur place : c'est le chef de la STRUCTURE qui signe (directeur d'école, chef
+        // d'établissement, directeur), jamais un chef de service ou de bureau, qui transmet
+        // seulement (DG, 01/12/2026). Un agent d'un service ou d'un bureau monte donc à sa direction.
+        if (
+          decideur === 'LIEU_SERVICE' &&
+          !['SERVICE', 'SERVICE_DGRHAS', 'BUREAU', 'BUREAU_DGRHAS'].includes(
+            s.type,
+          )
+        )
+          break;
         s = s.parentId
           ? await this.structures.findOne({ where: { id: s.parentId } })
           : null;

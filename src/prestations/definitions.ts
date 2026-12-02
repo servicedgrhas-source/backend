@@ -754,7 +754,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
     libelle: 'Certificat de prise de service',
     famille: 'CERTIFICAT',
     pourQui:
-      'Un agent qui vient d’arriver à son poste (première affectation ou mutation) : son chef de service certifie la date à laquelle il a pris service.',
+      'Un agent qui vient d’arriver à son poste (première affectation ou mutation) : le chef de sa structure (directeur d’école, chef d’établissement, directeur…) certifie la date à laquelle il a pris service.',
     acte: 'Certificat',
     niveauDecision: 'Lieu de service',
     signataire: SIGNE_LIEU,
@@ -791,7 +791,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
     libelle: 'Certificat de reprise de service',
     famille: 'CERTIFICAT',
     pourQui:
-      'Un agent qui reprend son travail après une interruption : son chef de service certifie la date de la reprise.',
+      'Un agent qui reprend son travail après une interruption : le chef de sa structure (directeur d’école, chef d’établissement, directeur…) certifie la date de la reprise.',
     acte: 'Certificat',
     niveauDecision: 'Lieu de service',
     signataire: SIGNE_LIEU,
@@ -826,7 +826,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
     libelle: 'Certificat de reprise de service, de retour de congé',
     famille: 'CERTIFICAT',
     pourQui:
-      'Un agent qui revient d’un congé (administratif, de maladie, de maternité…) : son chef de service certifie qu’il a repris le travail.',
+      'Un agent qui revient d’un congé (administratif, de maladie, de maternité…) : le chef de sa structure (directeur d’école, chef d’établissement, directeur…) certifie qu’il a repris le travail.',
     acte: 'Certificat',
     niveauDecision: 'Lieu de service',
     signataire: SIGNE_LIEU,
@@ -907,7 +907,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
     libelle: 'Certificat de reprise de service, de retour de stage',
     famille: 'CERTIFICAT',
     pourQui:
-      'Un agent qui revient d’un stage ou d’une formation : son chef de service certifie qu’il a repris le travail.',
+      'Un agent qui revient d’un stage ou d’une formation : le chef de sa structure (directeur d’école, chef d’établissement, directeur…) certifie qu’il a repris le travail.',
     acte: 'Certificat',
     niveauDecision: 'Lieu de service',
     signataire: SIGNE_LIEU,
@@ -954,7 +954,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
       'Certificat de reprise de service à l’issue d’une désertion ou d’un abandon de poste',
     famille: 'CERTIFICAT',
     pourQui:
-      'Un agent qui avait quitté son poste sans autorisation (désertion, abandon de poste) et qui revient : son chef de service certifie la reprise.',
+      'Un agent qui avait quitté son poste sans autorisation (désertion, abandon de poste) et qui revient : le chef de sa structure (directeur d’école, chef d’établissement, directeur…) certifie la reprise.',
     acte: 'Certificat',
     niveauDecision: 'Lieu de service',
     signataire: SIGNE_LIEU,
@@ -1013,7 +1013,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
     libelle: 'Attestation de présence au poste',
     famille: 'ATTESTATION',
     pourQui:
-      'Un agent qui doit prouver qu’il est bien à son poste (dossier de carrière, bourse, banque…) : son chef de service l’atteste.',
+      'Un agent qui doit prouver qu’il est bien à son poste (dossier de carrière, bourse, banque…) : le chef de sa structure (directeur d’école, chef d’établissement, directeur…) l’atteste.',
     acte: 'Attestation',
     niveauDecision: 'Lieu de service',
     signataire: SIGNE_LIEU,
@@ -1210,7 +1210,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
     libelle: 'Autorisation d’absence',
     famille: 'AUTORISATION',
     pourQui:
-      'Un agent qui doit s’absenter quelques jours (raison familiale, santé, démarche…) : son chef de service l’autorise.',
+      'Un agent qui doit s’absenter quelques jours (raison familiale, santé, démarche…) : le chef de sa structure (directeur d’école, chef d’établissement, directeur…) l’autorise.',
     acte: 'Autorisation',
     niveauDecision: 'Lieu de service',
     signataire: SIGNE_LIEU,
@@ -1297,7 +1297,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
       'Autorisation de la tutelle (pour un concours ou un stage de formation)',
     famille: 'AUTORISATION',
     pourQui:
-      'Un agent qui veut présenter un concours ou suivre un stage de formation : le ministère, son employeur (« la tutelle »), l’y autorise.',
+      'Un agent qui veut se présenter à un concours ou suivre un stage de formation : le ministère, son employeur (« la tutelle »), l’y autorise.',
     acte: 'Autorisation de la tutelle',
     niveauDecision: 'DGRHAS',
     signataire: LE_DG,
@@ -1317,8 +1317,8 @@ export const PRESTATIONS: DefinitionPrestation[] = [
           },
           {
             valeur: 'CONCOURS',
-            libelle: 'Présenter un concours',
-            acte: 'à présenter le concours de',
+            libelle: 'Se présenter à un concours',
+            acte: 'à se présenter au concours de',
           },
         ],
       },
@@ -1417,7 +1417,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
     libelle: 'Congé administratif',
     famille: 'CONGE',
     pourQui:
-      'Un agent qui prend son congé annuel (« congé administratif ») : son chef de service l’accorde et atteste les dates.',
+      'Un agent qui prend son congé annuel (« congé administratif ») : le chef de sa structure (directeur d’école, chef d’établissement, directeur…) l’accorde et atteste les dates.',
     acte: 'Attestation',
     niveauDecision: 'Lieu de service',
     signataire: SIGNE_LIEU,
@@ -1456,7 +1456,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
     libelle: 'Congé de maladie',
     famille: 'CONGE',
     pourQui:
-      'Un agent malade qui doit s’arrêter, sur avis d’un médecin : son chef de service accorde le congé de maladie.',
+      'Un agent malade qui doit s’arrêter, sur avis d’un médecin : le chef de sa structure (directeur d’école, chef d’établissement, directeur…) accorde le congé de maladie.',
     acte: 'Attestation',
     niveauDecision: 'Lieu de service',
     signataire: SIGNE_LIEU,
@@ -1489,7 +1489,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
     famille: 'CONGE',
     pour: 'F',
     pourQui:
-      'Une agente enceinte, avant et après l’accouchement : son chef de service accorde le congé de maternité.',
+      'Une agente enceinte, avant et après l’accouchement : le chef de sa structure (directeur d’école, chef d’établissement, directeur…) accorde le congé de maternité.',
     acte: 'Attestation',
     niveauDecision: 'Lieu de service',
     signataire: SIGNE_LIEU,
@@ -1528,7 +1528,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
     famille: 'CONGE',
     pour: 'M',
     pourQui:
-      'Un agent dont l’enfant vient de naître : son chef de service accorde le congé de paternité.',
+      'Un agent dont l’enfant vient de naître : le chef de sa structure (directeur d’école, chef d’établissement, directeur…) accorde le congé de paternité.',
     acte: 'Attestation',
     niveauDecision: 'Lieu de service',
     signataire: SIGNE_LIEU,
@@ -1627,7 +1627,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
     libelle: 'Cessation de service',
     famille: 'CESSATION',
     pourQui:
-      'Un agent qui quitte son poste (départ en stage, mutation, détachement…) : son chef de service constate la date à laquelle il cesse d’y travailler.',
+      'Un agent qui quitte son poste (départ en stage, mutation, détachement…) : le chef de sa structure (directeur d’école, chef d’établissement, directeur…) constate la date à laquelle il cesse d’y travailler.',
     acte: 'Note de service',
     niveauDecision: 'Lieu de service',
     signataire: SIGNE_LIEU,
@@ -2067,7 +2067,7 @@ export const PRESTATIONS: DefinitionPrestation[] = [
       'Avancement (contractuels), promotion (fonctionnaires), RSA, RCA, reclassement, titularisation',
     famille: 'CARRIERE',
     pourQui:
-      'Un agent dont la carrière doit évoluer : avancement (contractuel), promotion (fonctionnaire), révision de sa situation, reconstitution de sa carrière, reclassement ou titularisation. La DGRHAS transmet le projet d’arrêté à la Fonction publique.',
+      'Un agent dont la carrière doit évoluer : avancement (contractuel), promotion (fonctionnaire), révision de sa situation, reconstitution de sa carrière, reclassement ou titularisation. La DGRHAS transmet le dossier à la Fonction publique ou le soumet à la commission administrative paritaire (CAP).',
     acte: 'Soit-transmis du projet d’arrêté à la Fonction publique',
     niveauDecision: 'DGRHAS-Ministre',
     signataire: SIGNE_CABINET,

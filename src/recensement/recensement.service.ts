@@ -131,8 +131,6 @@ export interface ChangementStatutDto {
 const PAR_PAGE = 50;
 /** Contrôles qui sont des problèmes de fiche (l'avancement dû est une échéance, pas une erreur). */
 const ANOMALIES_FICHE = (code: string) => code !== 'AVANCEMENT_DU';
-/** Bottin imprimé en une fois : au-delà, on filtre (par département, par type d'agent). */
-const BOTTIN_MAX = 20000;
 const jourIso = () => new Date().toISOString().slice(0, 10);
 /** 24 → « 2 ans », 28 → « 2 ans et 4 mois ». */
 export const duree = (mois: number) => {
@@ -478,7 +476,7 @@ export class RecensementService {
           ? `(${mots.map(() => `a."nomNormalise" LIKE $X`).join(' AND ')})`
           : 'false';
         ajouter(
-          `(${parMots} OR a."nomNormalise" LIKE $X OR upper(coalesce(a."numeroFiche",'')) LIKE $X OR upper(coalesce(a.matricule,'')) LIKE $X OR upper(coalesce(a.donnees->>'LIEU_SERVICE','')) LIKE $X${chiffres.length >= 4 ? ` OR regexp_replace(coalesce(a.telephone,''),'\\D','','g') LIKE $X` : ''})`,
+          `(${parMots} OR a."nomNormalise" LIKE $X OR upper(coalesce(a."numeroFiche",'')) LIKE $X OR upper(coalesce(a.matricule,'')) LIKE $X OR translate(upper(coalesce(a.donnees->>'LIEU_SERVICE','')), 'ÀÁÂÄÇÈÉÊËÌÍÎÏÒÓÔÖÙÚÛÜ', 'AAAACEEEEIIIIOOOOUUUU') LIKE $X${chiffres.length >= 4 ? ` OR regexp_replace(coalesce(a.telephone,''),'\\D','','g') LIKE $X` : ''})`,
           ...mots.map((m) => `%${m}%`),
           t,
           t,
@@ -683,7 +681,7 @@ export class RecensementService {
     const lignes = await this.agents.query<Record<string, unknown>[]>(
       `SELECT a.id, a."numeroFiche", a.statut, a."nomComplet", a."dateNaissance", a.matricule, a.telephone,
               a."departementId", a."structureId", s.nom AS "structureNom", a.donnees->>'LIEU_SERVICE' AS "lieuService",
-              a.donnees->>'GENRE' AS genre, a.donnees->>'LIEU_NAISSANCE' AS "lieuNaissance",
+              a.donnees->>'FONCTION' AS fonction, a.donnees->>'GENRE' AS genre, a.donnees->>'LIEU_NAISSANCE' AS "lieuNaissance",
               a.taux, a.complet, a.manques, a.source, a."modifieLe", a.contentieux->>'etat' AS contentieux,
               a.contentieux->>'ouvertLe' AS "ajouteLe", a.contentieux->>'ouvertPar' AS "ajoutePar",
               a.contentieux->>'motif' AS "motifAjout", a.contentieux->>'avisControle' AS "avisControle",
@@ -758,11 +756,11 @@ export class RecensementService {
    */
   async bottin(u: UtilisateurConnecte, f: FiltresAgents) {
     const { where, params } = await this.filtres(u, { ...f, page: undefined });
+    // Seulement ce qui s'imprime, déjà prêt (genre réduit à F/M) : rien à retravailler ensuite
     const lignes = await this.agents.query<
       {
-        numeroFiche: string;
         nomComplet: string;
-        genre: string | null;
+        genre: 'F' | 'M' | null;
         statut: string;
         dateNaissance: string | null;
         lieuNaissance: string | null;
@@ -771,18 +769,18 @@ export class RecensementService {
         departement: string | null;
       }[]
     >(
-      `SELECT a."numeroFiche", a."nomComplet", a.donnees->>'GENRE' AS genre, a.statut,
+      `SELECT a."nomComplet", CASE a.donnees->>'GENRE' WHEN 'F' THEN 'F' WHEN 'M' THEN 'M' END AS genre, a.statut,
               to_char(a."dateNaissance", 'YYYY-MM-DD') AS "dateNaissance", a.donnees->>'LIEU_NAISSANCE' AS "lieuNaissance",
               a.matricule, coalesce(s.nom, a.donnees->>'LIEU_SERVICE') AS "lieuService", d.nom AS departement
          FROM agent_recense a
          LEFT JOIN structure s ON s.id = a."structureId"
          LEFT JOIN departement d ON d.id = a."departementId"
         WHERE ${where} AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'
-        ORDER BY a."nomNormalise", a.id
-        LIMIT ${BOTTIN_MAX + 1}`,
+        ORDER BY a."nomNormalise", a.id`,
       params,
     );
     const c = this.config.get();
+    const libelleStatut = new Map(c.statuts.map((x) => [x.code, x.libelle]));
     const statut = f.statut ? c.statuts.find((x) => x.code === f.statut) : null;
     const dep = f.departement
       ? (await this.departements()).parId.get(f.departement)
@@ -797,13 +795,30 @@ export class RecensementService {
       .join(' · ');
     return {
       portee,
-      trop: lignes.length > BOTTIN_MAX,
-      max: BOTTIN_MAX,
-      lignes: lignes.slice(0, BOTTIN_MAX).map((l) => ({
-        ...l,
-        genre: l.genre === 'F' ? 'F' : l.genre === 'M' ? 'M' : null,
-        statut: c.statuts.find((x) => x.code === l.statut)?.libelle ?? l.statut,
-      })),
+      /**
+       * Tous les noms, sans limite (DG, 01/12/2026). Une ligne = une liste de valeurs dans l'ordre
+       * de `colonnes` (et non un objet) : le nom des champs n'est pas répété 30 000 fois.
+       */
+      colonnes: [
+        'nomComplet',
+        'genre',
+        'statut',
+        'dateNaissance',
+        'lieuNaissance',
+        'matricule',
+        'lieuService',
+        'departement',
+      ],
+      lignes: lignes.map((l) => [
+        l.nomComplet,
+        l.genre,
+        libelleStatut.get(l.statut) ?? l.statut,
+        l.dateNaissance,
+        l.lieuNaissance,
+        l.matricule,
+        l.lieuService,
+        l.departement,
+      ]),
       signature: {
         titre: this.params.get('DG_TITRE'),
         nom: this.params.get('DG_NOM') || null,

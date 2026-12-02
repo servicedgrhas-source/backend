@@ -55,6 +55,15 @@ export interface FiltresPrestations {
 type Fichier = { libelle: string; f: Express.Multer.File };
 
 const maintenant = () => new Date().toISOString();
+/** Autorités qui signent au-delà du circuit, d'après le niveau de décision du document. */
+const signaturesAuDela = (niveau: string) =>
+  niveau === 'Premier ministre'
+    ? ['Ministre', 'Premier ministre']
+    : niveau === 'DGRHAS-Ministre'
+      ? ['Ministre']
+      : niveau === 'DDEPPSA-Préfet'
+        ? ['Préfet']
+        : [];
 /**
  * L'acte signé, scanné et déposé sur la demande : c'est lui, et lui seul, que l'agent voit et
  * imprime sur le portail (DG, 03/11/2026 : pas d'acte avant la signature).
@@ -149,15 +158,31 @@ export class PrestationsService {
     return PRESTATIONS.map((p) => ({
       ...p,
       // Signé par le responsable du lieu de service : dit en clair avant le dépôt
-      signataire: p.signataire.replace(
-        '{decideur.poste}',
-        // Un chef de service ne délivre pas de certificat (DG, 21/11/2026)
-        'responsable du lieu de service (chef d’établissement, directeur…)',
-      ),
-      circuit: this.circuitEnClair(reglages.get(p.code)).map((e) => ({
-        ...e,
-        nom: e.phase === 'INTERNE' ? (noms.get(e.libelle) ?? null) : null,
-      })),
+      signataire: p.signataire
+        .replace(
+          '{decideur.poste}',
+          // Un chef de service ne délivre pas de certificat (DG, 21/11/2026) : le chef de la
+          // structure signe (DG, 01/12/2026)
+          'chef de la structure (directeur d’école, chef d’établissement, directeur…)',
+        )
+        // Le titre réglé par la DGRHAS (« Le Directeur de cabinet »…), jamais le repère brut
+        .replace(
+          /\{param:([A-Z_]+)\}/g,
+          (_, cle: string) => this.params.get(cle) || 'Le Ministre',
+        ),
+      circuit: [
+        ...this.circuitEnClair(reglages.get(p.code)).map((e) => ({
+          ...e,
+          nom: e.phase === 'INTERNE' ? (noms.get(e.libelle) ?? null) : null,
+        })),
+        // Au-delà de la DGRHAS, l'autorité qui signe (DG, 01/12/2026 : la nomination d'un chef
+        // de service passe par la DGRHAS puis par le Ministre)
+        ...signaturesAuDela(p.niveauDecision).map((libelle) => ({
+          phase: 'SIGNATURE' as const,
+          libelle,
+          nom: null,
+        })),
+      ],
     }));
   }
 
@@ -165,9 +190,14 @@ export class PrestationsService {
   private circuitEnClair(t: TypePrestation | undefined) {
     if (!t) return [];
     const etapes: { phase: 'EXTERNE' | 'INTERNE'; libelle: string }[] = [];
-    // Décidée sur place (certificats, attestation de présence) : le lieu de service seul
+    // Décidée sur place (certificats, attestation de présence) : le chef de la structure
     if (t.decision === 'LIEU_SERVICE')
-      return [{ phase: 'EXTERNE' as const, libelle: 'Lieu de service' }];
+      return [
+        {
+          phase: 'EXTERNE' as const,
+          libelle: 'Chef de la structure (lieu de service)',
+        },
+      ];
     if (t.circuitExterne) {
       etapes.push(
         { phase: 'EXTERNE', libelle: 'Lieu de service' },
