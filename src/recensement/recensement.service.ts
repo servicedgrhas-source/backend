@@ -1346,6 +1346,7 @@ export class RecensementService {
   ) {
     const c = this.config.get();
     const a = await this.trouver(u, agentId);
+    this.refuserRetrait(a);
     const donnees = this.lireDonnees(c, brutes);
     const champs: Record<string, { avant: unknown; apres: unknown }> =
       Object.fromEntries(
@@ -1394,6 +1395,17 @@ export class RecensementService {
   }
 
   /**
+   * Une fiche de la base des retraits ne reçoit pas de proposition (01/12/2026) : le contrôle ne montre
+   * que les fiches de la base, la proposition attendrait là où personne ne la voit.
+   */
+  private refuserRetrait(a: AgentRecense) {
+    if (a.retrait)
+      throw new BadRequestException(
+        'Fiche dans la base des retraits : le DG doit d’abord la réintégrer.',
+      );
+  }
+
+  /**
    * Proposer de placer une fiche dans une structure (états nominatifs des DDEPPSA, 29/11/2026). La
    * fiche ne change PAS : la proposition attend le contrôle des modifications ; validée, la fiche est
    * rattachée à la structure (lieu de service, inspection, département suivent l'organigramme).
@@ -1405,6 +1417,7 @@ export class RecensementService {
     source: string,
   ) {
     const a = await this.trouver(u, agentId);
+    this.refuserRetrait(a);
     if (a.structureId === structureId)
       throw new BadRequestException('Déjà à sa place dans l’organigramme.');
     const s = await this.structures.findOne({ where: { id: structureId } });
@@ -1482,6 +1495,13 @@ export class RecensementService {
         WHERE m.etat = 'A_CONTROLER' AND ${where || 'TRUE'}`,
       fp.params,
     );
+    // Celles des fiches de la base des retraits : pas à contrôler, mais on dit qu'elles attendent
+    const [{ n: enRetrait }] = await this.agents.query<{ n: number }[]>(
+      `SELECT count(*)::int AS n FROM modification_recensement m
+         JOIN agent_recense a ON a.id = m."agentId"
+        WHERE m.etat = 'A_CONTROLER' AND ${where.replace('a.retrait IS NULL', 'a.retrait IS NOT NULL')}`,
+      fp.params,
+    );
     const c = this.config.get();
     const deps = await this.departements();
     const nomDep = (code: string) =>
@@ -1518,6 +1538,7 @@ export class RecensementService {
           : (c.champs.find((x) => x.code === k)?.libelle ?? k);
     return {
       total,
+      enRetrait,
       lignes: lignes.map((l) => ({
         ...l,
         champs: Object.entries(l.champs).map(([k, x]) => ({

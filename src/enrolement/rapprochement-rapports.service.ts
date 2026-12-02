@@ -1373,6 +1373,8 @@ export class RapprochementRapportsService {
         departement: string | null;
         statut: string;
         etat: string | null;
+        /** Dans la base des retraits : hors des effectifs, pas mise à jour tant que pas réintégrée. */
+        retrait?: { motif: string; le: string } | null;
         /** Les autres informations de la fiche (genre, téléphone…), lisibles ; et telles que gardées. */
         infos: Record<string, string>;
         brutes: Record<string, unknown>;
@@ -1389,12 +1391,14 @@ export class RapprochementRapportsService {
           priseService: string | null;
           departement: string | null;
           statut: string;
+          retrait: { motif: string; le: string } | null;
           brutes: Record<string, unknown> | null;
         }[]
       >(
         `SELECT a.id, a."nomComplet" AS nom, coalesce(s.nom, a.donnees->>'LIEU_SERVICE') AS lieu,
                 a."dateNaissance"::text AS "dateNaissance", a.matricule,
                 a.donnees->>'DATE_PRISE_SERVICE' AS "priseService", d.nom AS departement, a.statut,
+                a.retrait - 'par' AS retrait,
                 (SELECT jsonb_object_agg(e.key, e.value) FROM jsonb_each(a.donnees) e
                   WHERE e.key = ANY($2)) AS brutes
            FROM agent_recense a LEFT JOIN departement d ON d.id = a."departementId"
@@ -1890,6 +1894,7 @@ export class RapprochementRapportsService {
         'Déjà à sa place',
         'Pas de structure choisie',
         'Rien de sûr à prendre',
+        'Fiche dans la base des retraits',
       ];
       const ignorees = new Map<
         string,
