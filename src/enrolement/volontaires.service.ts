@@ -1002,6 +1002,8 @@ export class VolontairesService implements OnModuleInit {
     u: UtilisateurConnecte,
     id: string,
     dto: { controle: string; note: string },
+    // Le pointage du bottin n'a rien à reporter dans la base du personnel (13 s évitées, 02/12/2026)
+    lier = true,
   ) {
     const v = await this.volontaires.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Volontaire introuvable');
@@ -1019,8 +1021,17 @@ export class VolontairesService implements OnModuleInit {
     };
     await this.volontaires.update(id, { verifications });
     await this.mouvement(u, id, 'VERIFICATION', null, controle, { note });
+    if (!lier) return null;
     await this.lier();
     return this.fiche(id);
+  }
+
+  /**
+   * Mise à jour de la base du personnel après un travail en série (pointage du bottin) : une seule
+   * fois à la fin, au lieu d'une fois par personne (13 s chacune).
+   */
+  async lierApresSerie() {
+    await this.lier();
   }
 
   private async mouvement(

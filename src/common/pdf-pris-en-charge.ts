@@ -146,8 +146,27 @@ const estMorceau = (it: unknown): it is MorceauPdf =>
   !!(it as MorceauPdf).str.trim() &&
   Array.isArray((it as MorceauPdf).transform);
 
+/**
+ * pdf.js 6 appelle Promise.withResolvers, absent avant Node 22 (le serveur en ligne a Node 22 ; un
+ * poste en Node 20 refusait le PDF de la Solde par « Internal server error », essai du 02/12/2026).
+ */
+function completerPromise() {
+  const P = Promise as unknown as { withResolvers?: unknown };
+  if (typeof P.withResolvers === 'function') return;
+  P.withResolvers = function <T>() {
+    let resolve!: (v: T) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<T>((a, b) => {
+      resolve = a;
+      reject = b;
+    });
+    return { promise, resolve, reject };
+  };
+}
+
 /** Lignes du PDF (texte et position). */
 async function morceauxParPage(contenu: Buffer): Promise<Morceau[][]> {
+  completerPromise();
   const pdfjs =
     (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as PdfJs;
   const doc = await pdfjs.getDocument({

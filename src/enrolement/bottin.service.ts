@@ -589,6 +589,9 @@ export class BottinService {
         })
       ).map((v) => [v.id, v.population]),
     );
+    const sansFiche: (Parameters<BottinService['statutAuPremierSalaire']>[0] & {
+      matricule: string | null;
+    })[] = [];
     for (const c of choix.slice(0, 500)) {
       const l = await this.lignes.findOne({ where: { id: Number(c.ligneId) } });
       if (!l) {
@@ -596,11 +599,17 @@ export class BottinService {
         continue;
       }
       try {
-        await this.registre.sortir(u, c.volontaireId, {
-          motif: 'RECRUTE_FP',
-          date: `${l.mois}-01`,
-          observation: `Premier salaire au bottin de ${moisEnClair(l.mois)}${l.matricule ? ` (matricule ${l.matricule})` : ''}`,
-        });
+        // Base du personnel mise à jour une seule fois, après la série (13 s par personne sinon)
+        await this.registre.sortir(
+          u,
+          c.volontaireId,
+          {
+            motif: 'RECRUTE_FP',
+            date: `${l.mois}-01`,
+            observation: `Premier salaire au bottin de ${moisEnClair(l.mois)}${l.matricule ? ` (matricule ${l.matricule})` : ''}`,
+          },
+          false,
+        );
         if (l.matricule)
           await this.lignes.query(
             `UPDATE agent_recense
@@ -609,17 +618,37 @@ export class BottinService {
                 AND NOT EXISTS (SELECT 1 FROM agent_recense x WHERE x.matricule = $2)`,
             [c.volontaireId, l.matricule],
           );
-        await this.statutAuPremierSalaire(
-          c.volontaireId,
-          c.statut === 'CONTRACTUEL' ? 'CONTRACTUEL' : 'FONCTIONNAIRE',
-          `${l.mois}-01`,
-          `Premier salaire au bottin de ${moisEnClair(l.mois)}`,
-        );
+        const statut = {
+          volontaireId: c.volontaireId,
+          statut: (c.statut === 'CONTRACTUEL'
+            ? 'CONTRACTUEL'
+            : 'FONCTIONNAIRE') as 'FONCTIONNAIRE' | 'CONTRACTUEL',
+          date: `${l.mois}-01`,
+          texte: `Premier salaire au bottin de ${moisEnClair(l.mois)}`,
+          matricule: l.matricule,
+        };
+        if (!(await this.statutAuPremierSalaire(statut)))
+          sansFiche.push(statut);
         res.sortis++;
         const p = populations.get(c.volontaireId) ?? 'VOLONTAIRE';
         res.parPopulation[p] = (res.parPopulation[p] ?? 0) + 1;
       } catch (e) {
         res.erreurs.push(`${(e as Error).message}`);
+      }
+    }
+    if (res.sortis) {
+      await this.registre.lierApresSerie();
+      // Inscription encore sans fiche du personnel : la liaison vient de la créer
+      for (const s of sansFiche) {
+        if (s.matricule)
+          await this.lignes.query(
+            `UPDATE agent_recense
+                SET donnees = jsonb_set(donnees, '{MATRICULE_SOLDE}', to_jsonb($2::text)), matricule = $2
+              WHERE "volontaireId" = $1 AND coalesce(donnees->>'MATRICULE_SOLDE', '') = ''
+                AND NOT EXISTS (SELECT 1 FROM agent_recense x WHERE x.matricule = $2)`,
+            [s.volontaireId, s.matricule],
+          );
+        await this.statutAuPremierSalaire(s);
       }
     }
     await this.journal.log(u, 'BOTTIN_POINTAGE', 'volontaire', null, {
@@ -635,14 +664,17 @@ export class BottinService {
    * La liaison avec le registre la passe déjà « fonctionnaire » ; un contractuel est corrigé ici,
    * et l'étape de son parcours aussi.
    */
-  private async statutAuPremierSalaire(
-    volontaireId: string,
-    statut: 'FONCTIONNAIRE' | 'CONTRACTUEL',
-    date: string,
-    texte: string,
-  ) {
-    const a = await this.agents.findOne({ where: { volontaireId } });
-    if (!a) return;
+  private async statutAuPremierSalaire(s: {
+    volontaireId: string;
+    statut: 'FONCTIONNAIRE' | 'CONTRACTUEL';
+    date: string;
+    texte: string;
+  }): Promise<boolean> {
+    const { statut, date, texte } = s;
+    const a = await this.agents.findOne({
+      where: { volontaireId: s.volontaireId },
+    });
+    if (!a) return false;
     const parcours = parcoursDe(a);
     if (['VOLONTAIRE', 'COMMUNAUTAIRE'].includes(a.statut))
       parcours.push(etape(statut, 'Bottin de la solde', date, texte));
@@ -650,15 +682,19 @@ export class BottinService {
       const der = parcours[parcours.length - 1];
       if (der?.statut === 'FONCTIONNAIRE') der.statut = 'CONTRACTUEL';
       else parcours.push(etape(statut, 'Bottin de la solde', date, texte));
-    } else return;
+    } else return true;
     await this.agents.update(a.id, { statut, parcours });
+    return true;
   }
 
   /** « Pas la même personne » : le volontaire n'est plus proposé tant qu'un nouveau bottin ne le retrouve pas. */
   async ecarter(u: UtilisateurConnecte, volontaireId: string, note: string) {
-    return this.registre.verifier(u, volontaireId, {
-      controle: 'BOTTIN',
-      note,
-    });
+    await this.registre.verifier(
+      u,
+      volontaireId,
+      { controle: 'BOTTIN', note },
+      false,
+    );
+    return { ecarte: true };
   }
 }
