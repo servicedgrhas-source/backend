@@ -164,7 +164,11 @@ export class DashboardController {
                       WHEN type = 'DDEPPSA' THEN 'DDEPPSA'
                       WHEN type IN ('SERVICE', 'SERVICE_DGRHAS') THEN 'SERVICES'
                       WHEN type IN ('BUREAU', 'BUREAU_DGRHAS') THEN 'BUREAUX'
-                      ELSE 'DIRECTIONS' END AS k, count(*)::int AS n
+                      -- (DG, 02/12/2026 : directions générales, centrales et cabinet chacun sur sa ligne)
+                      WHEN type IN ('DIRECTION_GENERALE', 'DGRHAS') THEN 'DIRECTIONS_GENERALES'
+                      WHEN type IN ('DIRECTION_CENTRALE', 'DIRECTION_DGRHAS') THEN 'DIRECTIONS_CENTRALES'
+                      WHEN type = 'CABINET' THEN 'CABINET'
+                      ELSE 'AUTRES' END AS k, count(*)::int AS n
                FROM structure WHERE actif GROUP BY 1) s) AS "structuresParType",
           (SELECT coalesce(json_agg(x), '[]') FROM (
              SELECT population, statut, effectif, total FROM etat_bourse WHERE mois = to_char(now(), 'YYYY-MM')) x) AS "paiementsDuMois",
