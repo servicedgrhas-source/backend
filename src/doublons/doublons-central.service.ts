@@ -11,6 +11,7 @@ import { ROLES_CONTROLE, type UtilisateurConnecte } from '../auth/auth';
 import { RESSEMBLE } from '../common/anomalies';
 import { IndexNoms } from '../common/index-noms';
 import { motsDuNom } from '../common/ressemblance';
+import { cleCompacte } from '../common/texte';
 import { libelleLot } from '../common/lots';
 import { JournalService } from '../core/core.service';
 import {
@@ -104,10 +105,16 @@ function pairesProbables<T>(
  * et différentes (03/12/2026) : une faute de date dans une liste importée crée une deuxième fiche que
  * la règle commune ne montre pas (deux dates différentes = deux personnes). À vérifier paire par paire :
  * homonyme (« deux personnes ») ou même personne (on garde la fiche à la bonne date).
+ * Deux lieux de naissance connus et différents (accents, majuscules et tirets ignorés) : deux
+ * homonymes, la paire n'est pas montrée (choix de l'utilisateur, 03/12/2026) ; un lieu manquant la garde.
  */
 function pairesMemeNomDatesDifferentes<T>(
   fiches: T[],
-  f: { nom: (x: T) => string; naissance: (x: T) => string | null },
+  f: {
+    nom: (x: T) => string;
+    naissance: (x: T) => string | null;
+    lieu?: (x: T) => string | null;
+  },
   distinctes: (a: T, b: T) => boolean,
 ) {
   const groupes = new Map<string, T[]>();
@@ -120,11 +127,21 @@ function pairesMemeNomDatesDifferentes<T>(
     if (g) g.push(x);
     else groupes.set(cle, [x]);
   }
+  const lieu = (x: T) => cleCompacte(f.lieu?.(x) ?? '');
+  const memeLieu = (a: T, b: T) => {
+    const la = lieu(a);
+    const lb = lieu(b);
+    return !la || !lb || la === lb;
+  };
   const res: [T, T][] = [];
   for (const g of groupes.values())
     for (let i = 0; i < g.length; i++)
       for (let j = i + 1; j < g.length; j++)
-        if (f.naissance(g[i]) !== f.naissance(g[j]) && !distinctes(g[i], g[j]))
+        if (
+          f.naissance(g[i]) !== f.naissance(g[j]) &&
+          memeLieu(g[i], g[j]) &&
+          !distinctes(g[i], g[j])
+        )
           res.push([g[i], g[j]]);
   return res;
 }
@@ -444,11 +461,12 @@ export class DoublonsCentralService {
           id: number;
           nomComplet: string;
           dateNaissance: string | null;
+          lieuNaissance: string | null;
           distinctes: number[];
           matricule: string | null;
         }[]
       >(
-        `SELECT id, "nomComplet", to_char("dateNaissance", 'YYYY-MM-DD') AS "dateNaissance", distinctes,
+        `SELECT id, "nomComplet", to_char("dateNaissance", 'YYYY-MM-DD') AS "dateNaissance", donnees->>'LIEU_NAISSANCE' AS "lieuNaissance", distinctes,
                 upper(replace(matricule, ' ', '')) AS matricule
            FROM agent_recense ORDER BY id`,
       );
@@ -456,6 +474,7 @@ export class DoublonsCentralService {
         id: (a: (typeof l)[number]) => String(a.id),
         nom: (a: (typeof l)[number]) => a.nomComplet,
         naissance: (a: (typeof l)[number]) => a.dateNaissance,
+        lieu: (a: (typeof l)[number]) => a.lieuNaissance,
       };
       const distinctes = (a: (typeof l)[number], b: (typeof l)[number]) =>
         // Deux matricules différents : deux agents de l'État différents
