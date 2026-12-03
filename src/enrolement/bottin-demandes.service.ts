@@ -9,7 +9,7 @@ import { In, Repository } from 'typeorm';
 import { ROLES_CONTROLE, type UtilisateurConnecte } from '../auth/auth';
 import { montantArrete } from '../common/lettres';
 import { moisEnClair } from '../common/mois';
-import { motsDuNom, ressemblance } from '../common/ressemblance';
+import { distance, motsDuNom, ressemblance } from '../common/ressemblance';
 import { StockageService } from '../common/stockage';
 import { enTexte, normaliser } from '../common/texte';
 import { JournalService } from '../core/core.service';
@@ -85,6 +85,8 @@ export interface FiltreListe {
   motif?: string;
   etat?: string;
   q?: string;
+  /** Le bottin (AAAA-MM) : période des listes et retraits « de ce bottin ». Sans lui : le dernier importé. */
+  mois?: string;
   /** À l'écran : la liste générale et le RECAP, sans les feuilles des départements. */
   apercu?: boolean;
 }
@@ -101,6 +103,7 @@ export const filtreDe = (q: Record<string, unknown>): FiltreListe => {
       ? etat
       : undefined,
     q: t(q.q).slice(0, 80) || undefined,
+    mois: /^\d{4}-\d{2}$/.test(t(q.mois)) ? t(q.mois) : undefined,
     apercu: t(q.apercu) === '1',
   };
 };
@@ -527,6 +530,114 @@ export class DemandesBottinService {
   }
 
   /**
+   * La situation d'une personne cherchée par son nom (DGRHAS, 03/12/2026 : on vient demander au
+   * pointage « où en est tel nom ? ») : volontaires et communautaires, en bourse ou retirés (motif,
+   * date), dernier mois payé, demande en attente. Recherche souple : ordre des mots, accents,
+   * début de mot et faute de frappe.
+   */
+  async situation(q: string) {
+    const mots = [
+      ...new Set(
+        normaliser(q)
+          .split(/[^A-Z0-9']+/)
+          .filter((m) => m.length >= 2),
+      ),
+    ].slice(0, 6);
+    if (!mots.length) return { total: 0, personnes: [] };
+    // Candidats : un mot (ou, pour un mot long, son début) dans le nom ; le tri fait le reste
+    const motifs = [
+      ...new Set(
+        mots.flatMap((m) => (m.length >= 5 ? [m, m.slice(0, 4)] : [m])),
+      ),
+    ];
+    const qb = this.volontaires.createQueryBuilder('v');
+    qb.where(
+      `(${motifs.map((_, i) => `v.nomNormalise LIKE :m${i}`).join(' OR ')})`,
+      Object.fromEntries(motifs.map((m, i) => [`m${i}`, `%${m}%`])),
+    );
+    const candidats = await qb.take(5000).getMany();
+    const proche = (m: string, w: string) =>
+      w === m ||
+      w.startsWith(m) ||
+      (m.length >= 4 && w.includes(m)) ||
+      (m.length >= 5 && w.length >= 4 && distance(m, w) <= 1) ||
+      (m.length >= 8 && distance(m, w) <= 2);
+    const exigés = mots.length <= 2 ? mots.length : mots.length - 1;
+    const notes = candidats
+      .map((v) => {
+        const nom = v.nomNormalise.split(/[^A-Z0-9']+/).filter(Boolean);
+        const n = mots.filter((m) => nom.some((w) => proche(m, w))).length;
+        const exact = mots.filter((m) => nom.includes(m)).length;
+        return { v, n, exact };
+      })
+      .filter((x) => x.n >= exigés)
+      .sort(
+        (a, b) =>
+          b.n - a.n ||
+          b.exact - a.exact ||
+          a.v.nomComplet.localeCompare(b.v.nomComplet, 'fr'),
+      );
+    const vols = notes.slice(0, 30).map((x) => x.v);
+    if (!vols.length) return { total: 0, personnes: [] };
+    const ids = vols.map((v) => v.id);
+    const [deps, paye, attente] = await Promise.all([
+      this.deps.find(),
+      this.volontaires.query<{ id: string; mois: string }[]>(
+        `SELECT l."volontaireId" AS id, max(e.mois) AS mois
+           FROM ligne_bourse l JOIN etat_bourse e ON e.id = l."etatId"
+          WHERE e.statut = 'VALIDE' AND l."volontaireId" = ANY($1) GROUP BY 1`,
+        [ids],
+      ),
+      this.demandes.find({
+        where: { volontaireId: In(ids), etat: 'A_CONTROLER' },
+        order: { faiteLe: 'DESC' },
+      }),
+    ]);
+    const nomDep = new Map(deps.map((d) => [d.id, d.nom]));
+    const dernier = new Map(paye.map((x) => [x.id, x.mois]));
+    return {
+      total: notes.length,
+      personnes: vols.map((v) => {
+        const pop =
+          v.population === 'COMMUNAUTAIRE' ? 'COMMUNAUTAIRE' : 'VOLONTAIRE';
+        const d = attente.find((x) => x.volontaireId === v.id);
+        return {
+          id: v.id,
+          nom: v.nomComplet,
+          naissance: v.dateNaissance,
+          lieuNaissance: v.lieuNaissance,
+          population: pop,
+          enBourse: v.statut === 'EN_POSTE',
+          motif: v.motifSortie
+            ? (this.config.motif(v.motifSortie)?.libelle ?? v.motifSortie)
+            : null,
+          dateSortie: v.dateSortie,
+          observation: v.observation,
+          departement: v.departementId
+            ? (nomDep.get(v.departementId) ?? null)
+            : v.departementBrut,
+          etablissement: v.etablissement,
+          cycle:
+            this.config.categorie(v.categorie, pop)?.libelle ??
+            v.cycleBrut ??
+            null,
+          vague: v.vague,
+          telephone: v.telephone,
+          premierMois: v.premierMois,
+          dernierMoisPaye: dernier.get(v.id) ?? null,
+          enAttente: d
+            ? {
+                type: d.type,
+                motif: texte(d.donnees.motifLibelle) || null,
+                le: d.faiteLe,
+              }
+            : null,
+        };
+      }),
+    };
+  }
+
+  /**
    * Retrait d'un volontaire pour un autre motif que le bottin (déserteur, décès, non partant…) :
    * une demande, validée par le contrôle comme les sorties. « Retiré par la DDEPPSA » est trop
    * vague : l'explication y est obligatoire (DGRHAS, 03/12/2026).
@@ -905,12 +1016,16 @@ export class DemandesBottinService {
   }
 
   /** Les mots du modèle selon le volet, le mois et la signature. */
-  private async cadreDuModele(population: Population) {
+  private async cadreDuModele(population: Population, periode?: string | null) {
     const vol = population === 'VOLONTAIRE';
     const aujourdhui = new Date().toLocaleDateString('fr-CA', {
       timeZone: 'Africa/Brazzaville',
     });
-    const mois = aujourdhui.slice(0, 7);
+    // La période est le mois du bottin (le dernier importé), pas le jour de l'impression (DGRHAS, 03/12/2026)
+    const mois =
+      periode ??
+      (await this.moisDePeriode(population)) ??
+      aujourdhui.slice(0, 7);
     const { sansAccent } = this.cyclesDuModele(population);
     const enClair = moisEnClair(mois);
     const Mois = enClair.charAt(0).toUpperCase() + enClair.slice(1);
@@ -939,13 +1054,45 @@ export class DemandesBottinService {
     };
   }
 
+  /** Les bottins importés dans ce volet (les bottins communs d'avant comptent pour les deux), du plus ancien au plus récent. */
+  private async bottinsDuVolet(population: Population) {
+    return this.volontaires.query<{ mois: string; debut: Date }[]>(
+      `SELECT mois, min("creeLe") AS debut FROM ligne_bottin
+        WHERE population = $1 OR population IS NULL
+        GROUP BY mois ORDER BY mois`,
+      [population],
+    );
+  }
+
+  /** Le mois du dernier bottin importé dans ce volet (null : aucun). */
+  private async moisDePeriode(population: Population) {
+    return (await this.bottinsDuVolet(population)).at(-1)?.mois ?? null;
+  }
+
+  /**
+   * Les demandes faites « pendant » un bottin : de son import à l'import du bottin suivant (le
+   * premier bottin prend aussi tout ce qui précède, le dernier tout ce qui suit).
+   */
+  private async pendantLeBottin(population: Population, mois: string) {
+    const b = await this.bottinsDuVolet(population);
+    const i = b.findIndex((x) => x.mois === mois);
+    if (i < 0) return () => false;
+    const du = i === 0 ? null : new Date(b[i].debut).getTime();
+    const au = b[i + 1] ? new Date(b[i + 1].debut).getTime() : null;
+    return (d: Date) => {
+      const t = new Date(d).getTime();
+      return (du === null || t >= du) && (au === null || t < au);
+    };
+  }
+
   /** Le classeur d'une liste (ajoutés, retraits, payés), au modèle de la bourse, filtré comme à l'écran. */
   async classeurListe(
     nom: NomListe,
     population: Population,
     f: FiltreListe = {},
   ): Promise<ClasseurModele> {
-    if (nom === 'sortis') return this.classeurRetraits(population, null, f);
+    if (nom === 'sortis')
+      return this.classeurRetraits(population, f.mois ?? null, f);
     if (nom === 'ajoutes') return this.classeurAjoutes(population, f);
     return this.classeurPayes(population, f);
   }
@@ -975,7 +1122,7 @@ export class DemandesBottinService {
     population: Population,
     f: FiltreListe,
   ): Promise<ClasseurModele> {
-    const k = await this.cadreDuModele(population);
+    const k = await this.cadreDuModele(population, f.mois);
     const { groupes, de } = this.cyclesDuModele(population);
     const rangDep = new Map(k.deps.map((d, i) => [d.id, i]));
     const cherche = f.q ? normaliser(f.q) : '';
@@ -1089,6 +1236,13 @@ export class DemandesBottinService {
     const total = recap
       .flatMap((d) => d.cycles)
       .reduce((s, c) => s + c.effectif * c.montant, 0);
+    // Avant le RECAP : les retraits validés de ce bottin (DGRHAS, 03/12/2026), mêmes filtres
+    const retraits = await this.classeurRetraits(population, k.mois, {
+      ...f,
+      etat: 'VALIDEE',
+      motif: undefined,
+    });
+    feuilles.push(...retraits.feuilles.filter((x) => x.type === 'RETRAITS'));
     feuilles.push({
       type: 'RECAP',
       nom: 'RECAP',
@@ -1117,17 +1271,22 @@ export class DemandesBottinService {
     mois: string | null,
     f: FiltreListe = {},
   ): Promise<ClasseurModele> {
-    const k = await this.cadreDuModele(population);
+    const k = await this.cadreDuModele(population, mois);
     const { de, sansAccent } = this.cyclesDuModele(population);
+    // Un bottin : ses sorties (premier salaire ce mois) et les retraits demandés pendant ce bottin
+    const pendant = mois ? await this.pendantLeBottin(population, mois) : null;
     const ds = (
       await this.demandes.find({
-        where: {
-          type: In(mois ? ['SORTIE'] : ['SORTIE', 'RETRAIT']),
-          population,
-        },
+        where: { type: In(['SORTIE', 'RETRAIT']), population },
         order: { faiteLe: 'ASC', id: 'ASC' },
       })
-    ).filter((d) => !mois || texte(d.donnees.mois) === mois);
+    ).filter(
+      (d) =>
+        !mois ||
+        (d.type === 'SORTIE'
+          ? texte(d.donnees.mois) === mois
+          : !!pendant?.(d.faiteLe)),
+    );
     // Sorties faites avant le contrôle des demandes (pointages d'avant le 03/12/2026)
     const avant = (
       await this.volontaires.query<{ id: string; dateSortie: string | null }[]>(
@@ -1255,11 +1414,13 @@ export class DemandesBottinService {
       gauche: `Liste des enseignants ${k.vol ? 'volontaires' : 'communautaires'} retirés`,
       droite: `MEPPSA/${k.annee}`,
     };
-    const sous = mois
-      ? `BOTTIN DE LA SOLDE : ${sansAccent(moisEnClair(mois))} (PREMIER SALAIRE)`
-      : f.motif
-        ? `MOTIF : ${obsMotif(f.motif, '')}`
-        : null;
+    const sous =
+      [
+        mois ? `BOTTIN DE LA SOLDE : ${sansAccent(moisEnClair(mois))}` : '',
+        f.motif ? `MOTIF : ${obsMotif(f.motif, '')}` : '',
+      ]
+        .filter(Boolean)
+        .join(' - ') || null;
     const feuilles: FeuilleModele[] = [];
     const de3 = (etat: string) => retenus.filter((r) => r.etat === etat);
     if (!f.etat || f.etat === 'VALIDEE')
@@ -1305,9 +1466,12 @@ export class DemandesBottinService {
     population: Population,
     f: FiltreListe,
   ): Promise<ClasseurModele> {
-    const k = await this.cadreDuModele(population);
+    const k = await this.cadreDuModele(population, f.mois);
     const { de } = this.cyclesDuModele(population);
     const cherche = f.q ? normaliser(f.q) : '';
+    const pendant = f.mois
+      ? await this.pendantLeBottin(population, f.mois)
+      : null;
     const ds = (
       await this.demandes.find({
         where: { type: 'AJOUT', population },
@@ -1315,6 +1479,7 @@ export class DemandesBottinService {
       })
     ).filter(
       (d) =>
+        (!pendant || pendant(d.faiteLe)) &&
         (!f.departementId ||
           Number(d.donnees.departementId) === f.departementId) &&
         (!f.categorie || texte(d.donnees.categorie) === f.categorie) &&

@@ -898,6 +898,13 @@ export class VolontairesController {
     return this.demandesBottin.connus(nom ?? '', naissance || null);
   }
 
+  /** Où en est tel nom ? Volontaires et communautaires, en bourse ou retirés (lecture). */
+  @Roles(...ROLES_TRAITEMENT)
+  @Get(['bottin/situation', 'bottin/communautaires/situation'])
+  situationBottin(@Query('q') q?: string) {
+    return this.demandesBottin.situation(String(q ?? '').slice(0, 120));
+  }
+
   /** Volontaires en poste, cherchés par le nom, pour le formulaire de retrait. */
   @Roles('CHEF_SERVICE', 'DIRECTEUR', 'BUREAU_ETUDES', 'DG')
   @Get(['bottin/recherche', 'bottin/communautaires/recherche'])
