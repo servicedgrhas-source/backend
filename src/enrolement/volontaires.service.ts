@@ -971,6 +971,7 @@ export class VolontairesService implements OnModuleInit {
     u: UtilisateurConnecte,
     id: string,
     dto: { date: string; observation?: string },
+    lier = true,
   ) {
     const v = await this.volontaires.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Volontaire introuvable');
@@ -1001,6 +1002,53 @@ export class VolontairesService implements OnModuleInit {
       observation: dto.observation?.trim() || null,
       periode,
     });
+    if (!lier) return null;
+    await this.lier();
+    return this.fiche(id);
+  }
+
+  /**
+   * Changement de département (DGRHAS, 03/12/2026 : il quitte la Sangha pour Pointe-Noire) : le
+   * département et l'établissement changent, le mouvement garde l'avant, le motif et l'explication.
+   */
+  async transferer(
+    u: UtilisateurConnecte,
+    id: string,
+    dto: {
+      departementId: number;
+      etablissement: string | null;
+      date: string;
+      motif: string;
+      observation: string;
+    },
+    lier = true,
+  ) {
+    const v = await this.volontaires.findOne({ where: { id } });
+    if (!v) throw new NotFoundException('Volontaire introuvable');
+    if (v.statut !== 'EN_POSTE')
+      throw new BadRequestException(`${v.nomComplet} n’est plus en bourse.`);
+    if (!(await this.deps.exist({ where: { id: dto.departementId } })))
+      throw new BadRequestException('Département inconnu.');
+    if (v.departementId === dto.departementId)
+      throw new BadRequestException(
+        `${v.nomComplet} est déjà dans ce département.`,
+      );
+    const avant = {
+      departementId: v.departementId,
+      departementBrut: v.departementBrut,
+      etablissement: v.etablissement,
+    };
+    const apres = {
+      departementId: dto.departementId,
+      etablissement: dto.etablissement,
+    };
+    await this.volontaires.update(id, apres);
+    await this.mouvement(u, id, 'TRANSFERT', dto.date, dto.motif, {
+      avant,
+      apres,
+      observation: dto.observation,
+    });
+    if (!lier) return null;
     await this.lier();
     return this.fiche(id);
   }

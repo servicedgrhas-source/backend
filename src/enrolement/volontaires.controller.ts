@@ -908,8 +908,79 @@ export class VolontairesController {
   /** Volontaires en poste, cherchés par le nom, pour le formulaire de retrait. */
   @Roles('CHEF_SERVICE', 'DIRECTEUR', 'BUREAU_ETUDES', 'DG')
   @Get(['bottin/recherche', 'bottin/communautaires/recherche'])
-  rechercherBottin(@Req() req: Request, @Query('q') q?: string) {
-    return this.demandesBottin.rechercher(q ?? '', voletDe(req));
+  rechercherBottin(
+    @Req() req: Request,
+    @Query('q') q?: string,
+    @Query('statut') statut?: string,
+  ) {
+    return this.demandesBottin.rechercher(
+      String(q ?? '').slice(0, 120),
+      voletDe(req),
+      statut,
+    );
+  }
+
+  /** Listes des formulaires : diplômes (comme la saisie des enrôlements), motifs d'un changement de département. */
+  @Roles(...ROLES_TRAITEMENT)
+  @Get(['bottin/references', 'bottin/communautaires/references'])
+  referencesBottin() {
+    return this.demandesBottin.references();
+  }
+
+  /** Changement de département : une demande validée par le contrôle (motif et explication obligatoires). */
+  @Roles('CHEF_SERVICE', 'DIRECTEUR', 'BUREAU_ETUDES', 'DG')
+  @Post(['bottin/transfert', 'bottin/communautaires/transfert'])
+  @UseInterceptors(
+    FileInterceptor('piece', {
+      limits: { fileSize: 10 * 1024 * 1024 },
+      fileFilter: (_req, f, cb) =>
+        cb(null, /\.(pdf|jpe?g|png|webp|heic)$/i.test(f.originalname)),
+    }),
+  )
+  demanderTransfert(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Req() req: Request,
+    @Body()
+    dto: {
+      volontaireId?: string;
+      departementId?: string;
+      etablissement?: string;
+      motif?: string;
+      explication?: string;
+      date?: string;
+    },
+    @UploadedFile() piece?: Express.Multer.File,
+  ) {
+    return this.demandesBottin.demanderTransfert(
+      u,
+      dto ?? {},
+      piece,
+      voletDe(req),
+    );
+  }
+
+  /** Réintégration d'un retiré : une demande validée par le contrôle (explication obligatoire). */
+  @Roles('CHEF_SERVICE', 'DIRECTEUR', 'BUREAU_ETUDES', 'DG')
+  @Post(['bottin/reintegration', 'bottin/communautaires/reintegration'])
+  @UseInterceptors(
+    FileInterceptor('piece', {
+      limits: { fileSize: 10 * 1024 * 1024 },
+      fileFilter: (_req, f, cb) =>
+        cb(null, /\.(pdf|jpe?g|png|webp|heic)$/i.test(f.originalname)),
+    }),
+  )
+  demanderReintegration(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Req() req: Request,
+    @Body() dto: { volontaireId?: string; date?: string; explication?: string },
+    @UploadedFile() piece?: Express.Multer.File,
+  ) {
+    return this.demandesBottin.demanderReintegration(
+      u,
+      dto ?? {},
+      piece,
+      voletDe(req),
+    );
   }
 
   /** Retrait pour un autre motif que le bottin (déserteur, décès…) : une demande à valider. */

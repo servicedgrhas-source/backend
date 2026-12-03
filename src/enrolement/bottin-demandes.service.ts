@@ -9,8 +9,9 @@ import { In, Repository } from 'typeorm';
 import { ROLES_CONTROLE, type UtilisateurConnecte } from '../auth/auth';
 import { montantArrete } from '../common/lettres';
 import { moisEnClair } from '../common/mois';
-import { distance, motsDuNom, ressemblance } from '../common/ressemblance';
+import { motsDuNom, ressemblance } from '../common/ressemblance';
 import { StockageService } from '../common/stockage';
+import { chercher, noter, preparer } from '../common/recherche-souple';
 import { enTexte, normaliser } from '../common/texte';
 import { JournalService } from '../core/core.service';
 import {
@@ -32,6 +33,7 @@ import {
   type LigneRetraitModele,
 } from './classeur-bourse-modele';
 import { ConfigEnrolementService } from './configuration';
+import { DIPLOMES_ENROLEMENT } from './enrolement.service';
 import { VolontairesService } from './volontaires.service';
 
 /**
@@ -42,6 +44,45 @@ import { VolontairesService } from './volontaires.service';
  */
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Motifs d'un changement de département (DGRHAS, 03/12/2026) : un motif et une explication, obligatoires. */
+export const MOTIFS_TRANSFERT: Record<string, string> = {
+  SANTE: 'Raison de santé (maladie)',
+  FAMILLE: 'Rapprochement familial',
+  SERVICE: 'Besoin du service',
+  SECURITE: 'Sécurité',
+  DDEPPSA: 'Décision de la DDEPPSA',
+  AUTRE: 'Autre raison',
+};
+
+/** Catégorie de bourse proposée pour un diplôme de la saisie des enrôlements (modifiable). */
+const CATEGORIE_DU_DIPLOME: Record<string, string> = {
+  BET: 'PRESCOLAIRE',
+  CFEEN: 'PRIMAIRE',
+  DEMA: 'BEAUX_ARTS',
+  DCAF: 'ADMINISTRATION',
+  LICENCE: 'COLLEGE',
+  MASTER: 'LYCEE',
+};
+
+/** Demandes qui portent sur une personne du registre : une seule à la fois. */
+const TYPES_PERSONNE = ['SORTIE', 'RETRAIT', 'TRANSFERT', 'REINTEGRATION'];
+const LIBELLE_TYPE: Record<string, string> = {
+  SORTIE: 'sortie au bottin',
+  RETRAIT: 'retrait',
+  TRANSFERT: 'changement de département',
+  REINTEGRATION: 'réintégration',
+};
+
+/**
+ * Filtre de nom souple (fautes de frappe, sons OU/W, PH/F…, ordre des mots, accents, début de
+ * mot), le même moteur que les autres recherches du système. null : pas de filtre.
+ */
+export const filtreSouple = (q?: string) => {
+  const p = q ? preparer(q) : null;
+  if (!p?.sons.length) return null;
+  return (nom: string) => noter(p, preparer(nom)) >= 0.6;
+};
 export const ETATS_DEMANDE: Record<string, string> = {
   A_CONTROLER: 'À valider',
   VALIDEE: 'Validée',
@@ -402,6 +443,10 @@ export class DemandesBottinService {
     const genre = t('genre').toUpperCase().slice(0, 1);
     if (!['M', 'F'].includes(genre))
       throw new BadRequestException('Choisissez le sexe.');
+    if (!t('diplome'))
+      throw new BadRequestException(
+        'Choisissez le diplôme (liste de la saisie des enrôlements).',
+      );
     for (const [k, libelle] of [
       ['dateNaissance', 'la date de naissance'],
       ['datePriseService', 'la date de prise de service'],
@@ -482,51 +527,54 @@ export class DemandesBottinService {
     return { id: d.id };
   }
 
-  /** Volontaires en poste à retirer : recherche par le nom (le formulaire de retrait). */
-  async rechercher(q: string, population: Population) {
-    const mots = normaliser(q)
-      .split(/\s+/)
-      .filter((m) => m.length >= 2);
-    if (!mots.length) return [];
-    const qb = this.volontaires
-      .createQueryBuilder('v')
-      .where('v.population = :p AND v.statut = :s', {
-        p: population,
-        s: 'EN_POSTE',
-      });
-    mots
-      .slice(0, 4)
-      .forEach((m, i) =>
-        qb.andWhere(`v.nomNormalise LIKE :m${i}`, { [`m${i}`]: `%${m}%` }),
-      );
-    const vols = await qb.orderBy('v.nomComplet').take(15).getMany();
+  /**
+   * Personnes d'un volet cherchées par le nom, pour les demandes (retrait, changement de
+   * département : en bourse ; réintégration : retirées). Recherche souple (DGRHAS, 03/12/2026) :
+   * fautes de frappe, sons (OU/W, PH/F…), ordre des mots, accents.
+   */
+  async rechercher(q: string, population: Population, statut = 'EN_POSTE') {
+    if (!preparer(q).sons.length) return [];
+    const tous = await this.volontaires.find({
+      where: { population, statut: statut === 'SORTI' ? 'SORTI' : 'EN_POSTE' },
+    });
+    const vols = chercher(
+      q,
+      tous.map((v) => ({ item: v, prepare: preparer(v.nomComplet) })),
+      15,
+    ).map((x) => x.item);
     if (!vols.length) return [];
-    const enAttente = new Set(
+    const attente = new Map(
       (
         await this.demandes.find({
           where: {
-            type: In(['SORTIE', 'RETRAIT']),
+            type: In(TYPES_PERSONNE),
             etat: 'A_CONTROLER',
             volontaireId: In(vols.map((v) => v.id)),
           },
-          select: { volontaireId: true },
         })
-      ).map((d) => d.volontaireId),
+      ).map((d) => [d.volontaireId, LIBELLE_TYPE[d.type] ?? d.type]),
     );
     const deps = new Map((await this.deps.find()).map((d) => [d.id, d.nom]));
-    return vols.map((v) => ({
-      id: v.id,
-      nomComplet: v.nomComplet,
-      dateNaissance: v.dateNaissance,
-      departement: v.departementId
-        ? (deps.get(v.departementId) ?? null)
-        : v.departementBrut,
-      etablissement: v.etablissement,
-      cycle: this.config.categorie(v.categorie, population)?.libelle ?? null,
-      vague: v.vague,
-      /** Une sortie ou un retrait attend déjà le contrôle. */
-      enAttente: enAttente.has(v.id),
-    }));
+    return vols.map((v) => {
+      const m = v.motifSortie ? this.config.motif(v.motifSortie) : null;
+      return {
+        id: v.id,
+        nomComplet: v.nomComplet,
+        dateNaissance: v.dateNaissance,
+        departementId: v.departementId,
+        departement: v.departementId
+          ? (deps.get(v.departementId) ?? null)
+          : v.departementBrut,
+        etablissement: v.etablissement,
+        cycle: this.config.categorie(v.categorie, population)?.libelle ?? null,
+        vague: v.vague,
+        motif: m?.libelle ?? v.motifSortie,
+        dateSortie: v.dateSortie,
+        reintegrable: v.statut === 'SORTI' && (!m || m.reintegrable),
+        /** Une demande sur cette personne attend déjà le contrôle (laquelle). */
+        enAttente: attente.get(v.id) ?? null,
+      };
+    });
   }
 
   /**
@@ -536,46 +584,16 @@ export class DemandesBottinService {
    * début de mot et faute de frappe.
    */
   async situation(q: string) {
-    const mots = [
-      ...new Set(
-        normaliser(q)
-          .split(/[^A-Z0-9']+/)
-          .filter((m) => m.length >= 2),
-      ),
-    ].slice(0, 6);
-    if (!mots.length) return { total: 0, personnes: [] };
-    // Candidats : un mot (ou, pour un mot long, son début) dans le nom ; le tri fait le reste
-    const motifs = [
-      ...new Set(
-        mots.flatMap((m) => (m.length >= 5 ? [m, m.slice(0, 4)] : [m])),
-      ),
-    ];
-    const qb = this.volontaires.createQueryBuilder('v');
-    qb.where(
-      `(${motifs.map((_, i) => `v.nomNormalise LIKE :m${i}`).join(' OR ')})`,
-      Object.fromEntries(motifs.map((m, i) => [`m${i}`, `%${m}%`])),
-    );
-    const candidats = await qb.take(5000).getMany();
-    const proche = (m: string, w: string) =>
-      w === m ||
-      w.startsWith(m) ||
-      (m.length >= 4 && w.includes(m)) ||
-      (m.length >= 5 && w.length >= 4 && distance(m, w) <= 1) ||
-      (m.length >= 8 && distance(m, w) <= 2);
-    const exigés = mots.length <= 2 ? mots.length : mots.length - 1;
-    const notes = candidats
-      .map((v) => {
-        const nom = v.nomNormalise.split(/[^A-Z0-9']+/).filter(Boolean);
-        const n = mots.filter((m) => nom.some((w) => proche(m, w))).length;
-        const exact = mots.filter((m) => nom.includes(m)).length;
-        return { v, n, exact };
-      })
-      .filter((x) => x.n >= exigés)
+    const requete = preparer(q);
+    if (!requete.sons.length) return { total: 0, personnes: [] };
+    // Le même moteur souple que les autres recherches (sons, fautes, ordre, début de mot)
+    const tous = await this.volontaires.find();
+    const notes = tous
+      .map((v) => ({ v, note: noter(requete, preparer(v.nomComplet)) }))
+      .filter((x) => x.note >= 0.6)
       .sort(
         (a, b) =>
-          b.n - a.n ||
-          b.exact - a.exact ||
-          a.v.nomComplet.localeCompare(b.v.nomComplet, 'fr'),
+          b.note - a.note || a.v.nomComplet.localeCompare(b.v.nomComplet, 'fr'),
       );
     const vols = notes.slice(0, 30).map((x) => x.v);
     if (!vols.length) return { total: 0, personnes: [] };
@@ -608,6 +626,9 @@ export class DemandesBottinService {
           lieuNaissance: v.lieuNaissance,
           population: pop,
           enBourse: v.statut === 'EN_POSTE',
+          reintegrable:
+            v.statut === 'SORTI' &&
+            (this.config.motif(v.motifSortie)?.reintegrable ?? true),
           motif: v.motifSortie
             ? (this.config.motif(v.motifSortie)?.libelle ?? v.motifSortie)
             : null,
@@ -628,7 +649,10 @@ export class DemandesBottinService {
           enAttente: d
             ? {
                 type: d.type,
-                motif: texte(d.donnees.motifLibelle) || null,
+                motif:
+                  d.type === 'TRANSFERT'
+                    ? `vers ${texte(d.donnees.versDepartement)}`
+                    : texte(d.donnees.motifLibelle) || null,
                 le: d.faiteLe,
               }
             : null,
@@ -681,16 +705,16 @@ export class DemandesBottinService {
       throw new BadRequestException(
         '« Retiré par la DDEPPSA » : expliquez pourquoi la DDEPPSA le retire (10 caractères au moins).',
       );
-    const deja = await this.demandes.count({
+    const deja = await this.demandes.findOne({
       where: {
-        type: In(['SORTIE', 'RETRAIT']),
+        type: In(TYPES_PERSONNE),
         etat: 'A_CONTROLER',
         volontaireId: v.id,
       },
     });
     if (deja)
       throw new BadRequestException(
-        `${v.nomComplet} : une sortie ou un retrait attend déjà le contrôle.`,
+        `${v.nomComplet} : une demande (${LIBELLE_TYPE[deja.type] ?? deja.type}) attend déjà le contrôle. Attendez sa décision.`,
       );
     const fichier = piece
       ? await this.stockage.enregistrer('justificatifs', piece)
@@ -735,6 +759,215 @@ export class DemandesBottinService {
     return { id: d.id };
   }
 
+  /** Listes du formulaire : diplômes (comme la saisie des enrôlements) et motifs d'un changement de département. */
+  references() {
+    return {
+      diplomes: Object.entries(DIPLOMES_ENROLEMENT).map(([code, d]) => ({
+        code,
+        libelle: d.libelle,
+        categorie: CATEGORIE_DU_DIPLOME[code] ?? null,
+      })),
+      motifsTransfert: Object.entries(MOTIFS_TRANSFERT).map(
+        ([code, libelle]) => ({
+          code,
+          libelle,
+        }),
+      ),
+    };
+  }
+
+  /** La personne d'une demande (retrait, transfert, réintégration) : de ce volet, sans autre demande en attente. */
+  private async personneDuVolet(
+    id: unknown,
+    population: Population,
+    quoi: string,
+  ) {
+    const v = texte(id)
+      ? await this.volontaires.findOne({ where: { id: texte(id) } })
+      : null;
+    if (!v) throw new BadRequestException(`Choisissez ${quoi}.`);
+    if (v.population !== population)
+      throw new BadRequestException(`${v.nomComplet} : pas dans cette liste.`);
+    const deja = await this.demandes.findOne({
+      where: {
+        type: In(TYPES_PERSONNE),
+        etat: 'A_CONTROLER',
+        volontaireId: v.id,
+      },
+    });
+    if (deja)
+      throw new BadRequestException(
+        `${v.nomComplet} : une demande (${LIBELLE_TYPE[deja.type] ?? deja.type}) attend déjà le contrôle. Attendez sa décision.`,
+      );
+    return v;
+  }
+
+  /**
+   * Changement de département (DGRHAS, 03/12/2026 : il quitte la Sangha pour Pointe-Noire, pour
+   * raison de santé ou autre) : une demande validée par le contrôle, motif ET explication
+   * obligatoires. Validée : le département change dans le registre, les listes et le RECAP suivent.
+   */
+  async demanderTransfert(
+    u: UtilisateurConnecte,
+    dto: {
+      volontaireId?: string;
+      departementId?: string | number;
+      etablissement?: string;
+      motif?: string;
+      explication?: string;
+      date?: string;
+    },
+    piece: Express.Multer.File | undefined,
+    population: Population,
+  ) {
+    const v = await this.personneDuVolet(
+      dto?.volontaireId,
+      population,
+      'la personne à changer de département',
+    );
+    if (v.statut !== 'EN_POSTE')
+      throw new BadRequestException(
+        `${v.nomComplet} : retiré du registre. Demandez d’abord sa réintégration.`,
+      );
+    const vers = await this.deps.findOne({
+      where: { id: Number(dto.departementId) || 0 },
+    });
+    if (!vers)
+      throw new BadRequestException('Choisissez le nouveau département.');
+    if (vers.id === v.departementId)
+      throw new BadRequestException(
+        `${v.nomComplet} est déjà dans le département ${vers.nom}.`,
+      );
+    const motif = texte(dto.motif);
+    if (!MOTIFS_TRANSFERT[motif])
+      throw new BadRequestException('Choisissez le motif du changement.');
+    const explication = texte(dto.explication);
+    if (explication.length < 10)
+      throw new BadRequestException(
+        'Expliquez le changement de département (10 caractères au moins) : maladie, certificat, décision…',
+      );
+    const date = texte(dto.date);
+    if (!DATE_RE.test(date))
+      throw new BadRequestException('Indiquez la date du changement.');
+    const avant = v.departementId
+      ? await this.deps.findOne({ where: { id: v.departementId } })
+      : null;
+    const fichier = piece
+      ? await this.stockage.enregistrer('justificatifs', piece)
+      : null;
+    const d = await this.demandes.save(
+      this.demandes.create({
+        type: 'TRANSFERT',
+        population,
+        etat: 'A_CONTROLER',
+        nomComplet: v.nomComplet,
+        volontaireId: v.id,
+        donnees: {
+          motif,
+          motifLibelle: MOTIFS_TRANSFERT[motif],
+          explication,
+          date,
+          dateNaissance: v.dateNaissance,
+          departementId: v.departementId,
+          departement: avant?.nom ?? v.departementBrut ?? null,
+          etablissement: v.etablissement,
+          versDepartementId: vers.id,
+          versDepartement: vers.nom,
+          versEtablissement: texte(dto.etablissement).slice(0, 200) || null,
+          categorie: v.categorie,
+        },
+        photoPresence: fichier,
+        faiteParId: u.id,
+        faitePar: u.nom,
+      }),
+    );
+    await this.journal.log(
+      u,
+      'BOTTIN_DEMANDE_TRANSFERT',
+      'demande_bottin',
+      d.id,
+      { nom: v.nomComplet, de: avant?.nom ?? null, vers: vers.nom, motif },
+    );
+    return { id: d.id };
+  }
+
+  /**
+   * Réintégration d'un retiré (DGRHAS, 03/12/2026) : une demande validée par le contrôle, avec
+   * l'explication. Seulement si le motif de sortie le permet (Paramètres de l'enrôlement :
+   * pas un décès ni un passage en fonctionnaire). Validée : la bourse reprend le mois de la reprise.
+   */
+  async demanderReintegration(
+    u: UtilisateurConnecte,
+    dto: { volontaireId?: string; date?: string; explication?: string },
+    piece: Express.Multer.File | undefined,
+    population: Population,
+  ) {
+    const v = await this.personneDuVolet(
+      dto?.volontaireId,
+      population,
+      'la personne à réintégrer',
+    );
+    if (v.statut !== 'SORTI')
+      throw new BadRequestException(`${v.nomComplet} est en bourse.`);
+    const motif = this.config.motif(v.motifSortie);
+    if (motif && !motif.reintegrable)
+      throw new BadRequestException(
+        `${v.nomComplet} : retiré pour « ${motif.libelle} », la réintégration n’est pas permise (Paramètres de l’enrôlement).`,
+      );
+    const explication = texte(dto.explication);
+    if (explication.length < 10)
+      throw new BadRequestException(
+        'Expliquez la réintégration (10 caractères au moins) : retour au poste, erreur de retrait…',
+      );
+    const date = texte(dto.date);
+    if (!DATE_RE.test(date))
+      throw new BadRequestException(
+        'Indiquez la date de reprise : la bourse reprend ce mois-là.',
+      );
+    if (v.dateSortie && date < String(v.dateSortie).slice(0, 10))
+      throw new BadRequestException(
+        `La reprise ne peut pas précéder la sortie (${String(v.dateSortie).slice(0, 10).split('-').reverse().join('/')}).`,
+      );
+    const dep = v.departementId
+      ? await this.deps.findOne({ where: { id: v.departementId } })
+      : null;
+    const fichier = piece
+      ? await this.stockage.enregistrer('justificatifs', piece)
+      : null;
+    const d = await this.demandes.save(
+      this.demandes.create({
+        type: 'REINTEGRATION',
+        population,
+        etat: 'A_CONTROLER',
+        nomComplet: v.nomComplet,
+        volontaireId: v.id,
+        donnees: {
+          date,
+          explication,
+          motifSortie: v.motifSortie,
+          motifSortieLibelle: motif?.libelle ?? v.motifSortie,
+          dateSortie: v.dateSortie ? String(v.dateSortie).slice(0, 10) : null,
+          dateNaissance: v.dateNaissance,
+          departementId: v.departementId,
+          departement: dep?.nom ?? v.departementBrut ?? null,
+          etablissement: v.etablissement,
+          categorie: v.categorie,
+        },
+        photoPresence: fichier,
+        faiteParId: u.id,
+        faitePar: u.nom,
+      }),
+    );
+    await this.journal.log(
+      u,
+      'BOTTIN_DEMANDE_REINTEGRATION',
+      'demande_bottin',
+      d.id,
+      { nom: v.nomComplet, motifSortie: v.motifSortie },
+    );
+    return { id: d.id };
+  }
+
   /** Demandes d'un volet, les plus récentes d'abord. */
   async liste(u: UtilisateurConnecte, population: Population) {
     const ds = await this.demandes.find({
@@ -750,6 +983,8 @@ export class DemandesBottinService {
         SORTIE: compter('SORTIE'),
         AJOUT: compter('AJOUT'),
         RETRAIT: compter('RETRAIT'),
+        TRANSFERT: compter('TRANSFERT'),
+        REINTEGRATION: compter('REINTEGRATION'),
       },
       demandes: ds.map((d) => ({
         id: d.id,
@@ -869,7 +1104,71 @@ export class DemandesBottinService {
           erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
         }
       }
-      if (retraits.length) await this.registre.lierApresSerie();
+      // Changements de département : le registre change, les listes et le RECAP suivent
+      const transferts = ds.filter(
+        (d) => d.type === 'TRANSFERT' && d.volontaireId,
+      );
+      for (const d of transferts) {
+        const x = d.donnees;
+        try {
+          await this.registre.transferer(
+            u,
+            d.volontaireId!,
+            {
+              departementId: Number(x.versDepartementId),
+              etablissement: texte(x.versEtablissement) || null,
+              date: texte(x.date),
+              motif: texte(x.motif),
+              observation:
+                `Changement de département demandé au pointage du bottin (demande n° ${d.id} de ${d.faitePar ?? '—'}, validée par ${u.nom}) : ${texte(x.motifLibelle)} — ${texte(x.explication)}`.slice(
+                  0,
+                  1000,
+                ),
+            },
+            false,
+          );
+          await this.demandes.update(d.id, {
+            ...fin,
+            etat: 'VALIDEE',
+            note: note || null,
+          });
+          faites++;
+        } catch (e) {
+          erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
+        }
+      }
+      // Réintégrations : la personne revient en bourse le mois de la reprise
+      const reintegrations = ds.filter(
+        (d) => d.type === 'REINTEGRATION' && d.volontaireId,
+      );
+      for (const d of reintegrations) {
+        const x = d.donnees;
+        try {
+          await this.registre.reintegrer(
+            u,
+            d.volontaireId!,
+            {
+              date: texte(x.date),
+              observation:
+                `Réintégration demandée au pointage du bottin (demande n° ${d.id} de ${d.faitePar ?? '—'}, validée par ${u.nom}) : ${texte(x.explication)}`.slice(
+                  0,
+                  1000,
+                ),
+            },
+            false,
+          );
+          await this.demandes.update(d.id, {
+            ...fin,
+            etat: 'VALIDEE',
+            note: note || null,
+          });
+          faites++;
+        } catch (e) {
+          erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
+        }
+      }
+      if (retraits.length || transferts.length || reintegrations.length)
+        await this.registre.lierApresSerie();
       for (const d of ds.filter((x) => x.type === 'AJOUT').slice(0, 50)) {
         const x = d.donnees;
         try {
@@ -1125,7 +1424,7 @@ export class DemandesBottinService {
     const k = await this.cadreDuModele(population, f.mois);
     const { groupes, de } = this.cyclesDuModele(population);
     const rangDep = new Map(k.deps.map((d, i) => [d.id, i]));
-    const cherche = f.q ? normaliser(f.q) : '';
+    const garde = filtreSouple(f.q);
     const vols = (
       await this.volontaires.find({ where: { population, statut: 'EN_POSTE' } })
     )
@@ -1133,7 +1432,7 @@ export class DemandesBottinService {
         (v) =>
           (!f.departementId || v.departementId === f.departementId) &&
           (!f.categorie || v.categorie === f.categorie) &&
-          (!cherche || v.nomNormalise.includes(cherche)),
+          (!garde || garde(v.nomComplet)),
       )
       .sort(
         (a, b) =>
@@ -1366,14 +1665,14 @@ export class DemandesBottinService {
         };
       }),
     ];
-    const cherche = f.q ? normaliser(f.q) : '';
+    const garde = filtreSouple(f.q);
     const retenus = tous.filter((r) => {
       const v = r.id ? vols.get(r.id) : undefined;
       return (
         (!f.departementId || v?.departementId === f.departementId) &&
         (!f.categorie || v?.categorie === f.categorie) &&
         (!f.motif || r.motif === f.motif) &&
-        (!cherche || normaliser(r.nom).includes(cherche))
+        (!garde || garde(r.nom))
       );
     });
     // Mois de bourse payés depuis le premier salaire ou le retrait (états de bourse validés)
@@ -1405,7 +1704,11 @@ export class DemandesBottinService {
           r.depSecours,
         montant: c.montant,
         mois: r.id ? (payes.get(r.id) ?? 0) : 0,
-        obs: r.obs,
+        // Réintégré depuis : il reste dans la liste des retraits, avec la mention
+        obs:
+          r.etat === 'VALIDEE' && v?.statut === 'EN_POSTE'
+            ? `${r.obs} (REINTEGRE)`
+            : r.obs,
         date: r.date,
       };
     };
@@ -1468,7 +1771,7 @@ export class DemandesBottinService {
   ): Promise<ClasseurModele> {
     const k = await this.cadreDuModele(population, f.mois);
     const { de } = this.cyclesDuModele(population);
-    const cherche = f.q ? normaliser(f.q) : '';
+    const garde = filtreSouple(f.q);
     const pendant = f.mois
       ? await this.pendantLeBottin(population, f.mois)
       : null;
@@ -1484,7 +1787,7 @@ export class DemandesBottinService {
           Number(d.donnees.departementId) === f.departementId) &&
         (!f.categorie || texte(d.donnees.categorie) === f.categorie) &&
         (!f.etat || d.etat === f.etat) &&
-        (!cherche || normaliser(d.nomComplet).includes(cherche)),
+        (!garde || garde(d.nomComplet)),
     );
     const ligne = (d: DemandeBottin, obs: string): LigneListeModele => {
       const x = d.donnees;
