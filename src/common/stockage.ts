@@ -7,6 +7,7 @@ import {
   S3ServiceException,
 } from '@aws-sdk/client-s3';
 import {
+  BadRequestException,
   Injectable,
   Logger,
   NotFoundException,
@@ -17,7 +18,7 @@ import type { Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, stat, unlink, writeFile } from 'node:fs/promises';
-import { extname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 
 /**
@@ -61,6 +62,46 @@ export async function parallele<T, R>(
 
 /** Nom neutre (uuid + extension) : jamais le nom d'origine, qui reste en base. */
 const NOM_SUR = /^[0-9a-f-]{36}\.[a-z0-9]{1,5}$/;
+
+/**
+ * Types gardés et rendus (audit du 03/12/2026) : un document scanné ou sa photo, rien qui
+ * s'exécute dans un navigateur. Le type annoncé par l'expéditeur ne compte pas : une page web
+ * appelée « demande.pdf », ouverte par un agent, agissait dans sa session.
+ */
+const EXTENSIONS: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/heic': '.heic',
+};
+/** Tableur gardé par le système lui-même (historique du bottin) : jamais affiché, seulement téléchargé. */
+const TABLEUR =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/** Type réel d'un fichier d'après ses premiers octets ; null : ni un PDF ni une photo connue. */
+export function typeReel(b: Buffer | undefined | null): string | null {
+  if (!b?.length) return null;
+  const texte = (debut: number, fin: number) =>
+    b.subarray(debut, fin).toString('latin1');
+  // Un PDF peut avoir quelques octets avant son en-tête (la norme en tolère jusqu'à 1 024)
+  if (b.subarray(0, 1024).includes('%PDF-')) return 'application/pdf';
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (texte(0, 8) === '\x89PNG\r\n\x1a\n') return 'image/png';
+  if (texte(0, 4) === 'RIFF' && texte(8, 12) === 'WEBP') return 'image/webp';
+  if (
+    texte(4, 8) === 'ftyp' &&
+    /^(heic|heix|hevc|hevx|heim|heis|mif1|msf1)$/.test(texte(8, 12))
+  )
+    return 'image/heic';
+  return null;
+}
+
+/** Type sûr à rendre au navigateur, ou null (le fichier part alors en simple téléchargement). */
+export function typeServi(type: string | null | undefined): string | null {
+  const t = (type ?? '').split(';')[0].trim().toLowerCase();
+  return t in EXTENSIONS ? t : null;
+}
 
 /**
  * Stockage des fichiers : Cloudflare R2 (API compatible S3) quand il est configuré,
@@ -130,11 +171,19 @@ export class StockageService implements OnModuleInit {
   async enregistrer(
     dossier: DossierStockage,
     f: Express.Multer.File,
+    o: { tableur?: boolean } = {},
   ): Promise<string> {
-    const ext = extname(f.originalname)
-      .toLowerCase()
-      .replace(/[^.a-z0-9]/g, '');
-    const nom = `${randomUUID()}${ext || '.bin'}`;
+    // Le contenu décide du type, pas le nom ni ce que dit l'expéditeur. Un tableur (.xlsx, une
+    // archive zip) n'est accepté que d'un appel du système qui le demande
+    const tableur =
+      o.tableur && f.buffer?.subarray(0, 4).toString('latin1') === 'PK\x03\x04';
+    const type = tableur ? TABLEUR : typeReel(f.buffer);
+    if (!type)
+      throw new BadRequestException(
+        `« ${f.originalname.slice(0, 80)} » n’est ni un PDF ni une photo (JPEG, PNG) : envoyez le document scanné en PDF ou en photo.`,
+      );
+    f.mimetype = type;
+    const nom = `${randomUUID()}${tableur ? '.xlsx' : EXTENSIONS[type]}`;
     if (this.client) {
       try {
         await this.client.send(
@@ -205,16 +254,18 @@ export class StockageService implements OnModuleInit {
   ) {
     if (!NOM_SUR.test(nom)) throw new NotFoundException('Fichier introuvable');
     const entetes = (type: string | undefined, taille?: number) => {
-      res.setHeader(
-        'Content-Type',
-        o.mime || type || 'application/octet-stream',
-      );
+      // Un PDF ou une photo s'affiche ; tout autre type (fichier gardé avant le contrôle du
+      // 03/12/2026, type annoncé par l'expéditeur) part en téléchargement, jamais affiché
+      const sur = typeServi(o.mime) ?? typeServi(type);
+      res.setHeader('Content-Type', sur ?? 'application/octet-stream');
       if (taille !== undefined) res.setHeader('Content-Length', String(taille));
-      if (o.nomAffiche)
+      if (o.nomAffiche || !sur)
         res.setHeader(
           'Content-Disposition',
-          `inline; filename*=UTF-8''${encodeURIComponent(o.nomAffiche)}`,
+          `${sur ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(o.nomAffiche || nom)}`,
         );
+      // Ouvert directement à son adresse : aucun script ne s'y exécute
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
       res.setHeader('Cache-Control', 'private, no-store');
     };
 

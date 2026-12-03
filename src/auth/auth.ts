@@ -240,12 +240,15 @@ export class AuthGuard implements CanActivate {
     if (!jeton) throw new UnauthorizedException('Authentification requise');
     // Le compte est relu en base : désactivation, rôle et sessions fermées valent tout de suite
     req.user = await this.sessions.profilDuJeton(jeton);
+    // Adresse comparée en minuscules : le serveur trouve « /api/Utilisateurs » comme
+    // « /api/utilisateurs », et un contrôle sensible à la casse se contournerait (audit du 03/12/2026)
+    const adresse = (req.path ?? '').toLowerCase();
     // Outil de détection (08/11/2026) : compte suspendu, puis règles de la requête
     if (req.user.suspendu) throw compteSignale();
     // Recenseur bloqué, effacement demandé : rien d'autre que « c'est effacé »
     if (
       req.user.effacementSeul &&
-      req.path !== '/api/recensement/terrain/mission/efface'
+      adresse !== '/api/recensement/terrain/mission/efface'
     )
       throw effacerAppareil();
     // Recenseur dont l'appareil doit être effacé : seuls passent l'envoi de ce qui attend (lignes
@@ -253,10 +256,10 @@ export class AuthGuard implements CanActivate {
     if (
       req.user.role === 'RECENSEUR' &&
       !/^\/api\/recensement\/terrain\/(mission\/efface|envoyer|ecole\/\d+\/(batiments|salles|classes|constat)|ecoles-signalees)$/.test(
-        req.path,
+        adresse,
       ) &&
       !/^\/api\/etablissements\/\d+\/(batiments\/\d+\/)?localisation$/.test(
-        req.path,
+        adresse,
       ) &&
       (await this.sessions.effacementDemande(req.user.id))
     )
@@ -272,7 +275,7 @@ export class AuthGuard implements CanActivate {
     // La page des comptes signalés n'existe pas pour les autres comptes : « introuvable » ordinaire,
     // et des points (l'interface ne la leur montre jamais)
     if (
-      /^\/api\/securite(\/|$)/.test(req.path) &&
+      /^\/api\/securite(\/|$)/.test(adresse) &&
       req.user.role !== 'DG' &&
       req.user.role !== 'ADMIN'
     ) {
@@ -283,7 +286,7 @@ export class AuthGuard implements CanActivate {
     // Sauvegarde de la base (08/11/2026) : le DG, le compte administrateur de départ et les comptes
     // exemptés seulement ; pour tous les autres (administrateurs compris), elle n'existe pas
     if (
-      /^\/api\/sauvegarde(\/|$)/.test(req.path) &&
+      /^\/api\/sauvegarde(\/|$)/.test(adresse) &&
       !this.securite.accesSauvegarde(req.user)
     ) {
       if (await this.securite.pageReservee(req, req.user))
@@ -297,7 +300,7 @@ export class AuthGuard implements CanActivate {
     if (estCompteVide(config, req.user)) req.user.compteVide = true;
 
     // Droits par rubrique : lecture seule, rubrique fermée, ou rubrique ouverte en plus du rôle
-    const chemin = (req.path ?? '').replace(/^\/api(?=\/|$)/, '');
+    const chemin = adresse.replace(/^\/api(?=\/|$)/, '');
 
     // Visiteur : seulement ses rubriques en lecture, sans enregistrement ni fichier
     if (req.user.role === 'VISITEUR') {

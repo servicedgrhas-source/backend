@@ -185,8 +185,12 @@ export const PIEGES = [
   /^config\.(json|js)$/,
 ];
 
+// (en minuscules : le serveur trouve « /API/Utilisateurs » comme « /api/utilisateurs »)
 const nettoyer = (chemin: string) =>
-  chemin.replace(/^\/?api\//, '').replace(/^\/+|\/+$/g, '');
+  chemin
+    .toLowerCase()
+    .replace(/^\/?api\//, '')
+    .replace(/^\/+|\/+$/g, '');
 
 export interface Classe {
   chemin: string;

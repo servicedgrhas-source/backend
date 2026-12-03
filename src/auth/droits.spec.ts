@@ -2,6 +2,7 @@ import {
   decider,
   deciderVisiteur,
   droitsDe,
+  refusCompteVide,
   refusInformatique,
   rolePersoDe,
   rubriquesDe,
@@ -285,6 +286,46 @@ describe('Droits par rubrique', () => {
         ['/besoins-administratifs/structures/3/cadre', 'PUT'],
       ])
         expect(refusInformatique(chemin, m)).toBeNull();
+    });
+  });
+
+  describe('Adresse écrite avec des majuscules (audit du 03/12/2026)', () => {
+    // Le serveur trouve « /api/Utilisateurs » comme « /api/utilisateurs » : les contrôles aussi
+    it('le compte Informatique reste refusé', () => {
+      for (const chemin of [
+        '/Utilisateurs',
+        '/UTILISATEURS/12',
+        '/Droits',
+        '/Sauvegarde/telecharger',
+        '/Journal',
+      ])
+        expect(refusInformatique(chemin, 'GET')).not.toBeNull();
+      expect(refusInformatique('/Parametres/LIEU', 'PUT')).not.toBeNull();
+      expect(refusInformatique('/Configuration/Apercu', 'POST')).toBeNull();
+    });
+
+    it('la rubrique est reconnue quelle que soit la casse', () => {
+      expect(rubriquesDe('/Candidats/import')).toEqual(['/candidats']);
+      expect(rubriquesDe('/rattachement/MUTATION')).toEqual(
+        rubriquesDe('/RATTACHEMENT/mutation'),
+      );
+      expect(rubriquesDe('/rattachement/MUTATION')).toContain('/mutations');
+    });
+
+    it('la lecture seule et le compte vide tiennent', () => {
+      const lecture = { '/candidats': 'LECTURE' as const };
+      expect(decider(lecture, '/CANDIDATS', 'POST').decision).toBe('refuse');
+      expect(refusCompteVide({}, '/Candidats', 'GET')).not.toBeNull();
+    });
+
+    it('le visiteur ne télécharge pas avec une adresse en majuscules', () => {
+      const droits = { '/candidats': 'LECTURE' as const };
+      expect(deciderVisiteur(droits, '/Candidats', 'GET').decision).toBe(
+        'permis',
+      );
+      expect(
+        deciderVisiteur(droits, '/Candidats/EXPORT/excel', 'GET').decision,
+      ).toBe('refuse');
     });
   });
 });

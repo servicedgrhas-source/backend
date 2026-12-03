@@ -258,12 +258,26 @@ const ECRITURES_CONFIGURATION = [
 /** Enregistrement permis malgré tout : aperçu d'une règle (rien n'est enregistré). */
 const ECRITURES_CONFIGURATION_PERMISES = ['configuration/apercu'];
 
+/**
+ * Adresse prête à comparer aux listes de ce fichier : sans « / » au début ni à la fin, en
+ * minuscules. Le serveur trouve la route sans tenir compte des majuscules (« /api/Utilisateurs »
+ * mène à « /api/utilisateurs ») : une comparaison qui en tiendrait compte se contournerait en
+ * changeant une lettre (audit du 03/12/2026). Les préfixes des listes sont aussi comparés en
+ * minuscules (« rattachement/MUTATION »).
+ */
+export const cheminCompare = (chemin: string) =>
+  (chemin ?? '').replace(/^\/+|\/+$/g, '').toLowerCase();
+
+/** L'adresse (passée par `cheminCompare`) est ce préfixe, ou une adresse en dessous. */
+const sousPrefixe = (c: string, p: string) => {
+  const q = p.toLowerCase();
+  return c === q || c.startsWith(`${q}/`);
+};
+
 /** Enregistrement de configuration permis malgré la lecture seule (aperçu d'une règle). */
 export function permisInformatique(chemin: string): boolean {
-  const c = chemin.replace(/^\/+/, '');
-  return ECRITURES_CONFIGURATION_PERMISES.some(
-    (p) => c === p || c.startsWith(`${p}/`),
-  );
+  const c = cheminCompare(chemin);
+  return ECRITURES_CONFIGURATION_PERMISES.some((p) => sousPrefixe(c, p));
 }
 
 /**
@@ -274,8 +288,8 @@ export function refusInformatique(
   chemin: string,
   methode: string,
 ): string | null {
-  const c = chemin.replace(/^\/+/, '');
-  const dans = (p: string) => c === p || c.startsWith(`${p}/`);
+  const c = cheminCompare(chemin);
+  const dans = (p: string) => sousPrefixe(c, p);
   if (ADRESSES_INTERDITES_INFORMATIQUE.some(dans))
     return 'Compte Informatique : les utilisateurs, les droits par rubrique, la sauvegarde de la base et le journal des actions ne vous sont pas ouverts. Adressez-vous au DG ou à l’administrateur.';
   if (['GET', 'HEAD', 'OPTIONS'].includes(methode.toUpperCase())) return null;
@@ -431,8 +445,8 @@ export function refusCompteVide(
   chemin: string,
   methode: string,
 ): string | null {
-  const c = chemin.replace(/^\/+|\/+$/g, '');
-  const sous = (p: string) => c === p || c.startsWith(`${p}/`);
+  const c = cheminCompare(chemin);
+  const sous = (p: string) => sousPrefixe(c, p);
   const proprietaires = rubriquesDe(c);
   if (!proprietaires.length) return null;
   const ouverte = (r: string) =>
@@ -530,8 +544,8 @@ export function deciderVisiteur(
   chemin: string,
   methode: string,
 ): { decision: 'permis' } | { decision: 'refuse'; message: string } {
-  const c = chemin.replace(/^\/+|\/+$/g, '');
-  const sous = (p: string) => c === p || c.startsWith(`${p}/`);
+  const c = cheminCompare(chemin);
+  const sous = (p: string) => sousPrefixe(c, p);
   if (!['GET', 'HEAD', 'OPTIONS'].includes(methode.toUpperCase()))
     return ECRITURES_VISITEUR.some(sous)
       ? { decision: 'permis' }
@@ -566,12 +580,12 @@ export function rolePersoDe(c: ConfigDroits, id: string): string | null {
 
 /** Rubriques propriétaires d'une adresse du serveur (la correspondance la plus précise). */
 export function rubriquesDe(chemin: string): string[] {
-  const c = chemin.replace(/^\/+|\/+$/g, '');
+  const c = cheminCompare(chemin);
   let long = -1;
   let trouvees: string[] = [];
   for (const [r, prefixes] of Object.entries(RUBRIQUES_API))
     for (const p of prefixes)
-      if (c === p || c.startsWith(`${p}/`)) {
+      if (sousPrefixe(c, p)) {
         if (p.length > long) {
           long = p.length;
           trouvees = [r];

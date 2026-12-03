@@ -8,7 +8,7 @@ import {
   OnApplicationBootstrap,
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import type { UtilisateurConnecte } from '../auth/auth';
+import { voitToutLePays, type UtilisateurConnecte } from '../auth/auth';
 import { posteResponsable } from '../circuit/catalogue';
 import { ETATS } from '../etablissements/etablissements.service';
 import {
@@ -421,7 +421,8 @@ export class TerrainService implements OnApplicationBootstrap {
   /**
    * La fiche d'un agent pour le formulaire du terrain (colonnes du formulaire seulement) : celui
    * qu'une équipe retrouve dans une de ses écoles alors qu'il est enregistré ailleurs (autre
-   * département). Un compte d'école ou un visiteur : seulement dans son périmètre.
+   * département). Hors des recenseurs et de la DGRHAS (école, DDEPPSA, visiteur) : seulement
+   * dans son périmètre (audit du 03/12/2026).
    */
   async agent(u: UtilisateurConnecte, id: number) {
     const [a] = await this.ds.query<
@@ -443,7 +444,7 @@ export class TerrainService implements OnApplicationBootstrap {
     );
     if (!a) throw new NotFoundException('Agent introuvable.');
     if (
-      (u.role === 'STRUCTURE' || u.role === 'VISITEUR') &&
+      !this.lectureNationale(u) &&
       !this.rec.dansPerimetre(await this.rec.perimetre(u), a)
     )
       throw new ForbiddenException('Cet agent n’est pas dans votre périmètre.');
@@ -454,7 +455,7 @@ export class TerrainService implements OnApplicationBootstrap {
   }
 
   async annuaireNational(u: UtilisateurConnecte) {
-    if (u.role === 'STRUCTURE' || u.role === 'VISITEUR')
+    if (!this.lectureNationale(u))
       throw new ForbiddenException(
         'La liste nationale est réservée aux recenseurs et à la DGRHAS.',
       );
@@ -482,9 +483,13 @@ export class TerrainService implements OnApplicationBootstrap {
    * Un recenseur part avec la base de TOUT le pays sur sa tablette (DG, 22/11/2026) : il lit tout
    * (reconnaître un agent venu d'ailleurs, voir sa fiche sans réseau), mais n'écrit que dans les
    * écoles de sa mission (vérifié à l'envoi). Un compte d'école ne lit que son école.
+   * Réservé aux recenseurs et à la DGRHAS : une DDEPPSA téléchargeait aussi tout le pays
+   * (naissances, téléphones, enfants), elle garde son département (audit du 03/12/2026).
    */
   private lectureNationale(u: UtilisateurConnecte) {
-    return u.role !== 'STRUCTURE' && u.role !== 'VISITEUR';
+    return (
+      u.role === 'RECENSEUR' || (u.role !== 'VISITEUR' && voitToutLePays(u))
+    );
   }
 
   /**

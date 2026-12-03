@@ -57,7 +57,9 @@ import {
 
 /** Volet du pointage du bottin d'après l'adresse appelée. */
 const voletDe = (req: Request) =>
-  volet(/\/bottin\/communautaires(\/|$)/.test(req.path) ? 'COMMUNAUTAIRE' : '');
+  volet(
+    /\/bottin\/communautaires(\/|$)/i.test(req.path) ? 'COMMUNAUTAIRE' : '',
+  );
 
 const entierOuRien = (v?: string) =>
   v && /^\d+$/.test(v) ? Number(v) : undefined;
@@ -193,14 +195,18 @@ export class VolontairesController {
     });
   }
 
-  /** Toute la liste filtrée (impression en PDF), avec les libellés. */
-  @Roles(...ROLES_TRAITEMENT)
   /** Recherche rapide par le nom (tableau de bord, « Retrouver un dossier »). */
+  @Roles(...ROLES_TRAITEMENT)
   @Get('volontaires/recherche')
   recherche(@Query('q') q?: string) {
     return this.volontaires.recherche(String(q ?? '').slice(0, 120));
   }
 
+  /**
+   * Toute la liste filtrée (impression en PDF), avec les libellés. Mêmes comptes que la liste
+   * (audit du 03/12/2026 : sans rôle, toute DDEPPSA lisait les naissances et téléphones du pays).
+   */
+  @Roles(...ROLES_TRAITEMENT)
   @Get('volontaires/complete')
   listeComplete(
     @Query('recherche') recherche?: string,

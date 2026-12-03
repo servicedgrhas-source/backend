@@ -430,13 +430,17 @@ export class BottinService {
     });
     // Le fichier lui-même est gardé, pour revenir le voir (historique des bottins, 03/12/2026)
     const fichier = await this.stockage
-      .enregistrer('justificatifs', {
-        originalname: nomFichier,
-        buffer: contenu,
-        mimetype: pdf
-          ? 'application/pdf'
-          : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      } as Express.Multer.File)
+      .enregistrer(
+        'justificatifs',
+        {
+          originalname: nomFichier,
+          buffer: contenu,
+          mimetype: pdf
+            ? 'application/pdf'
+            : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        } as Express.Multer.File,
+        { tableur: !pdf },
+      )
       .catch(() => null);
     await this.imports.save(
       this.imports.create({

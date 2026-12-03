@@ -31,8 +31,9 @@ async function bootstrap() {
   // Les réponses de l'API ne se gardent pas dans le navigateur (25/11/2026) : un « effacez
   // l'appareil » (410) gardé en cache revenait après l'effacement, qui recommençait sans fin.
   // (Un fichier téléchargé peut donner ses propres règles de cache après.)
+  // (adresse comparée en minuscules : « /API/… » mène aux mêmes routes, audit du 03/12/2026)
   app.use((req: Request, res: Response, next: NextFunction) => {
-    if (req.path.startsWith('/api/'))
+    if (req.path.toLowerCase().startsWith('/api/'))
       res.setHeader('Cache-Control', 'no-store');
     next();
   });
@@ -41,7 +42,7 @@ async function bootstrap() {
   const securite = app.get(SecuriteService);
   const sessions = app.get(SessionService);
   app.use((req: Request, res: Response, next: NextFunction) => {
-    if (!req.path.startsWith('/api/')) return next();
+    if (!req.path.toLowerCase().startsWith('/api/')) return next();
     res.on('finish', () => {
       const r = req as Request & { routeTrouvee?: boolean };
       if (r.routeTrouvee) {
