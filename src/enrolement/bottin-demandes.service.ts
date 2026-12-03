@@ -8,15 +8,17 @@ import { InjectRepository } from '@nestjs/typeorm';
 import ExcelJS from 'exceljs';
 import { In, Repository } from 'typeorm';
 import { ROLES_CONTROLE, type UtilisateurConnecte } from '../auth/auth';
-import { IndexNoms } from '../common/index-noms';
 import { moisEnClair } from '../common/mois';
-import { motsDuNom } from '../common/ressemblance';
+import { motsDuNom, ressemblance } from '../common/ressemblance';
 import { StockageService } from '../common/stockage';
-import { enTexte } from '../common/texte';
+import { enTexte, normaliser } from '../common/texte';
 import { JournalService } from '../core/core.service';
 import {
+  Agent,
+  AgentRecense,
   DemandeBottin,
   Departement,
+  Enrole,
   LigneBottin,
   Volontaire,
 } from '../entities';
@@ -76,6 +78,24 @@ export interface ListeBottin {
 
 export type NomListe = 'ajoutes' | 'sortis' | 'payes';
 
+/** Une personne déjà connue quelque part, montrée pendant la saisie d'un ajout. */
+export interface PersonneConnue {
+  nom: string;
+  naissance: string | null;
+  /** Où et dans quelle situation : « Communautaire en poste », « Fonctionnaire (base du personnel) »… */
+  situation: string;
+  departement: string | null;
+  etablissement: string | null;
+  /** Très probablement la même personne (l'ajout est alors arrêté) ; sinon un nom proche à regarder. */
+  probable: boolean;
+  /** Mêmes mots du nom et même date de naissance. */
+  sure: boolean;
+}
+
+/** « FONCTIONNAIRE » → « Fonctionnaire ». */
+const enClair = (code: string | null | undefined) =>
+  code ? code.charAt(0) + code.slice(1).toLowerCase().replace(/_/g, ' ') : '';
+
 @Injectable()
 export class DemandesBottinService {
   constructor(
@@ -87,6 +107,10 @@ export class DemandesBottinService {
     private readonly lignes: Repository<LigneBottin>,
     @InjectRepository(Departement)
     private readonly deps: Repository<Departement>,
+    @InjectRepository(AgentRecense)
+    private readonly personnel: Repository<AgentRecense>,
+    @InjectRepository(Agent) private readonly recrutes: Repository<Agent>,
+    @InjectRepository(Enrole) private readonly enroles: Repository<Enrole>,
     private readonly bottin: BottinService,
     private readonly registre: VolontairesService,
     private readonly config: ConfigEnrolementService,
@@ -201,6 +225,137 @@ export class DemandesBottinService {
     return { demandes: nouvelles.length, erreurs };
   }
 
+  /**
+   * Personnes déjà connues sous ce nom (DG, 03/12/2026 : comme à la saisie des enrôlements) :
+   * registre des volontaires et communautaires, base du personnel (fonctionnaires, contractuels…,
+   * retraits compris), recrutés de la Fonction publique, enrôlés retenus, ajouts déjà demandés.
+   * Chacune avec sa situation et son département.
+   */
+  async connus(nomSaisi: string, naissanceSaisie?: string | null) {
+    const mots = motsDuNom(nomSaisi);
+    if (mots.length < 2) return [];
+    const naissance =
+      naissanceSaisie && DATE_RE.test(naissanceSaisie) ? naissanceSaisie : null;
+    // On ne lit que les noms qui contiennent le mot le plus long (comme la saisie des enrôlements)
+    const long = [...mots].sort((a, b) => b.length - a.length)[0];
+    const motif = `%${normaliser(long)}%`;
+    const nomsDep = new Map((await this.deps.find()).map((d) => [d.id, d.nom]));
+    const dep = (id: number | null | undefined, brut?: string | null) =>
+      (id ? nomsDep.get(id) : null) ?? brut ?? null;
+    const res: PersonneConnue[] = [];
+    const voir = (p: Omit<PersonneConnue, 'probable' | 'sure'>) => {
+      const autres = motsDuNom(p.nom);
+      const r = ressemblance(mots, naissance, autres, p.naissance);
+      if (!r) return;
+      res.push({
+        ...p,
+        probable: r === 'PROBABLE',
+        sure:
+          [...mots].sort().join(' ') === [...autres].sort().join(' ') &&
+          !!naissance &&
+          p.naissance?.slice(0, 10) === naissance,
+      });
+    };
+    const [vols, fiches, recrutes, enroles, demandes] = await Promise.all([
+      this.volontaires
+        .createQueryBuilder('v')
+        .where('v.nomNormalise LIKE :m', { m: motif })
+        .getMany(),
+      this.personnel
+        .createQueryBuilder('a')
+        .where('a.nomNormalise LIKE :m', { m: motif })
+        .getMany(),
+      this.recrutes
+        .createQueryBuilder('a')
+        .where('a.nomNormalise LIKE :m', { m: motif })
+        .getMany(),
+      this.enroles
+        .createQueryBuilder('e')
+        .where('e.nomNormalise LIKE :m', { m: motif })
+        .andWhere(`e.etat = 'RETENU'`)
+        .getMany(),
+      this.demandes.find({ where: { type: 'AJOUT', etat: 'A_CONTROLER' } }),
+    ]);
+    const idsStructures = [
+      ...new Set(fiches.map((f) => f.structureId).filter((x) => x != null)),
+    ];
+    const structures = new Map<number, string>(
+      idsStructures.length
+        ? (
+            await this.demandes.manager.query<{ id: number; nom: string }[]>(
+              `SELECT id, nom FROM structure WHERE id = ANY($1)`,
+              [idsStructures],
+            )
+          ).map((s) => [s.id, s.nom])
+        : [],
+    );
+    for (const v of vols) {
+      const qui =
+        v.population === 'COMMUNAUTAIRE' ? 'Communautaire' : 'Volontaire';
+      const motifSortie = v.motifSortie
+        ? (this.config.motif(v.motifSortie)?.libelle ?? v.motifSortie)
+        : null;
+      voir({
+        nom: v.nomComplet,
+        naissance: v.dateNaissance,
+        situation:
+          v.statut === 'SORTI'
+            ? `${qui} sorti${motifSortie ? ` (${motifSortie})` : ''}`
+            : `${qui} en poste`,
+        departement: dep(v.departementId, v.departementBrut),
+        etablissement: v.etablissement,
+      });
+    }
+    for (const f of fiches)
+      voir({
+        nom: f.nomComplet,
+        naissance: f.dateNaissance,
+        situation: `${enClair(f.statut) || 'Agent'} (base du personnel${
+          f.retrait ? ', dans les retraits' : ''
+        })${f.matricule ? ` · matricule ${f.matricule}` : ''}`,
+        departement: dep(f.departementId),
+        etablissement: f.structureId
+          ? (structures.get(f.structureId) ?? null)
+          : null,
+      });
+    for (const a of recrutes)
+      voir({
+        nom: a.nomComplet,
+        naissance: a.dateNaissance,
+        situation: `Recruté par la Fonction publique (${
+          a.feuille === 'QUOTA_AUTRES'
+            ? 'quota « Autres »'
+            : `quota ${a.quota ?? '?'}`
+        })`,
+        departement: dep(a.departementId, a.departementBrut),
+        etablissement: a.lieuServiceBrut,
+      });
+    for (const e of enroles)
+      voir({
+        nom: e.nomComplet,
+        naissance: e.dateNaissance,
+        situation: 'Retenu à l’enrôlement',
+        departement: dep(e.departementRetenuId),
+        etablissement: e.etablissement,
+      });
+    for (const d of demandes)
+      voir({
+        nom: d.nomComplet,
+        naissance: texte(d.donnees.dateNaissance) || null,
+        situation: `Ajout déjà demandé par ${d.faitePar ?? '?'}, pas encore validé`,
+        departement: texte(d.donnees.departement) || null,
+        etablissement: texte(d.donnees.etablissement) || null,
+      });
+    return res
+      .sort(
+        (a, b) =>
+          Number(b.sure) - Number(a.sure) ||
+          Number(b.probable) - Number(a.probable) ||
+          a.nom.localeCompare(b.nom, 'fr'),
+      )
+      .slice(0, 12);
+  }
+
   /** Ajout d'un volontaire (jamais d'un communautaire), avec deux photos facultatives. */
   async demanderAjout(
     u: UtilisateurConnecte,
@@ -239,27 +394,20 @@ export class DemandesBottinService {
       throw new BadRequestException('Indiquez l’établissement.');
     const forcer = dto.forcer === true || dto.forcer === 'true';
     if (!forcer) {
-      const index = new IndexNoms<string>();
-      for (const v of await this.volontaires.find({
-        select: { nomComplet: true, dateNaissance: true, statut: true },
-      }))
-        index.ajouter(
-          v.nomComplet,
-          v.dateNaissance,
-          `${v.nomComplet} (registre, ${v.statut === 'EN_POSTE' ? 'en poste' : 'sorti'})`,
-        );
-      for (const d of await this.demandes.find({
-        where: { type: 'AJOUT', etat: 'A_CONTROLER' },
-      }))
-        index.ajouter(
-          d.nomComplet,
-          texte(d.donnees.dateNaissance) || null,
-          `${d.nomComplet} (ajout déjà demandé)`,
-        );
-      const deja = index.probables(nom, t('dateNaissance'));
+      const deja = (await this.connus(nom, t('dateNaissance'))).filter(
+        (c) => c.probable,
+      );
       if (deja.length)
         throw new BadRequestException(
-          `Déjà connu : ${deja.slice(0, 3).join(', ')}. Vérifiez ; s’il s’agit d’une autre personne, cochez « autre personne » et envoyez de nouveau.`,
+          `Déjà connu : ${deja
+            .slice(0, 3)
+            .map(
+              (c) =>
+                `${c.nom} — ${c.situation}${c.departement ? `, ${c.departement}` : ''}`,
+            )
+            .join(
+              ' ; ',
+            )}. Vérifiez ; s’il s’agit d’une autre personne, cochez « autre personne » et envoyez de nouveau.`,
         );
     }
     const [photoPresence, photoPriseService] = await Promise.all([

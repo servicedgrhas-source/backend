@@ -862,6 +862,16 @@ export class VolontairesController {
     return this.bottin.ecarter(u, id, dto?.note);
   }
 
+  /** Pendant la saisie d'un ajout : la même personne est-elle déjà connue quelque part, et où ? */
+  @Roles('CHEF_SERVICE', 'DIRECTEUR', 'BUREAU_ETUDES', 'DG')
+  @Get('bottin/connus')
+  connusDuBottin(
+    @Query('nom') nom?: string,
+    @Query('naissance') naissance?: string,
+  ) {
+    return this.demandesBottin.connus(nom ?? '', naissance || null);
+  }
+
   /** Ajout d'un volontaire (jamais d'un communautaire), photos de présence et de prise de service facultatives. */
   @Roles('CHEF_SERVICE', 'DIRECTEUR', 'BUREAU_ETUDES', 'DG')
   @Post('bottin/ajout')
