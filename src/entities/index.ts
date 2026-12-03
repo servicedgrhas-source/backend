@@ -1539,7 +1539,70 @@ export class LigneBottin {
   /** Fichier et ligne d'origine. */
   @Column({ type: 'varchar', nullable: true }) source: string | null;
   @Column({ type: 'varchar', nullable: true }) importePar: string | null;
+  /**
+   * Volet qui a importé la ligne (03/12/2026) : VOLONTAIRE ou COMMUNAUTAIRE. Vide : bottin importé
+   * avant les deux volets, gardé pour les deux.
+   */
+  @Column({ type: 'varchar', nullable: true }) population: string | null;
   @CreateDateColumn() creeLe: Date;
+}
+
+/**
+ * Fichier de la Solde importé au pointage du bottin (03/12/2026) : gardé tel quel, pour revenir
+ * le voir plus tard avec ce qui en a été fait.
+ */
+@Entity('import_bottin')
+export class ImportBottin {
+  @PrimaryGeneratedColumn() id: number;
+  @Column({ type: 'varchar', length: 7 }) mois: string;
+  @Column({ type: 'varchar' }) population: string;
+  @Column() nomFichier: string;
+  /** Nom du fichier dans le stockage « justificatifs » (vide si l'envoi au stockage a échoué). */
+  @Column({ type: 'varchar', nullable: true }) fichier: string | null;
+  @Column({ type: 'int', default: 0 }) lignes: number;
+  @Column({ type: 'int', default: 0 }) nouvelles: number;
+  @Column({ type: 'int', default: 0 }) remplacees: number;
+  @Column({ type: 'varchar', nullable: true }) importePar: string | null;
+  @CreateDateColumn() importeLe: Date;
+}
+
+/**
+ * Demande du pointage du bottin (DG, 03/12/2026) : l'ajout d'un volontaire ou la sortie d'un
+ * volontaire ou d'un communautaire retrouvé au bottin. Rien n'est changé dans le registre tant
+ * qu'un compte du contrôle (chef de service, directeur, bureau d'études, DG) ne l'a pas validée.
+ */
+@Entity('demande_bottin')
+export class DemandeBottin {
+  @PrimaryGeneratedColumn() id: number;
+  /** AJOUT ou SORTIE */
+  @Column({ type: 'varchar' }) type: string;
+  /** VOLONTAIRE ou COMMUNAUTAIRE (un ajout : toujours VOLONTAIRE). */
+  @Column({ type: 'varchar' }) population: string;
+  /** A_CONTROLER, VALIDEE, REJETEE */
+  @Column({ type: 'varchar', default: 'A_CONTROLER' }) etat: string;
+  /** Nom de la personne (pour les listes, même avant la validation). */
+  @Column() nomComplet: string;
+  /** Sortie : l'inscription du registre ; ajout : l'inscription créée à la validation. */
+  @Column({ type: 'uuid', nullable: true }) volontaireId: string | null;
+  /** Sortie : la ligne du bottin où la personne est retrouvée. */
+  @Column({ type: 'int', nullable: true }) ligneId: number | null;
+  /** Sortie : statut demandé (FONCTIONNAIRE ou CONTRACTUEL). */
+  @Column({ type: 'varchar', nullable: true }) statut: string | null;
+  /** Ajout : la fiche saisie ; sortie : ce que le bottin dit (mois, matricule…). */
+  @Column({ type: 'jsonb', default: () => "'{}'" }) donnees: Record<
+    string,
+    unknown
+  >;
+  /** Photos facultatives (nom gardé dans le stockage « justificatifs »). */
+  @Column({ type: 'varchar', nullable: true }) photoPresence: string | null;
+  @Column({ type: 'varchar', nullable: true }) photoPriseService: string | null;
+  @Column({ type: 'varchar', nullable: true }) faiteParId: string | null;
+  @Column({ type: 'varchar', nullable: true }) faitePar: string | null;
+  @Column({ type: 'timestamptz', default: () => 'now()' }) faiteLe: Date;
+  @Column({ type: 'varchar', nullable: true }) controlePar: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) controleLe: Date | null;
+  /** Motif du refus, ou remarque du contrôle. */
+  @Column({ type: 'text', nullable: true }) note: string | null;
 }
 
 /** Besoin en enseignants volontaires d'un établissement (exprimé par la DDEPPSA). */
@@ -2392,6 +2455,8 @@ export const ENTITES = [
   ModificationRecensement,
   PieceRecensement,
   LigneBottin,
+  DemandeBottin,
+  ImportBottin,
   Referentiel,
   EvenementCarriere,
   Batiment,

@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, IsNull, Repository } from 'typeorm';
 import type { UtilisateurConnecte } from '../auth/auth';
 import { lireClasseur } from '../common/excel';
 import { estPdf, lireListePriseEnCharge } from '../common/pdf-pris-en-charge';
@@ -13,9 +13,11 @@ import {
 } from '../common/referentiels';
 import { ageRevolu, enTexte, lireDate, normaliser } from '../common/texte';
 import { JournalService, ParametresService } from '../core/core.service';
+import { StockageService } from '../common/stockage';
 import {
   AgentRecense,
   Departement,
+  ImportBottin,
   LigneBottin,
   RegleDiplome,
   Volontaire,
@@ -29,6 +31,13 @@ import { VolontairesService } from './volontaires.service';
  * de la Fonction Publique mais à son premier salaire, que l'on voit dans le bottin. Le pointage, fait
  * jusqu'ici à la main, compare les volontaires en poste au bottin et propose leur sortie du registre.
  */
+
+/** Volet du pointage (DG, 03/12/2026) : les volontaires et les communautaires ont chacun le leur. */
+export type Population = 'VOLONTAIRE' | 'COMMUNAUTAIRE';
+export const volet = (p: unknown): Population =>
+  p === 'COMMUNAUTAIRE' ? 'COMMUNAUTAIRE' : 'VOLONTAIRE';
+const autreVolet = (p: Population): Population =>
+  p === 'VOLONTAIRE' ? 'COMMUNAUTAIRE' : 'VOLONTAIRE';
 
 /** Colonnes reconnues (titres sans accents ni espaces). */
 const COLONNES = {
@@ -149,9 +158,12 @@ export class BottinService {
     private readonly agents: Repository<AgentRecense>,
     @InjectRepository(RegleDiplome)
     private readonly regles: Repository<RegleDiplome>,
+    @InjectRepository(ImportBottin)
+    private readonly imports: Repository<ImportBottin>,
     private readonly registre: VolontairesService,
     private readonly journal: JournalService,
     private readonly params: ParametresService,
+    private readonly stockage: StockageService,
   ) {}
 
   /**
@@ -207,13 +219,30 @@ export class BottinService {
     };
   }
 
-  /** Mois déjà importés, avec leur nombre de lignes. */
-  async mois() {
+  /** Mois déjà importés dans ce volet (et bottins communs d'avant les volets), avec leur nombre de lignes. */
+  async mois(population: Population = 'VOLONTAIRE') {
     return this.lignes.query<
-      { mois: string; n: number; sources: string[]; le: string }[]
+      {
+        mois: string;
+        n: number;
+        sources: string[];
+        le: string;
+        par: string | null;
+        enAttente: number;
+        validees: number;
+        refusees: number;
+      }[]
     >(
-      `SELECT mois, count(*)::int AS n, array_agg(DISTINCT split_part(source, ' · ', 1)) AS sources, max("creeLe") AS le
-         FROM ligne_bottin GROUP BY mois ORDER BY mois DESC`,
+      `SELECT l.mois, count(DISTINCT l.id)::int AS n, array_agg(DISTINCT split_part(l.source, ' · ', 1)) AS sources,
+              max(l."creeLe") AS le, max(l."importePar") AS par,
+              count(DISTINCT d.id) FILTER (WHERE d.etat = 'A_CONTROLER')::int AS "enAttente",
+              count(DISTINCT d.id) FILTER (WHERE d.etat = 'VALIDEE')::int AS "validees",
+              count(DISTINCT d.id) FILTER (WHERE d.etat = 'REJETEE')::int AS "refusees"
+         FROM ligne_bottin l
+         LEFT JOIN demande_bottin d ON d."ligneId" = l.id AND d.type = 'SORTIE' AND d.population = $1
+        WHERE l.population IS NULL OR l.population = $1
+        GROUP BY l.mois ORDER BY l.mois DESC`,
+      [population],
     );
   }
 
@@ -226,8 +255,10 @@ export class BottinService {
     u: UtilisateurConnecte,
     contenu: Buffer,
     nomFichier: string,
-    o: { mois: string; essai: boolean },
+    o: { mois: string; essai: boolean; population?: Population },
   ) {
+    // Chaque volet importe son propre bottin (DG, 03/12/2026) : un import ne touche jamais l'autre liste
+    const population = volet(o.population);
     if (!MOIS_RE.test(o.mois ?? ''))
       throw new BadRequestException('Choisissez le mois payé par ce bottin.');
     // PDF de la Solde « Liste des agents pris en charge » (premiers salaires), lu tel quel
@@ -276,6 +307,7 @@ export class BottinService {
                 250,
               ),
             importePar: u.nom,
+            population,
           }),
         );
       }
@@ -325,6 +357,7 @@ export class BottinService {
               : null,
             source: `${nomFichier} · ${f.nom} · ligne ${l._ligne}`,
             importePar: u.nom,
+            population,
           }),
         );
       }
@@ -344,10 +377,13 @@ export class BottinService {
         matricule: string | null;
         nomNormalise: string;
         dateNaissance: string | null;
+        commune: boolean;
       }[]
     >(
-      `SELECT id, matricule, "nomNormalise", to_char("dateNaissance", 'YYYY-MM-DD') AS "dateNaissance" FROM ligne_bottin WHERE mois = $1`,
-      [o.mois],
+      `SELECT id, matricule, "nomNormalise", to_char("dateNaissance", 'YYYY-MM-DD') AS "dateNaissance",
+              population IS NULL AS commune
+         FROM ligne_bottin WHERE mois = $1 AND (population IS NULL OR population = $2)`,
+      [o.mois, population],
     );
     const remplacees = existantes.filter((x) => uniques.has(cle(x)));
     const rapport = {
@@ -363,8 +399,11 @@ export class BottinService {
       colonnes: [...colonnesVues],
       sansMatricule: [...uniques.values()].filter((x) => !x.matricule).length,
       ignorees: ignorees.slice(0, 10),
-      /** Volontaires et communautaires encore payés par la bourse retrouvés dans ce fichier. */
-      retrouves: await this.apercuParPopulation([...uniques.values()]),
+      /** Personnes de ce volet encore payées par la bourse retrouvées dans ce fichier. */
+      retrouves: await this.apercuParPopulation(
+        [...uniques.values()],
+        population,
+      ),
     };
     if (
       !rapport.colonnes.includes('matricule') &&
@@ -375,16 +414,44 @@ export class BottinService {
       );
     if (o.essai) return rapport;
     await this.lignes.manager.transaction(async (m) => {
-      if (remplacees.length)
-        await m.delete(
+      // Une ligne d'un bottin commun (d'avant les volets) n'est retirée que de ce volet : l'autre la garde
+      const propres = remplacees.filter((x) => !x.commune).map((x) => x.id);
+      const communes = remplacees.filter((x) => x.commune).map((x) => x.id);
+      if (propres.length) await m.delete(LigneBottin, propres);
+      if (communes.length)
+        await m.update(
           LigneBottin,
-          remplacees.map((x) => x.id),
+          { id: In(communes) },
+          { population: autreVolet(population) },
         );
       const t = [...uniques.values()];
       for (let i = 0; i < t.length; i += 1000)
         await m.save(t.slice(i, i + 1000));
     });
+    // Le fichier lui-même est gardé, pour revenir le voir (historique des bottins, 03/12/2026)
+    const fichier = await this.stockage
+      .enregistrer('justificatifs', {
+        originalname: nomFichier,
+        buffer: contenu,
+        mimetype: pdf
+          ? 'application/pdf'
+          : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      } as Express.Multer.File)
+      .catch(() => null);
+    await this.imports.save(
+      this.imports.create({
+        mois: o.mois,
+        population,
+        nomFichier: nomFichier.slice(0, 250),
+        fichier,
+        lignes: uniques.size,
+        nouvelles: rapport.nouvelles,
+        remplacees: rapport.remplacees,
+        importePar: u.nom,
+      }),
+    );
     await this.journal.log(u, 'BOTTIN_IMPORT', 'ligne_bottin', o.mois, {
+      population,
       fichier: nomFichier,
       lignes: uniques.size,
       remplacees: remplacees.length,
@@ -392,34 +459,121 @@ export class BottinService {
     return rapport;
   }
 
-  async supprimerMois(u: UtilisateurConnecte, mois: string) {
+  async supprimerMois(
+    u: UtilisateurConnecte,
+    mois: string,
+    population: Population = 'VOLONTAIRE',
+  ) {
     if (!MOIS_RE.test(mois)) throw new BadRequestException('Mois invalide.');
-    const r = await this.lignes.delete({ mois });
+    const r = await this.lignes.delete({ mois, population });
+    // Bottin commun (d'avant les volets) : il ne reste que dans l'autre volet
+    const c = await this.lignes.update(
+      { mois, population: IsNull() },
+      { population: autreVolet(population) },
+    );
+    const n = (r.affected ?? 0) + (c.affected ?? 0);
     await this.journal.log(u, 'BOTTIN_SUPPRESSION', 'ligne_bottin', mois, {
-      lignes: r.affected ?? 0,
+      population,
+      lignes: n,
     });
-    return { supprimees: r.affected ?? 0 };
+    return { supprimees: n };
+  }
+
+  /**
+   * Un bottin importé revu plus tard (03/12/2026) : les fichiers déposés pour ce mois, chaque
+   * personne lue, et la suite donnée (sortie demandée, validée ou refusée, ou écartée).
+   */
+  async detailMois(mois: string, population: Population) {
+    if (!MOIS_RE.test(mois)) throw new BadRequestException('Mois invalide.');
+    const fichiers = await this.imports.find({
+      where: { mois, population },
+      order: { importeLe: 'DESC' },
+    });
+    const lignes = await this.lignes.query<
+      {
+        id: number;
+        nomComplet: string;
+        matricule: string | null;
+        dateNaissance: string | null;
+        departement: string | null;
+        grade: string | null;
+        source: string | null;
+        demande: number | null;
+        etat: string | null;
+        personne: string | null;
+        statut: string | null;
+        controlePar: string | null;
+        note: string | null;
+      }[]
+    >(
+      `SELECT l.id, l."nomComplet", l.matricule, to_char(l."dateNaissance", 'YYYY-MM-DD') AS "dateNaissance",
+              l.departement, l.grade, split_part(l.source, ' · ', 1) AS source,
+              d.id AS demande, d.etat, d."nomComplet" AS personne, d.statut, d."controlePar", d.note
+         FROM ligne_bottin l
+         LEFT JOIN LATERAL (SELECT * FROM demande_bottin d WHERE d."ligneId" = l.id AND d.population = $2
+                             ORDER BY d."faiteLe" DESC LIMIT 1) d ON true
+        WHERE l.mois = $1 AND (l.population IS NULL OR l.population = $2)
+        ORDER BY (d.id IS NULL), l."nomComplet"`,
+      [mois, population],
+    );
+    return {
+      mois,
+      fichiers: fichiers.map((f) => ({
+        id: f.id,
+        nomFichier: f.nomFichier,
+        garde: !!f.fichier,
+        lignes: f.lignes,
+        nouvelles: f.nouvelles,
+        remplacees: f.remplacees,
+        importePar: f.importePar,
+        importeLe: f.importeLe,
+      })),
+      lignes,
+    };
+  }
+
+  /** Le fichier d'origine d'un import (nom dans le stockage et nom affiché). */
+  async fichierImport(id: number, population: Population) {
+    const f = await this.imports.findOne({ where: { id, population } });
+    if (!f?.fichier)
+      throw new BadRequestException(
+        'Ce fichier n’a pas été gardé (import fait avant le 03/12/2026).',
+      );
+    return f;
   }
 
   /**
    * Pointage : chaque volontaire en poste comparé au bottin (tous les mois importés). Pour chacun
    * retrouvé, le premier mois où il apparaît : c'est son premier salaire, la bourse s'arrête là.
    */
-  async pointage(): Promise<{
+  async pointage(population: Population = 'VOLONTAIRE'): Promise<{
     resultats: PointageBottin[];
     enPoste: number;
-    /** Encore payés par la bourse, par liste : la Solde mélange volontaires et communautaires. */
+    /** Encore payés par la bourse, dans ce volet. */
     enPosteParPopulation: Record<string, number>;
     lignes: number;
+    /** Sorties déjà demandées, en attente du contrôle (plus proposées ici). */
+    sortiesEnAttente: number;
   }> {
     const deps = new Map((await this.deps.find()).map((d) => [d.id, d.nom]));
-    const vols = await this.volontaires.find({ where: { statut: 'EN_POSTE' } });
+    const enAttente = new Set(
+      (
+        await this.lignes.query<{ volontaireId: string }[]>(
+          `SELECT "volontaireId" FROM demande_bottin
+            WHERE type = 'SORTIE' AND etat = 'A_CONTROLER' AND "volontaireId" IS NOT NULL`,
+        )
+      ).map((d) => d.volontaireId),
+    );
+    const vols = (
+      await this.volontaires.find({ where: { statut: 'EN_POSTE', population } })
+    ).filter((v) => !enAttente.has(v.id));
     const lignes = await this.lignes.query<LigneLue[]>(
       `SELECT DISTINCT ON (coalesce(matricule, "nomNormalise" || coalesce("dateNaissance"::text, '')))
               id, mois, matricule, "nomComplet", to_char("dateNaissance", 'YYYY-MM-DD') AS "dateNaissance",
               departement, grade, indice, brut, "creeLe"
-         FROM ligne_bottin
+         FROM ligne_bottin WHERE population IS NULL OR population = $1
         ORDER BY coalesce(matricule, "nomNormalise" || coalesce("dateNaissance"::text, '')), mois`,
+      [population],
     );
     const regles = await this.regles.find();
     const fiches = new Map(
@@ -457,15 +611,19 @@ export class BottinService {
         a.ligne.mois.localeCompare(b.ligne.mois) ||
         a.volontaire.nomComplet.localeCompare(b.volontaire.nomComplet),
     );
-    const enPosteParPopulation: Record<string, number> = {};
-    for (const v of vols)
-      enPosteParPopulation[v.population] =
-        (enPosteParPopulation[v.population] ?? 0) + 1;
+    // Encore payés par la bourse : y compris ceux dont la sortie attend le contrôle
+    const sortiesEnAttente = (
+      await this.volontaires.find({
+        where: { id: In([...enAttente]), population, statut: 'EN_POSTE' },
+        select: { id: true },
+      })
+    ).length;
     return {
       resultats,
-      enPoste: vols.length,
-      enPosteParPopulation,
+      enPoste: vols.length + sortiesEnAttente,
+      enPosteParPopulation: { [population]: vols.length + sortiesEnAttente },
       lignes: lignes.length,
+      sortiesEnAttente,
     };
   }
 
@@ -537,9 +695,14 @@ export class BottinService {
    * Avant d'enregistrer un fichier : combien de volontaires et de communautaires encore payés par la
    * bourse il contient (la Solde mélange les deux listes).
    */
-  private async apercuParPopulation(lues: LigneBottin[]) {
+  private async apercuParPopulation(
+    lues: LigneBottin[],
+    population: Population,
+  ) {
     const deps = new Map((await this.deps.find()).map((d) => [d.id, d.nom]));
-    const vols = await this.volontaires.find({ where: { statut: 'EN_POSTE' } });
+    const vols = await this.volontaires.find({
+      where: { statut: 'EN_POSTE', population },
+    });
     const lignes: LigneLue[] = lues.map((x, i) => ({
       id: -(i + 1),
       mois: x.mois,
@@ -553,8 +716,7 @@ export class BottinService {
       creeLe: new Date().toISOString(),
     }));
     const t: Record<string, { probables: number; aRegarder: number }> = {
-      VOLONTAIRE: { probables: 0, aRegarder: 0 },
-      COMMUNAUTAIRE: { probables: 0, aRegarder: 0 },
+      [population]: { probables: 0, aRegarder: 0 },
     };
     for (const r of this.rapprocher(vols, lignes, deps)) {
       const p = (t[r.v.population] ??= { probables: 0, aRegarder: 0 });
@@ -567,8 +729,9 @@ export class BottinService {
   /**
    * Sortie du registre des volontaires pointés : motif « Recruté à la Fonction Publique », à la
    * date de leur premier salaire. Leur fiche du personnel reçoit le matricule et passe fonctionnaire.
+   * Appelée seulement à la validation d'une demande par un compte du contrôle (03/12/2026).
    */
-  async sortir(
+  async appliquerSorties(
     u: UtilisateurConnecte,
     choix: { volontaireId: string; ligneId: number; statut?: string }[],
   ) {
@@ -580,6 +743,9 @@ export class BottinService {
       sortis: 0,
       parPopulation: {} as Record<string, number>,
       erreurs: [] as string[],
+      /** Volontaires bien sortis, et la raison de chaque échec. */
+      faits: [] as string[],
+      erreursPar: {} as Record<string, string>,
     };
     const populations = new Map(
       (
@@ -595,7 +761,9 @@ export class BottinService {
     for (const c of choix.slice(0, 500)) {
       const l = await this.lignes.findOne({ where: { id: Number(c.ligneId) } });
       if (!l) {
-        res.erreurs.push(`Ligne du bottin ${c.ligneId} introuvable`);
+        const m = `Ligne du bottin ${c.ligneId} introuvable (bottin retiré ?)`;
+        res.erreurs.push(m);
+        res.erreursPar[c.volontaireId] = m;
         continue;
       }
       try {
@@ -618,11 +786,17 @@ export class BottinService {
                 AND NOT EXISTS (SELECT 1 FROM agent_recense x WHERE x.matricule = $2)`,
             [c.volontaireId, l.matricule],
           );
-        const statut = {
+        const statut: {
+          volontaireId: string;
+          statut: PropositionStatut['statut'];
+          date: string;
+          texte: string;
+          matricule: string | null;
+        } = {
           volontaireId: c.volontaireId,
           statut: (c.statut === 'CONTRACTUEL'
             ? 'CONTRACTUEL'
-            : 'FONCTIONNAIRE') as 'FONCTIONNAIRE' | 'CONTRACTUEL',
+            : 'FONCTIONNAIRE') satisfies PropositionStatut['statut'],
           date: `${l.mois}-01`,
           texte: `Premier salaire au bottin de ${moisEnClair(l.mois)}`,
           matricule: l.matricule,
@@ -630,10 +804,12 @@ export class BottinService {
         if (!(await this.statutAuPremierSalaire(statut)))
           sansFiche.push(statut);
         res.sortis++;
+        res.faits.push(c.volontaireId);
         const p = populations.get(c.volontaireId) ?? 'VOLONTAIRE';
         res.parPopulation[p] = (res.parPopulation[p] ?? 0) + 1;
       } catch (e) {
         res.erreurs.push(`${(e as Error).message}`);
+        res.erreursPar[c.volontaireId] = (e as Error).message;
       }
     }
     if (res.sortis) {

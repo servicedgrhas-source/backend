@@ -51,6 +51,8 @@ export interface VolontaireDto {
   nomComplet?: string;
   dateNaissance?: string | null;
   lieuNaissance?: string | null;
+  /** M ou F. */
+  genre?: string | null;
   telephone?: string | null;
   diplome?: string | null;
   specialite?: string | null;
@@ -69,6 +71,7 @@ const CHAMPS: (keyof VolontaireDto)[] = [
   'nomComplet',
   'dateNaissance',
   'lieuNaissance',
+  'genre',
   'telephone',
   'diplome',
   'specialite',
@@ -851,6 +854,11 @@ export class VolontairesService implements OnModuleInit {
         !DATE_RE.test(txt)
       )
         throw new BadRequestException('Date attendue (AAAA-MM-JJ).');
+      if (k === 'genre' && val) {
+        val = txt.toUpperCase().slice(0, 1);
+        if (!['M', 'F'].includes(val as string))
+          throw new BadRequestException('Sexe attendu : M ou F.');
+      }
       if (k === 'premierMois' && val && !MOIS_RE.test(txt))
         throw new BadRequestException(
           'Premier mois payé attendu sous la forme AAAA-MM.',

@@ -10,6 +10,7 @@ import { DoublonsService } from '../affectation/doublons.service';
 import { ROLES_CONTROLE, type UtilisateurConnecte } from '../auth/auth';
 import { RESSEMBLE } from '../common/anomalies';
 import { IndexNoms } from '../common/index-noms';
+import { motsDuNom } from '../common/ressemblance';
 import { libelleLot } from '../common/lots';
 import { JournalService } from '../core/core.service';
 import {
@@ -95,6 +96,36 @@ function pairesProbables<T>(
       if (!distinctes(x, y)) res.push([y, x]);
     ix.ajouter(f.nom(x), f.naissance(x), x);
   }
+  return res;
+}
+
+/**
+ * Même nom (exactement les mêmes mots, dans n'importe quel ordre) et deux dates de naissance connues
+ * et différentes (03/12/2026) : une faute de date dans une liste importée crée une deuxième fiche que
+ * la règle commune ne montre pas (deux dates différentes = deux personnes). À vérifier paire par paire :
+ * homonyme (« deux personnes ») ou même personne (on garde la fiche à la bonne date).
+ */
+function pairesMemeNomDatesDifferentes<T>(
+  fiches: T[],
+  f: { nom: (x: T) => string; naissance: (x: T) => string | null },
+  distinctes: (a: T, b: T) => boolean,
+) {
+  const groupes = new Map<string, T[]>();
+  for (const x of fiches) {
+    if (!f.naissance(x)) continue;
+    const mots = [...new Set(motsDuNom(f.nom(x)))].sort();
+    if (mots.length < 2) continue;
+    const cle = mots.join(' ');
+    const g = groupes.get(cle);
+    if (g) g.push(x);
+    else groupes.set(cle, [x]);
+  }
+  const res: [T, T][] = [];
+  for (const g of groupes.values())
+    for (let i = 0; i < g.length; i++)
+      for (let j = i + 1; j < g.length; j++)
+        if (f.naissance(g[i]) !== f.naissance(g[j]) && !distinctes(g[i], g[j]))
+          res.push([g[i], g[j]]);
   return res;
 }
 
@@ -370,6 +401,8 @@ export class DoublonsCentralService {
     base: BaseDoublons,
     /** Enrôlés : une seule campagne (saisie des enrôlements, 06/11/2026). */
     campagneId?: number,
+    /** Personnel : les paires « même nom, date de naissance différente » (03/12/2026). */
+    datesDifferentes = false,
   ): Promise<[string, string][]> {
     const declarees = await this.declarees(base);
     const pasDeclaree = (a: string, b: string) =>
@@ -419,19 +452,21 @@ export class DoublonsCentralService {
                 upper(replace(matricule, ' ', '')) AS matricule
            FROM agent_recense ORDER BY id`,
       );
-      return pairesProbables(
-        l,
-        {
-          id: (a) => String(a.id),
-          nom: (a) => a.nomComplet,
-          naissance: (a) => a.dateNaissance,
-        },
-        (a, b) =>
-          // Deux matricules différents : deux agents de l'État différents
-          (!!a.matricule && !!b.matricule && a.matricule !== b.matricule) ||
-          (a.distinctes ?? []).includes(b.id) ||
-          (b.distinctes ?? []).includes(a.id) ||
-          !pasDeclaree(String(a.id), String(b.id)),
+      const regle = {
+        id: (a: (typeof l)[number]) => String(a.id),
+        nom: (a: (typeof l)[number]) => a.nomComplet,
+        naissance: (a: (typeof l)[number]) => a.dateNaissance,
+      };
+      const distinctes = (a: (typeof l)[number], b: (typeof l)[number]) =>
+        // Deux matricules différents : deux agents de l'État différents
+        (!!a.matricule && !!b.matricule && a.matricule !== b.matricule) ||
+        (a.distinctes ?? []).includes(b.id) ||
+        (b.distinctes ?? []).includes(a.id) ||
+        !pasDeclaree(String(a.id), String(b.id));
+      return (
+        datesDifferentes
+          ? pairesMemeNomDatesDifferentes(l, regle, distinctes)
+          : pairesProbables(l, regle, distinctes)
       ).map(([a, b]) => [String(a.id), String(b.id)]);
     }
     if (base === 'VOLONTAIRES') {
@@ -474,13 +509,26 @@ export class DoublonsCentralService {
     const r: Record<string, number> = {};
     for (const b of BASES_DOUBLONS)
       r[b] = (await this.toutesLesPaires(b)).length;
+    r.PERSONNEL_DATES = (
+      await this.toutesLesPaires('PERSONNEL', undefined, true)
+    ).length;
     return r;
   }
 
   /** Les paires d'une base, page par page (fiches complètes à comparer). */
-  async paires(b: string, page = 1, taille = 20, campagneId?: number) {
+  async paires(
+    b: string,
+    page = 1,
+    taille = 20,
+    campagneId?: number,
+    datesDifferentes = false,
+  ) {
     const base = this.base(b);
-    const toutes = await this.toutesLesPaires(base, campagneId);
+    const toutes = await this.toutesLesPaires(
+      base,
+      campagneId,
+      datesDifferentes && base === 'PERSONNEL',
+    );
     const ici = toutes.slice((page - 1) * taille, page * taille);
     const fiches = await this.fiches(base, [...new Set(ici.flat())]);
     return {

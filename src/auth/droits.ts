@@ -116,6 +116,8 @@ export const RUBRIQUES_API: Record<string, string[]> = {
     'enrolement/volontaires-valeurs',
   ],
   '/enrolement/bottin': ['enrolement/bottin'],
+  // Volet des communautaires (03/12/2026) : rubrique à part, pour un autre compte
+  '/enrolement/bottin/communautaires': ['enrolement/bottin/communautaires'],
   '/enrolement/bourse': ['enrolement/bourse'],
   // Suivi de l'intégration (Banque mondiale, 16/11/2026) : lecture seule
   '/enrolement/suivi-integration': ['enrolement/suivi-integration'],

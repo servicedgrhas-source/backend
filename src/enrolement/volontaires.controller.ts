@@ -10,21 +10,35 @@ import {
   Post,
   Put,
   Query,
+  Req,
   Res,
+  StreamableFile,
   UploadedFile,
+  UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
-import type { Response } from 'express';
+import {
+  FileFieldsInterceptor,
+  FileInterceptor,
+} from '@nestjs/platform-express';
+import type { Request, Response } from 'express';
 import { volontairesExcel, volontairesWord } from './export-volontaires';
 import {
   Roles,
+  ROLES_CONTROLE,
   ROLES_TRAITEMENT,
   Utilisateur,
   type UtilisateurConnecte,
 } from '../auth/auth';
 import { DEPARTEMENTS } from '../common/referentiels';
 import { BottinService } from './bottin.service';
+import {
+  DemandesBottinService,
+  nomListe,
+  volet,
+  type AjoutVolontaire,
+} from './bottin-demandes.service';
+import { StockageService } from '../common/stockage';
 import {
   BourseService,
   CONTROLES,
@@ -40,6 +54,10 @@ import {
   type VolontaireDto,
 } from './volontaires.service';
 
+/** Volet du pointage du bottin d'après l'adresse appelée. */
+const voletDe = (req: Request) =>
+  volet(/\/bottin\/communautaires(\/|$)/.test(req.path) ? 'COMMUNAUTAIRE' : '');
+
 const entierOuRien = (v?: string) =>
   v && /^\d+$/.test(v) ? Number(v) : undefined;
 
@@ -49,6 +67,8 @@ export class VolontairesController {
     private readonly volontaires: VolontairesService,
     private readonly bourse: BourseService,
     private readonly bottin: BottinService,
+    private readonly demandesBottin: DemandesBottinService,
+    private readonly stockage: StockageService,
     private readonly config: ConfigEnrolementService,
     private readonly ecarts: EcartsVolontairesService,
   ) {}
@@ -748,20 +768,24 @@ export class VolontairesController {
   }
 
   /* ------------------------------- Bottin de la solde ------------------------------- */
+  // Deux volets (DG, 03/12/2026) : « bottin/… » pour les volontaires, « bottin/communautaires/… »
+  // pour les communautaires. Chacun est une rubrique à part dans les droits : un compte peut
+  // n'avoir que l'un des deux, et un import ne touche jamais l'autre liste.
 
   @Roles(...ROLES_TRAITEMENT)
-  @Get('bottin')
-  moisBottin() {
-    return this.bottin.mois();
+  @Get(['bottin', 'bottin/communautaires'])
+  moisBottin(@Req() req: Request) {
+    return this.bottin.mois(voletDe(req));
   }
 
   @Roles(...ROLES_TRAITEMENT)
-  @Post('bottin/import')
+  @Post(['bottin/import', 'bottin/communautaires/import'])
   @UseInterceptors(
     FileInterceptor('fichier', { limits: { fileSize: 40 * 1024 * 1024 } }),
   )
   importerBottin(
     @Utilisateur() u: UtilisateurConnecte,
+    @Req() req: Request,
     @Query('mois') mois: string,
     @Query('essai') essai: string | undefined,
     @UploadedFile() fichier?: Express.Multer.File,
@@ -773,41 +797,163 @@ export class VolontairesController {
     return this.bottin.importer(u, fichier.buffer, fichier.originalname, {
       mois,
       essai: essai !== '0',
+      population: voletDe(req),
     });
   }
 
   @Roles('CHEF_SERVICE', 'DIRECTEUR', 'DG')
-  @Delete('bottin/:mois')
+  @Delete(['bottin/communautaires/mois/:mois', 'bottin/:mois'])
   supprimerBottin(
     @Utilisateur() u: UtilisateurConnecte,
+    @Req() req: Request,
     @Param('mois') mois: string,
   ) {
-    return this.bottin.supprimerMois(u, mois);
+    return this.bottin.supprimerMois(u, mois, voletDe(req));
   }
 
   @Roles(...ROLES_TRAITEMENT)
-  @Get('bottin/pointage')
-  pointage() {
-    return this.bottin.pointage();
+  @Get(['bottin/pointage', 'bottin/communautaires/pointage'])
+  pointage(@Req() req: Request) {
+    return this.bottin.pointage(voletDe(req));
   }
 
-  @Roles('CHEF_SERVICE', 'DIRECTEUR', 'DG')
-  @Post('bottin/sortie')
+  /** Un bottin importé revu : ses fichiers, chaque personne lue et la suite donnée. */
+  @Roles(...ROLES_TRAITEMENT)
+  @Get(['bottin/mois/:mois', 'bottin/communautaires/mois/:mois'])
+  detailBottin(@Req() req: Request, @Param('mois') mois: string) {
+    return this.bottin.detailMois(mois, voletDe(req));
+  }
+
+  /** Le fichier de la Solde tel qu'il a été déposé. */
+  @Roles(...ROLES_TRAITEMENT)
+  @Get(['bottin/fichiers/:id', 'bottin/communautaires/fichiers/:id'])
+  async fichierBottin(
+    @Req() req: Request,
+    @Param('id', ParseIntPipe) id: number,
+    @Res() res: Response,
+  ) {
+    const f = await this.bottin.fichierImport(id, voletDe(req));
+    await this.stockage.servir(res, 'justificatifs', f.fichier!, {
+      nomAffiche: f.nomFichier,
+    });
+  }
+
+  /** Sorties cochées : des demandes à valider par le contrôle, pas encore des sorties. */
+  @Roles('CHEF_SERVICE', 'DIRECTEUR', 'BUREAU_ETUDES', 'DG')
+  @Post(['bottin/sortie', 'bottin/communautaires/sortie'])
   sortirPointes(
     @Utilisateur() u: UtilisateurConnecte,
-    @Body() dto: { choix: { volontaireId: string; ligneId: number }[] },
+    @Req() req: Request,
+    @Body()
+    dto: {
+      choix: { volontaireId: string; ligneId: number; statut?: string }[];
+    },
   ) {
-    return this.bottin.sortir(u, dto?.choix);
+    return this.demandesBottin.demanderSorties(u, dto?.choix, voletDe(req));
   }
 
   @Roles(...ROLES_TRAITEMENT)
-  @Post('bottin/ecart/:id')
+  @Post(['bottin/ecart/:id', 'bottin/communautaires/ecart/:id'])
   ecarterBottin(
     @Utilisateur() u: UtilisateurConnecte,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: { note: string },
   ) {
     return this.bottin.ecarter(u, id, dto?.note);
+  }
+
+  /** Ajout d'un volontaire (jamais d'un communautaire), photos de présence et de prise de service facultatives. */
+  @Roles('CHEF_SERVICE', 'DIRECTEUR', 'BUREAU_ETUDES', 'DG')
+  @Post('bottin/ajout')
+  @UseInterceptors(
+    FileFieldsInterceptor(
+      [
+        { name: 'presence', maxCount: 1 },
+        { name: 'priseService', maxCount: 1 },
+      ],
+      {
+        limits: { fileSize: 10 * 1024 * 1024 },
+        fileFilter: (_req, f, cb) =>
+          cb(null, /\.(pdf|jpe?g|png|webp|heic)$/i.test(f.originalname)),
+      },
+    ),
+  )
+  demanderAjout(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Body() dto: AjoutVolontaire,
+    @UploadedFiles()
+    photos: {
+      presence?: Express.Multer.File[];
+      priseService?: Express.Multer.File[];
+    } = {},
+  ) {
+    return this.demandesBottin.demanderAjout(u, dto ?? {}, {
+      presence: photos?.presence?.[0],
+      priseService: photos?.priseService?.[0],
+    });
+  }
+
+  @Roles(...ROLES_TRAITEMENT)
+  @Get(['bottin/demandes', 'bottin/communautaires/demandes'])
+  demandesDuBottin(@Utilisateur() u: UtilisateurConnecte, @Req() req: Request) {
+    return this.demandesBottin.liste(u, voletDe(req));
+  }
+
+  @Roles(...ROLES_CONTROLE)
+  @Post(['bottin/demandes/decision', 'bottin/communautaires/demandes/decision'])
+  deciderDemandes(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Req() req: Request,
+    @Body() dto: { ids?: number[]; decision?: string; note?: string },
+  ) {
+    return this.demandesBottin.decider(u, voletDe(req), dto ?? {});
+  }
+
+  @Roles(...ROLES_TRAITEMENT)
+  @Delete(['bottin/demandes/:id', 'bottin/communautaires/demandes/:id'])
+  retirerDemande(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.demandesBottin.retirer(u, id);
+  }
+
+  @Roles(...ROLES_TRAITEMENT)
+  @Get([
+    'bottin/demandes/:id/photo/:quoi',
+    'bottin/communautaires/demandes/:id/photo/:quoi',
+  ])
+  async photoDemande(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('quoi') quoi: string,
+    @Res() res: Response,
+  ) {
+    const nom = await this.demandesBottin.photo(id, quoi);
+    await this.stockage.servir(res, 'justificatifs', nom);
+  }
+
+  /** Ajoutés, sortis par le bottin ou payés aujourd'hui : à l'écran (JSON) ou en Excel (?format=xlsx). */
+  @Roles(...ROLES_TRAITEMENT)
+  @Get(['bottin/listes/:liste', 'bottin/communautaires/listes/:liste'])
+  async listeBottin(
+    @Req() req: Request,
+    @Param('liste') liste: string,
+    @Query('format') format: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const nom = nomListe(liste);
+    if (format !== 'xlsx')
+      return this.demandesBottin.listeImprimable(nom, voletDe(req));
+    const f = await this.demandesBottin.listeExcel(nom, voletDe(req));
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(f.nom)}`,
+    );
+    return new StreamableFile(f.contenu);
   }
 
   /* ------------------------------- Bourse ------------------------------- */

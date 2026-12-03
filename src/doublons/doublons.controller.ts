@@ -45,6 +45,8 @@ export class DoublonsController {
     @Param('base') base: string,
     @Query('page') page?: string,
     @Query('campagne') campagne?: string,
+    /** Personnel : « differentes » = même nom, date de naissance différente. */
+    @Query('dates') dates?: string,
   ) {
     // (compte de saisie seule : il ne tranche rien, il ne voit pas les paires à trancher)
     if (saisieSeule(u)) throw new ForbiddenException(MESSAGE_SAISIE_SEULE);
@@ -53,6 +55,7 @@ export class DoublonsController {
       Math.max(1, Number(page) || 1),
       20,
       Number(campagne) || undefined,
+      dates === 'differentes',
     );
   }
 

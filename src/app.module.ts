@@ -136,6 +136,7 @@ import { DoublonsController } from './doublons/doublons.controller';
 import { RattachementService } from './rattachement/rattachement.service';
 import { RattachementController } from './rattachement/rattachement.controller';
 import { BottinService } from './enrolement/bottin.service';
+import { DemandesBottinService } from './enrolement/bottin-demandes.service';
 import { RetardsEchelonsService } from './recensement/retards-echelons.service';
 import { ImportStructuresService } from './circuit/structures-import.service';
 import { RecommandationsController } from './recommandations/recommandations.controller';
@@ -270,6 +271,7 @@ import { ReferentielsService } from './referentiels/referentiels.service';
     NomsEcolesService,
     NomEcoleSubscriber,
     BottinService,
+    DemandesBottinService,
     RegularisationsService,
     MiseEnRouteService,
     PilotageEnrolementService,
