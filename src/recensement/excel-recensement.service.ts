@@ -863,6 +863,13 @@ export class ExcelRecensementService {
           continue;
         }
         a.donnees = { ...a.donnees, ...x.donnees };
+        // Fiche déjà rattachée à une structure : son département reste celui de la structure (un
+        // fichier de recrutement donne le département d'affectation d'alors ; choix de l'utilisateur, 03/12/2026)
+        const depStructure = structures.find(
+          (s) => s.id === (x.structureId ?? a.structureId),
+        )?.departementId;
+        const codeDep = depStructure && deps.parId.get(depStructure)?.code;
+        if (codeDep) a.donnees.DEPARTEMENT = codeDep;
         if (x.statut && x.statut !== a.statut) {
           a.parcours = [...parcoursDe(a), etape(x.statut, u.nom)];
           a.statut = x.statut;
