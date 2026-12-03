@@ -5,9 +5,9 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import ExcelJS from 'exceljs';
 import { In, Repository } from 'typeorm';
 import { ROLES_CONTROLE, type UtilisateurConnecte } from '../auth/auth';
+import { montantArrete } from '../common/lettres';
 import { moisEnClair } from '../common/mois';
 import { motsDuNom, ressemblance } from '../common/ressemblance';
 import { StockageService } from '../common/stockage';
@@ -23,8 +23,15 @@ import {
   Volontaire,
 } from '../entities';
 import { BottinService, type Population, volet } from './bottin.service';
+import {
+  type ClasseurModele,
+  classeurModele,
+  departementDe,
+  type FeuilleModele,
+  type LigneListeModele,
+  type LigneRetraitModele,
+} from './classeur-bourse-modele';
 import { ConfigEnrolementService } from './configuration';
-import { GENERE_PAR } from './export-volontaires';
 import { VolontairesService } from './volontaires.service';
 
 /**
@@ -800,67 +807,467 @@ export class DemandesBottinService {
     };
   }
 
-  /** La même liste en Excel (sans volets figés). */
-  async listeExcel(nom: NomListe, population: Population) {
-    const l = await this.listeImprimable(nom, population);
-    const wb = new ExcelJS.Workbook();
-    wb.creator = 'SIGRHAS-MEPPSA';
-    const ws = wb.addWorksheet('Liste', {
-      pageSetup: {
-        orientation: 'landscape',
-        paperSize: 9,
-        fitToPage: true,
-        fitToWidth: 1,
-        fitToHeight: 0,
-        printTitlesRow: '4:4',
+  /* ---------------------- Classeur au modèle de la bourse ---------------------- */
+
+  /**
+   * Les cycles comme dans « Bourse Octobre 2026 Final.xlsx » : « 1-Préscolaire »… « 6-Lycée », et les
+   * blocs par montant (« CYCLES : PRESCOLAIRE-PRIMAIRE-DEMA-ADM. SCOLAIRE », « CYCLE : COLLEGE »…).
+   */
+  private cyclesDuModele(population: Population) {
+    const NUMEROS: Record<string, string> = {
+      PRESCOLAIRE: '1-Préscolaire',
+      PRIMAIRE: '2-Primaire',
+      BEAUX_ARTS: '3-Beaux-Arts/DEMA',
+      ADMINISTRATION: '4-Adm. scolaire',
+      COLLEGE: '5-Collège',
+      LYCEE: '6-Lycée',
+    };
+    const cats = this.config.categoriesDe(population);
+    const montants = [...new Set(cats.map((c) => c.bourse))].sort(
+      (a, b) => a - b,
+    );
+    const sansAccent = (s: string) =>
+      s.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
+    const groupes = montants.map((m) => {
+      const codes = cats.filter((c) => c.bourse === m).map((c) => c.code);
+      const de = (liste: string[]) => codes.every((c) => liste.includes(c));
+      if (population === 'VOLONTAIRE' && de(['COLLEGE']))
+        return { montant: m, titre: 'CYCLE : COLLEGE', recap: 'Collège' };
+      if (population === 'VOLONTAIRE' && de(['LYCEE']))
+        return { montant: m, titre: 'CYCLE : LYCEE', recap: 'Lycée' };
+      if (
+        population === 'VOLONTAIRE' &&
+        de(['PRESCOLAIRE', 'PRIMAIRE', 'BEAUX_ARTS', 'ADMINISTRATION'])
+      )
+        return {
+          montant: m,
+          titre: 'CYCLES : PRESCOLAIRE-PRIMAIRE-DEMA-ADM. SCOLAIRE',
+          recap: 'Préscolaire-Primaire-Adm. scolaire-DEMA',
+        };
+      const libs = cats.filter((c) => c.bourse === m).map((c) => c.libelle);
+      return {
+        montant: m,
+        titre: `${libs.length > 1 ? 'CYCLES' : 'CYCLE'} : ${sansAccent(libs.join('-'))}`,
+        recap: libs.join('-'),
+      };
+    });
+    const parCode = new Map(
+      cats.map((c, i) => [
+        c.code,
+        {
+          rang: i,
+          libelle:
+            population === 'VOLONTAIRE' && NUMEROS[c.code]
+              ? NUMEROS[c.code]
+              : `${i + 1}-${c.libelle}`,
+          montant: c.bourse,
+          groupe: montants.indexOf(c.bourse),
+        },
+      ]),
+    );
+    const de = (code: string | null | undefined) =>
+      (code ? parCode.get(code) : null) ?? {
+        rang: 99,
+        libelle: '',
+        montant: 0,
+        groupe: -1,
+      };
+    return { groupes, de, sansAccent };
+  }
+
+  /** Les mots du modèle selon le volet, le mois et la signature. */
+  private async cadreDuModele(population: Population) {
+    const vol = population === 'VOLONTAIRE';
+    const aujourdhui = new Date().toLocaleDateString('fr-CA', {
+      timeZone: 'Africa/Brazzaville',
+    });
+    const mois = aujourdhui.slice(0, 7);
+    const { sansAccent } = this.cyclesDuModele(population);
+    const enClair = moisEnClair(mois);
+    const Mois = enClair.charAt(0).toUpperCase() + enClair.slice(1);
+    const deps = (await this.deps.find()).sort((a, b) =>
+      a.nom.localeCompare(b.nom, 'fr'),
+    );
+    const c = this.config.get();
+    return {
+      vol,
+      mois,
+      Mois,
+      annee: mois.slice(0, 4),
+      date: aujourdhui.split('-').reverse().join('-'),
+      deps,
+      nomDep: new Map(deps.map((d) => [d.id, d.nom])),
+      titre: vol
+        ? 'BOURSES DES ENSEIGNANTS VOLONTAIRES'
+        : 'PAIEMENT DES ENSEIGNANTS COMMUNAUTAIRES',
+      periode: ` PERIODE : ${sansAccent(enClair)} (1 MOIS) `,
+      gauche: `${vol ? 'Bourses des enseignants volontaires' : 'Paiement des enseignants communautaires'}/${Mois}`,
+      qui: vol ? 'VOLONTAIRES' : 'COMMUNAUTAIRES',
+      signature: {
+        titre: c.signatairePaiementTitre,
+        nom: c.signatairePaiementNom,
       },
-      headerFooter: { oddFooter: `&L&7${GENERE_PAR}&R&8Page &P sur &N` },
-    });
-    const n = l.colonnes.length + 1;
-    ws.mergeCells(1, 1, 1, n);
-    ws.getCell(1, 1).value = l.titre.toUpperCase();
-    ws.getCell(1, 1).font = {
-      bold: true,
-      size: 14,
-      color: { argb: 'FF07311D' },
     };
-    ws.getCell(1, 1).alignment = { horizontal: 'center' };
-    ws.mergeCells(2, 1, 2, n);
-    ws.getCell(2, 1).value =
-      `${l.lignes.length} personne(s) · Édité le ${new Date().toLocaleDateString('fr-FR', { timeZone: 'Africa/Brazzaville' })}`;
-    ws.getCell(2, 1).font = {
-      italic: true,
-      size: 9,
-      color: { argb: 'FF71717A' },
-    };
-    ws.getCell(2, 1).alignment = { horizontal: 'center' };
-    const entete = ws.getRow(4);
-    ['N°', ...l.colonnes.map((c) => c.titre)].forEach((t, i) => {
-      const c = entete.getCell(i + 1);
-      c.value = t;
-      c.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
-      c.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FF007F39' },
-      };
-      c.alignment = {
-        vertical: 'middle',
-        horizontal: 'center',
-        wrapText: true,
-      };
+  }
+
+  /** Le classeur d'une liste (ajoutés, sortis, payés), au modèle de la bourse. */
+  async classeurListe(
+    nom: NomListe,
+    population: Population,
+  ): Promise<ClasseurModele> {
+    if (nom === 'sortis') return this.classeurRetraits(population, null);
+    if (nom === 'ajoutes') return this.classeurAjoutes(population);
+    return this.classeurPayes(population);
+  }
+
+  /** Volontaires payés aujourd'hui : liste générale, une feuille par département, RECAP. */
+  private async classeurPayes(population: Population): Promise<ClasseurModele> {
+    const k = await this.cadreDuModele(population);
+    const { groupes, de } = this.cyclesDuModele(population);
+    const rangDep = new Map(k.deps.map((d, i) => [d.id, i]));
+    const vols = (
+      await this.volontaires.find({ where: { population, statut: 'EN_POSTE' } })
+    ).sort(
+      (a, b) =>
+        (rangDep.get(a.departementId ?? 0) ?? 99) -
+          (rangDep.get(b.departementId ?? 0) ?? 99) ||
+        de(a.categorie).rang - de(b.categorie).rang ||
+        a.nomComplet.localeCompare(b.nomComplet, 'fr'),
+    );
+    const ligne = (v: Volontaire): LigneListeModele => ({
+      nom: v.nomComplet,
+      cycle: de(v.categorie).libelle || texte(v.categorie),
+      departement: v.departementId
+        ? (k.nomDep.get(v.departementId) ?? '')
+        : texte(v.departementBrut),
+      etablissement: texte(v.etablissement),
+      vague: texte(v.vague),
+      montant: de(v.categorie).montant,
+      telephone: texte(v.telephone),
+      obs: texte(v.observation),
     });
-    entete.height = 30;
-    ws.getColumn(1).width = 6;
-    l.colonnes.forEach((c, i) => (ws.getColumn(i + 2).width = c.largeur));
-    l.lignes.forEach((x, i) => {
-      const r = ws.addRow([i + 1, ...x]);
-      r.alignment = { vertical: 'top', wrapText: true };
-      r.font = { size: 10 };
+    const feuilles: FeuilleModele[] = [
+      {
+        type: 'LISTE',
+        nom: 'Liste générale',
+        entete: 'CABINET',
+        titre: k.titre,
+        periode: k.periode,
+        sousTitre: `LISTE GENERALE / EFF : ${vols.length}`,
+        blocs: [{ titre: null, lignes: vols.map(ligne) }],
+        signature: false,
+        pied: null,
+      },
+    ];
+    // Une feuille par département (« 1-Bouenza »…), un bloc par cycle ; ceux sans département à la fin
+    const parDep = [
+      ...k.deps.map((d, i) => ({
+        feuille: `${i + 1}-${d.nom}`,
+        nom: d.nom,
+        vols: vols.filter((v) => v.departementId === d.id),
+      })),
+      {
+        feuille: 'Département non renseigné',
+        nom: 'Département non renseigné',
+        vols: vols.filter(
+          (v) => !v.departementId || !rangDep.has(v.departementId),
+        ),
+      },
+    ];
+    for (const d of parDep) {
+      if (!d.vols.length) continue;
+      const blocs = [
+        ...groupes.map((g, gi) => ({
+          titre: g.titre,
+          vols: d.vols.filter((v) => de(v.categorie).groupe === gi),
+        })),
+        {
+          titre: 'CYCLE NON RENSEIGNE',
+          vols: d.vols.filter((v) => de(v.categorie).groupe < 0),
+        },
+      ]
+        .filter((b) => b.vols.length)
+        .map((b) => ({
+          titre: `${b.titre} (${b.vols.length})`,
+          lignes: b.vols.map(ligne),
+        }));
+      feuilles.push({
+        type: 'LISTE',
+        nom: d.feuille,
+        entete: 'DGRHAS',
+        titre: k.titre,
+        periode: k.periode,
+        sousTitre: null,
+        blocs,
+        signature: true,
+        pied: {
+          gauche: k.gauche,
+          droite: `${departementDe(d.nom)}/MEPPSA ${k.annee}`,
+        },
+      });
+    }
+    const recap = parDep
+      .filter((d) => d.feuille !== 'Département non renseigné' || d.vols.length)
+      .map((d) => ({
+        nom: d.nom,
+        cycles: groupes.map((g, gi) => ({
+          libelle: g.recap,
+          effectif: d.vols.filter((v) => de(v.categorie).groupe === gi).length,
+          montant: g.montant,
+        })),
+      }));
+    const total = recap
+      .flatMap((d) => d.cycles)
+      .reduce((s, c) => s + c.effectif * c.montant, 0);
+    feuilles.push({
+      type: 'RECAP',
+      nom: 'RECAP',
+      titre: k.titre,
+      periode: k.periode.trim() + ' ',
+      departements: recap,
+      arrete: `ARRETE LE PRESENT RECAPITULATIF A LA SOMME DE : ${montantArrete(total)}.`,
+      pied: { gauche: k.gauche, droite: `MEPPSA ${k.annee}` },
     });
     return {
-      nom: `${l.titre}.xlsx`,
-      contenu: Buffer.from(await wb.xlsx.writeBuffer()),
+      nomFichier: `Bourse ${k.Mois} - ${k.vol ? 'volontaires' : 'communautaires'} payés au ${k.date}`,
+      feuilles,
+      signature: k.signature,
+    };
+  }
+
+  /**
+   * Les retraits par le pointage du bottin, au format de la feuille RETRAITS : tous, ou ceux d'un
+   * bottin (mois du premier salaire). Les sorties à valider et les refusées suivent, chacune sur
+   * sa feuille. « Nombre de mois » : mois de bourse payés (états validés) depuis le premier salaire.
+   */
+  async classeurRetraits(
+    population: Population,
+    mois: string | null,
+  ): Promise<ClasseurModele> {
+    const k = await this.cadreDuModele(population);
+    const { de } = this.cyclesDuModele(population);
+    const ds = (
+      await this.demandes.find({
+        where: { type: 'SORTIE', population },
+        order: { faiteLe: 'ASC', id: 'ASC' },
+      })
+    ).filter((d) => !mois || texte(d.donnees.mois) === mois);
+    // Sorties faites avant le contrôle des demandes (pointages d'avant le 03/12/2026)
+    const avant = (
+      await this.volontaires.query<{ id: string; dateSortie: string | null }[]>(
+        `SELECT v.id, v."dateSortie"::text AS "dateSortie"
+           FROM volontaire v
+           JOIN LATERAL (SELECT * FROM mouvement_volontaire m WHERE m."volontaireId" = v.id AND m.type = 'SORTIE'
+                          ORDER BY m."creeLe" DESC, m.id DESC LIMIT 1) m ON true
+          WHERE v.population = $1 AND v.statut = 'SORTI' AND v."motifSortie" = 'RECRUTE_FP'
+            AND m.details->>'observation' LIKE 'Premier salaire au bottin%'
+            AND NOT EXISTS (SELECT 1 FROM demande_bottin d WHERE d."volontaireId" = v.id AND d.type = 'SORTIE')`,
+        [population],
+      )
+    ).filter((v) => !mois || v.dateSortie?.slice(0, 7) === mois);
+    const ids = [
+      ...new Set([
+        ...ds.map((d) => d.volontaireId).filter((x): x is string => !!x),
+        ...avant.map((v) => v.id),
+      ]),
+    ];
+    const vols = new Map(
+      (ids.length
+        ? await this.volontaires.find({ where: { id: In(ids) } })
+        : []
+      ).map((v) => [v.id, v]),
+    );
+    const premier = new Map<string, string>([
+      ...ds
+        .filter((d) => d.volontaireId)
+        .map((d): [string, string] => [d.volontaireId!, texte(d.donnees.mois)]),
+      ...avant.map((v): [string, string] => [
+        v.id,
+        (v.dateSortie ?? '').slice(0, 7),
+      ]),
+    ]);
+    // Mois de bourse payés depuis le premier salaire (états de bourse validés)
+    const payes = new Map<string, number>();
+    if (ids.length)
+      for (const r of await this.volontaires.query<
+        { id: string; du: string | null; n: number }[]
+      >(
+        `SELECT l."volontaireId" AS id, e.mois AS du, sum(l.mois)::int AS n
+           FROM ligne_bourse l JOIN etat_bourse e ON e.id = l."etatId"
+          WHERE e.statut = 'VALIDE' AND l."volontaireId" = ANY($1)
+          GROUP BY 1, 2`,
+        [ids],
+      ))
+        if (r.du && r.du >= (premier.get(r.id) ?? '9999'))
+          payes.set(r.id, (payes.get(r.id) ?? 0) + r.n);
+    const dateDe = (m: string) =>
+      /^\d{4}-\d{2}$/.test(m) ? `01/${m.slice(5, 7)}/${m.slice(0, 4)}` : '';
+    const ligne = (
+      id: string | null,
+      nom: string,
+      depSecours: string,
+      obs: string,
+    ): LigneRetraitModele => {
+      const v = id ? vols.get(id) : undefined;
+      const c = de(v?.categorie);
+      return {
+        nom,
+        cycle: c.libelle,
+        departement:
+          (v?.departementId ? k.nomDep.get(v.departementId) : null) ??
+          depSecours,
+        montant: c.montant,
+        mois: id ? (payes.get(id) ?? 0) : 0,
+        obs,
+        date: dateDe(id ? (premier.get(id) ?? '') : ''),
+      };
+    };
+    const retires = [
+      ...avant.map((a) =>
+        ligne(a.id, vols.get(a.id)?.nomComplet ?? '', '', 'SALARIE'),
+      ),
+      ...ds
+        .filter((d) => d.etat === 'VALIDEE')
+        .map((d) =>
+          ligne(
+            d.volontaireId,
+            d.nomComplet,
+            texte(d.donnees.departement),
+            'SALARIE',
+          ),
+        ),
+    ];
+    const qui = k.vol ? 'VOLONTAIRES' : 'COMMUNAUTAIRES';
+    const pied = {
+      gauche: `Liste des enseignants ${k.vol ? 'volontaires' : 'communautaires'} retirés`,
+      droite: `MEPPSA/${k.annee}`,
+    };
+    const sous = mois
+      ? `BOTTIN DE LA SOLDE : ${this.cyclesDuModele(population).sansAccent(moisEnClair(mois))} (PREMIER SALAIRE)`
+      : 'RETIRES PAR LE POINTAGE DU BOTTIN DE LA SOLDE';
+    const feuilles: FeuilleModele[] = [
+      {
+        type: 'RETRAITS',
+        nom: 'RETRAITS',
+        titre: `LISTE DES ENSEIGNANTS ${qui} RETIRES`,
+        sousTitre: sous,
+        lignes: retires,
+        pied,
+      },
+    ];
+    const enAttente = ds.filter((d) => d.etat === 'A_CONTROLER');
+    if (enAttente.length)
+      feuilles.push({
+        type: 'RETRAITS',
+        nom: 'A VALIDER',
+        titre: `LISTE DES ENSEIGNANTS ${qui} A RETIRER (SORTIES A VALIDER)`,
+        sousTitre: sous,
+        lignes: enAttente.map((d) =>
+          ligne(
+            d.volontaireId,
+            d.nomComplet,
+            texte(d.donnees.departement),
+            'A VALIDER',
+          ),
+        ),
+        pied,
+      });
+    const refusees = ds.filter((d) => d.etat === 'REJETEE');
+    if (refusees.length)
+      feuilles.push({
+        type: 'RETRAITS',
+        nom: 'REFUSEES',
+        titre: `SORTIES REFUSEES PAR LE CONTROLE (${qui} NON RETIRES)`,
+        sousTitre: sous,
+        lignes: refusees.map((d) =>
+          ligne(
+            d.volontaireId,
+            d.nomComplet,
+            texte(d.donnees.departement),
+            `REFUSEE${d.note ? ` : ${d.note}` : ''}`,
+          ),
+        ),
+        pied,
+      });
+    return {
+      nomFichier: mois
+        ? `Bottin ${moisEnClair(mois)} - retraits ${k.vol ? 'des volontaires' : 'des communautaires'}`
+        : `Retraits par le bottin - ${k.vol ? 'volontaires' : 'communautaires'} au ${k.date}`,
+      feuilles,
+      signature: k.signature,
+    };
+  }
+
+  /** Les volontaires ajoutés : au format de la liste générale, un bloc par état de la demande. */
+  private async classeurAjoutes(
+    population: Population,
+  ): Promise<ClasseurModele> {
+    const k = await this.cadreDuModele(population);
+    const { de } = this.cyclesDuModele(population);
+    const ds = await this.demandes.find({
+      where: { type: 'AJOUT', population },
+      order: { faiteLe: 'ASC', id: 'ASC' },
+    });
+    const ligne = (d: DemandeBottin, obs: string): LigneListeModele => {
+      const x = d.donnees;
+      const c = de(texte(x.categorie));
+      return {
+        nom: d.nomComplet,
+        cycle: c.libelle,
+        departement: texte(x.departement),
+        etablissement: texte(x.etablissement),
+        vague: '',
+        montant: c.montant,
+        telephone: texte(x.telephone),
+        obs,
+      };
+    };
+    const blocs = [
+      {
+        titre: 'AJOUTS VALIDES',
+        lignes: ds
+          .filter((d) => d.etat === 'VALIDEE')
+          .map((d) => ligne(d, `Ajouté le ${quand(d.controleLe)}`)),
+      },
+      {
+        titre: 'AJOUTS A VALIDER',
+        lignes: ds
+          .filter((d) => d.etat === 'A_CONTROLER')
+          .map((d) => ligne(d, `Demandé le ${quand(d.faiteLe)}`)),
+      },
+      {
+        titre: 'AJOUTS REFUSES',
+        lignes: ds
+          .filter((d) => d.etat === 'REJETEE')
+          .map((d) => ligne(d, `Refusé${d.note ? ` : ${d.note}` : ''}`)),
+      },
+    ]
+      .filter((b) => b.lignes.length)
+      .map((b) => ({ ...b, titre: `${b.titre} (${b.lignes.length})` }));
+    return {
+      nomFichier: `${k.vol ? 'Volontaires' : 'Communautaires'} ajoutés au bottin - ${k.date}`,
+      feuilles: [
+        {
+          type: 'LISTE',
+          nom: 'Ajoutés',
+          entete: 'CABINET',
+          titre: k.titre,
+          periode: ` AJOUTES PAR LE POINTAGE DU BOTTIN AU ${k.date.replace(/-/g, '/')} `,
+          sousTitre: `${k.qui} AJOUTES / EFF : ${ds.filter((d) => d.etat === 'VALIDEE').length}`,
+          blocs: blocs.length ? blocs : [{ titre: null, lignes: [] }],
+          signature: false,
+          pied: null,
+        },
+      ],
+      signature: k.signature,
+    };
+  }
+
+  /** Le classeur Excel au modèle de la bourse. */
+  async excelModele(doc: ClasseurModele) {
+    return {
+      nom: `${doc.nomFichier}.xlsx`,
+      contenu: await classeurModele(doc),
     };
   }
 }

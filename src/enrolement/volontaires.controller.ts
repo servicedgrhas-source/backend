@@ -820,8 +820,29 @@ export class VolontairesController {
   /** Un bottin importé revu : ses fichiers, chaque personne lue et la suite donnée. */
   @Roles(...ROLES_TRAITEMENT)
   @Get(['bottin/mois/:mois', 'bottin/communautaires/mois/:mois'])
-  detailBottin(@Req() req: Request, @Param('mois') mois: string) {
-    return this.bottin.detailMois(mois, voletDe(req));
+  async detailBottin(
+    @Req() req: Request,
+    @Param('mois') mois: string,
+    @Query('format') format: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (format !== 'xlsx' && format !== 'modele')
+      return this.bottin.detailMois(mois, voletDe(req));
+    if (!/^\d{4}-\d{2}$/.test(mois))
+      throw new BadRequestException('Mois du bottin invalide.');
+    // Ce qu'a donné ce bottin, au modèle de la bourse : RETRAITS, puis à valider et refusées
+    const doc = await this.demandesBottin.classeurRetraits(voletDe(req), mois);
+    if (format === 'modele') return doc;
+    const f = await this.demandesBottin.excelModele(doc);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(f.nom)}`,
+    );
+    return new StreamableFile(f.contenu);
   }
 
   /** Le fichier de la Solde tel qu'il a été déposé. */
@@ -952,9 +973,13 @@ export class VolontairesController {
     @Res({ passthrough: true }) res: Response,
   ) {
     const nom = nomListe(liste);
-    if (format !== 'xlsx')
+    if (format !== 'xlsx' && format !== 'modele')
       return this.demandesBottin.listeImprimable(nom, voletDe(req));
-    const f = await this.demandesBottin.listeExcel(nom, voletDe(req));
+    // Au modèle de la bourse (« Bourse Octobre 2026 Final.xlsx ») : le document pour l'impression,
+    // ou le classeur Excel
+    const doc = await this.demandesBottin.classeurListe(nom, voletDe(req));
+    if (format === 'modele') return doc;
+    const f = await this.demandesBottin.excelModele(doc);
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
