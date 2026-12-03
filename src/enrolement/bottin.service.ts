@@ -560,7 +560,7 @@ export class BottinService {
       (
         await this.lignes.query<{ volontaireId: string }[]>(
           `SELECT "volontaireId" FROM demande_bottin
-            WHERE type = 'SORTIE' AND etat = 'A_CONTROLER' AND "volontaireId" IS NOT NULL`,
+            WHERE type IN ('SORTIE', 'RETRAIT') AND etat = 'A_CONTROLER' AND "volontaireId" IS NOT NULL`,
         )
       ).map((d) => d.volontaireId),
     );

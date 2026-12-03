@@ -1574,7 +1574,7 @@ export class ImportBottin {
 @Entity('demande_bottin')
 export class DemandeBottin {
   @PrimaryGeneratedColumn() id: number;
-  /** AJOUT ou SORTIE */
+  /** AJOUT, SORTIE (retrouvé au bottin) ou RETRAIT (déserteur, décès… avec son motif) */
   @Column({ type: 'varchar' }) type: string;
   /** VOLONTAIRE ou COMMUNAUTAIRE (un ajout : toujours VOLONTAIRE). */
   @Column({ type: 'varchar' }) population: string;

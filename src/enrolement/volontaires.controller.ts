@@ -34,6 +34,7 @@ import { DEPARTEMENTS } from '../common/referentiels';
 import { BottinService } from './bottin.service';
 import {
   DemandesBottinService,
+  filtreDe,
   nomListe,
   volet,
   type AjoutVolontaire,
@@ -831,8 +832,12 @@ export class VolontairesController {
     if (!/^\d{4}-\d{2}$/.test(mois))
       throw new BadRequestException('Mois du bottin invalide.');
     // Ce qu'a donné ce bottin, au modèle de la bourse : RETRAITS, puis à valider et refusées
-    const doc = await this.demandesBottin.classeurRetraits(voletDe(req), mois);
-    if (format === 'modele') return doc;
+    const doc = await this.demandesBottin.classeurRetraits(
+      voletDe(req),
+      mois,
+      filtreDe(req.query),
+    );
+    if (format !== 'xlsx') return doc;
     const f = await this.demandesBottin.excelModele(doc);
     res.setHeader(
       'Content-Type',
@@ -891,6 +896,43 @@ export class VolontairesController {
     @Query('naissance') naissance?: string,
   ) {
     return this.demandesBottin.connus(nom ?? '', naissance || null);
+  }
+
+  /** Volontaires en poste, cherchés par le nom, pour le formulaire de retrait. */
+  @Roles('CHEF_SERVICE', 'DIRECTEUR', 'BUREAU_ETUDES', 'DG')
+  @Get(['bottin/recherche', 'bottin/communautaires/recherche'])
+  rechercherBottin(@Req() req: Request, @Query('q') q?: string) {
+    return this.demandesBottin.rechercher(q ?? '', voletDe(req));
+  }
+
+  /** Retrait pour un autre motif que le bottin (déserteur, décès…) : une demande à valider. */
+  @Roles('CHEF_SERVICE', 'DIRECTEUR', 'BUREAU_ETUDES', 'DG')
+  @Post(['bottin/retrait', 'bottin/communautaires/retrait'])
+  @UseInterceptors(
+    FileInterceptor('piece', {
+      limits: { fileSize: 10 * 1024 * 1024 },
+      fileFilter: (_req, f, cb) =>
+        cb(null, /\.(pdf|jpe?g|png|webp|heic)$/i.test(f.originalname)),
+    }),
+  )
+  demanderRetrait(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Req() req: Request,
+    @Body()
+    dto: {
+      volontaireId?: string;
+      motif?: string;
+      date?: string;
+      explication?: string;
+    },
+    @UploadedFile() piece?: Express.Multer.File,
+  ) {
+    return this.demandesBottin.demanderRetrait(
+      u,
+      dto ?? {},
+      piece,
+      voletDe(req),
+    );
   }
 
   /** Ajout d'un volontaire (jamais d'un communautaire), photos de présence et de prise de service facultatives. */
@@ -963,7 +1005,7 @@ export class VolontairesController {
     await this.stockage.servir(res, 'justificatifs', nom);
   }
 
-  /** Ajoutés, sortis par le bottin ou payés aujourd'hui : à l'écran (JSON) ou en Excel (?format=xlsx). */
+  /** Ajoutés, retraits ou payés aujourd'hui, au modèle de la bourse, filtrés : à l'écran (JSON) ou en Excel (?format=xlsx). */
   @Roles(...ROLES_TRAITEMENT)
   @Get(['bottin/listes/:liste', 'bottin/communautaires/listes/:liste'])
   async listeBottin(
@@ -973,12 +1015,14 @@ export class VolontairesController {
     @Res({ passthrough: true }) res: Response,
   ) {
     const nom = nomListe(liste);
-    if (format !== 'xlsx' && format !== 'modele')
-      return this.demandesBottin.listeImprimable(nom, voletDe(req));
     // Au modèle de la bourse (« Bourse Octobre 2026 Final.xlsx ») : le document pour l'impression,
     // ou le classeur Excel
-    const doc = await this.demandesBottin.classeurListe(nom, voletDe(req));
-    if (format === 'modele') return doc;
+    const doc = await this.demandesBottin.classeurListe(
+      nom,
+      voletDe(req),
+      filtreDe(req.query),
+    );
+    if (format !== 'xlsx') return doc;
     const f = await this.demandesBottin.excelModele(doc);
     res.setHeader(
       'Content-Type',

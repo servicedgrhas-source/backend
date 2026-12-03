@@ -76,14 +76,34 @@ export interface AjoutVolontaire {
   forcer?: boolean | string;
 }
 
-/** Une liste à afficher, imprimer ou exporter : les mêmes colonnes partout. */
-export interface ListeBottin {
-  titre: string;
-  colonnes: { titre: string; largeur: number }[];
-  lignes: string[][];
+export type NomListe = 'ajoutes' | 'sortis' | 'payes';
+
+/** Filtres des listes à l'écran, repris tels quels par l'Excel et le PDF. */
+export interface FiltreListe {
+  departementId?: number;
+  categorie?: string;
+  motif?: string;
+  etat?: string;
+  q?: string;
+  /** À l'écran : la liste générale et le RECAP, sans les feuilles des départements. */
+  apercu?: boolean;
 }
 
-export type NomListe = 'ajoutes' | 'sortis' | 'payes';
+/** Les filtres lus dans l'adresse (?departement=&cycle=&motif=&etat=&q=&apercu=1). */
+export const filtreDe = (q: Record<string, unknown>): FiltreListe => {
+  const t = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const etat = t(q.etat);
+  return {
+    departementId: Number(t(q.departement)) || undefined,
+    categorie: t(q.cycle).slice(0, 40) || undefined,
+    motif: t(q.motif).slice(0, 40) || undefined,
+    etat: ['VALIDEE', 'A_CONTROLER', 'REJETEE'].includes(etat)
+      ? etat
+      : undefined,
+    q: t(q.q).slice(0, 80) || undefined,
+    apercu: t(q.apercu) === '1',
+  };
+};
 
 /** Une personne déjà connue quelque part, montrée pendant la saisie d'un ajout. */
 export interface PersonneConnue {
@@ -163,7 +183,7 @@ export class DemandesBottinService {
       (
         await this.demandes.find({
           where: {
-            type: 'SORTIE',
+            type: In(['SORTIE', 'RETRAIT']),
             etat: 'A_CONTROLER',
             volontaireId: In([...vols.keys()]),
           },
@@ -459,6 +479,151 @@ export class DemandesBottinService {
     return { id: d.id };
   }
 
+  /** Volontaires en poste à retirer : recherche par le nom (le formulaire de retrait). */
+  async rechercher(q: string, population: Population) {
+    const mots = normaliser(q)
+      .split(/\s+/)
+      .filter((m) => m.length >= 2);
+    if (!mots.length) return [];
+    const qb = this.volontaires
+      .createQueryBuilder('v')
+      .where('v.population = :p AND v.statut = :s', {
+        p: population,
+        s: 'EN_POSTE',
+      });
+    mots
+      .slice(0, 4)
+      .forEach((m, i) =>
+        qb.andWhere(`v.nomNormalise LIKE :m${i}`, { [`m${i}`]: `%${m}%` }),
+      );
+    const vols = await qb.orderBy('v.nomComplet').take(15).getMany();
+    if (!vols.length) return [];
+    const enAttente = new Set(
+      (
+        await this.demandes.find({
+          where: {
+            type: In(['SORTIE', 'RETRAIT']),
+            etat: 'A_CONTROLER',
+            volontaireId: In(vols.map((v) => v.id)),
+          },
+          select: { volontaireId: true },
+        })
+      ).map((d) => d.volontaireId),
+    );
+    const deps = new Map((await this.deps.find()).map((d) => [d.id, d.nom]));
+    return vols.map((v) => ({
+      id: v.id,
+      nomComplet: v.nomComplet,
+      dateNaissance: v.dateNaissance,
+      departement: v.departementId
+        ? (deps.get(v.departementId) ?? null)
+        : v.departementBrut,
+      etablissement: v.etablissement,
+      cycle: this.config.categorie(v.categorie, population)?.libelle ?? null,
+      vague: v.vague,
+      /** Une sortie ou un retrait attend déjà le contrôle. */
+      enAttente: enAttente.has(v.id),
+    }));
+  }
+
+  /**
+   * Retrait d'un volontaire pour un autre motif que le bottin (déserteur, décès, non partant…) :
+   * une demande, validée par le contrôle comme les sorties. « Retiré par la DDEPPSA » est trop
+   * vague : l'explication y est obligatoire (DGRHAS, 03/12/2026).
+   */
+  async demanderRetrait(
+    u: UtilisateurConnecte,
+    dto: {
+      volontaireId?: string;
+      motif?: string;
+      date?: string;
+      explication?: string;
+    },
+    piece: Express.Multer.File | undefined,
+    population: Population,
+  ) {
+    const v = await this.volontaires.findOne({
+      where: { id: texte(dto?.volontaireId) || undefined },
+    });
+    if (!v || !texte(dto?.volontaireId))
+      throw new BadRequestException('Choisissez le volontaire à retirer.');
+    if (v.population !== population)
+      throw new BadRequestException(`${v.nomComplet} : pas dans cette liste.`);
+    if (v.statut !== 'EN_POSTE')
+      throw new BadRequestException(
+        `${v.nomComplet} : déjà sorti du registre.`,
+      );
+    const motif = this.config.motif(texte(dto.motif));
+    if (!motif || !motif.actif || motif.code === 'RECRUTE_FP')
+      throw new BadRequestException(
+        motif?.code === 'RECRUTE_FP'
+          ? 'Un volontaire devenu fonctionnaire ou contractuel se retire par le bottin de la Solde.'
+          : 'Choisissez le motif du retrait.',
+      );
+    const date = texte(dto.date);
+    if (!DATE_RE.test(date))
+      throw new BadRequestException(
+        'Indiquez la date du retrait (départ, décès, abandon…).',
+      );
+    const explication = texte(dto.explication);
+    if (motif.code === 'RETIRE_DDEPPSA' && explication.length < 10)
+      throw new BadRequestException(
+        '« Retiré par la DDEPPSA » : expliquez pourquoi la DDEPPSA le retire (10 caractères au moins).',
+      );
+    const deja = await this.demandes.count({
+      where: {
+        type: In(['SORTIE', 'RETRAIT']),
+        etat: 'A_CONTROLER',
+        volontaireId: v.id,
+      },
+    });
+    if (deja)
+      throw new BadRequestException(
+        `${v.nomComplet} : une sortie ou un retrait attend déjà le contrôle.`,
+      );
+    const fichier = piece
+      ? await this.stockage.enregistrer('justificatifs', piece)
+      : null;
+    const dep = v.departementId
+      ? await this.deps.findOne({ where: { id: v.departementId } })
+      : null;
+    const d = await this.demandes.save(
+      this.demandes.create({
+        type: 'RETRAIT',
+        population,
+        etat: 'A_CONTROLER',
+        nomComplet: v.nomComplet,
+        volontaireId: v.id,
+        donnees: {
+          motif: motif.code,
+          motifLibelle: motif.libelle,
+          date,
+          explication: explication || null,
+          dateNaissance: v.dateNaissance,
+          departementId: v.departementId,
+          departement: dep?.nom ?? v.departementBrut ?? null,
+          etablissement: v.etablissement,
+          categorie: v.categorie,
+        },
+        // La pièce (acte de décès, rapport de la DDEPPSA…) dans la place de la première photo
+        photoPresence: fichier,
+        faiteParId: u.id,
+        faitePar: u.nom,
+      }),
+    );
+    await this.journal.log(
+      u,
+      'BOTTIN_DEMANDE_RETRAIT',
+      'demande_bottin',
+      d.id,
+      {
+        nom: v.nomComplet,
+        motif: motif.code,
+      },
+    );
+    return { id: d.id };
+  }
+
   /** Demandes d'un volet, les plus récentes d'abord. */
   async liste(u: UtilisateurConnecte, population: Population) {
     const ds = await this.demandes.find({
@@ -470,7 +635,11 @@ export class DemandesBottinService {
       ds.filter((d) => d.type === type && d.etat === 'A_CONTROLER').length;
     return {
       peutValider: DemandesBottinService.peutValider(u),
-      aValider: { SORTIE: compter('SORTIE'), AJOUT: compter('AJOUT') },
+      aValider: {
+        SORTIE: compter('SORTIE'),
+        AJOUT: compter('AJOUT'),
+        RETRAIT: compter('RETRAIT'),
+      },
       demandes: ds.map((d) => ({
         id: d.id,
         type: d.type,
@@ -560,6 +729,36 @@ export class DemandesBottinService {
               `${d.nomComplet} : ${r.erreursPar[d.volontaireId!] ?? 'sortie impossible'}`,
             );
       }
+      // Retraits (déserteur, décès…) : la sortie du registre avec le motif, la date et l'explication
+      const retraits = ds.filter((d) => d.type === 'RETRAIT' && d.volontaireId);
+      for (const d of retraits) {
+        const x = d.donnees;
+        try {
+          await this.registre.sortir(
+            u,
+            d.volontaireId!,
+            {
+              motif: texte(x.motif),
+              date: texte(x.date),
+              observation:
+                `Retrait demandé au pointage du bottin (demande n° ${d.id} de ${d.faitePar ?? '—'}, validée par ${u.nom})${x.explication ? ` : ${texte(x.explication)}` : ''}`.slice(
+                  0,
+                  1000,
+                ),
+            },
+            false,
+          );
+          await this.demandes.update(d.id, {
+            ...fin,
+            etat: 'VALIDEE',
+            note: note || null,
+          });
+          faites++;
+        } catch (e) {
+          erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
+        }
+      }
+      if (retraits.length) await this.registre.lierApresSerie();
       for (const d of ds.filter((x) => x.type === 'AJOUT').slice(0, 50)) {
         const x = d.donnees;
         try {
@@ -626,186 +825,16 @@ export class DemandesBottinService {
   /** Nom du fichier d'une photo (contrôles d'accès faits par la route). */
   async photo(id: number, quoi: string) {
     const d = await this.demandes.findOne({ where: { id } });
-    const nom = quoi === 'presence' ? d?.photoPresence : d?.photoPriseService;
+    // La pièce d'un retrait est gardée à la place de la photo de présence
+    const nom =
+      quoi === 'presence' || quoi === 'piece'
+        ? d?.photoPresence
+        : d?.photoPriseService;
     if (!d || !nom) throw new NotFoundException('Photo introuvable.');
     return nom;
   }
 
   /* ------------------------------- Listes ------------------------------- */
-
-  /** Ajoutés, sortis par le bottin, ou payés aujourd'hui : mêmes colonnes à l'écran, en Excel et en PDF. */
-  async listeImprimable(
-    nom: NomListe,
-    population: Population,
-  ): Promise<ListeBottin> {
-    const vol = population === 'VOLONTAIRE';
-    const cycle = (code: unknown) =>
-      this.config.categorie(texte(code), population)?.libelle ?? texte(code);
-    const deps = new Map((await this.deps.find()).map((d) => [d.id, d.nom]));
-    const qui = (d: DemandeBottin) =>
-      [d.faitePar, quand(d.faiteLe)].filter(Boolean).join(', le ');
-    const controle = (d: DemandeBottin) =>
-      d.controlePar
-        ? `${d.controlePar}, le ${quand(d.controleLe)}${d.note ? ` : ${d.note}` : ''}`
-        : '';
-
-    if (nom === 'ajoutes') {
-      const ds = await this.demandes.find({
-        where: { type: 'AJOUT', population },
-        order: { faiteLe: 'ASC', id: 'ASC' },
-      });
-      return {
-        titre: `Volontaires ajoutés au pointage du bottin`,
-        colonnes: [
-          { titre: 'Noms et prénoms', largeur: 24 },
-          { titre: 'Sexe', largeur: 6 },
-          { titre: 'Date et lieu de naissance', largeur: 18 },
-          { titre: 'Diplôme', largeur: 12 },
-          { titre: 'Cycle', largeur: 14 },
-          { titre: 'Département', largeur: 14 },
-          { titre: 'Établissement', largeur: 22 },
-          { titre: 'Téléphone', largeur: 13 },
-          { titre: 'Prise de service', largeur: 12 },
-          { titre: 'Demandé par', largeur: 18 },
-          { titre: 'État', largeur: 10 },
-          { titre: 'Contrôle', largeur: 22 },
-        ],
-        lignes: ds.map((d) => {
-          const x = d.donnees;
-          return [
-            d.nomComplet,
-            texte(x.genre),
-            [dateFr(x.dateNaissance), texte(x.lieuNaissance)]
-              .filter(Boolean)
-              .join(' à '),
-            texte(x.diplome),
-            cycle(x.categorie),
-            texte(x.departement),
-            texte(x.etablissement),
-            texte(x.telephone),
-            dateFr(x.datePriseService),
-            qui(d),
-            ETATS_DEMANDE[d.etat] ?? d.etat,
-            controle(d),
-          ];
-        }),
-      };
-    }
-
-    if (nom === 'sortis') {
-      const ds = await this.demandes.find({
-        where: { type: 'SORTIE', population },
-        order: { faiteLe: 'ASC', id: 'ASC' },
-      });
-      const lignes = ds.map((d) => {
-        const x = d.donnees;
-        return [
-          d.nomComplet,
-          dateFr(x.dateNaissance),
-          texte(x.departement),
-          texte(x.etablissement),
-          texte(x.matricule),
-          x.mois ? moisEnClair(texte(x.mois)) : '',
-          d.statut === 'CONTRACTUEL' ? 'Contractuel' : 'Fonctionnaire',
-          qui(d),
-          ETATS_DEMANDE[d.etat] ?? d.etat,
-          controle(d),
-        ];
-      });
-      // Sorties faites avant le contrôle (pointages d'avant le 03/12/2026) : déjà dans le registre
-      const avant = await this.volontaires.query<
-        {
-          nomComplet: string;
-          dateNaissance: string | null;
-          departementId: number | null;
-          etablissement: string | null;
-          dateSortie: string | null;
-          observation: string | null;
-          par: string | null;
-          le: Date;
-          statut: string | null;
-          matricule: string | null;
-        }[]
-      >(
-        `SELECT v."nomComplet", v."dateNaissance"::text AS "dateNaissance", v."departementId", v.etablissement,
-                v."dateSortie"::text AS "dateSortie", m.details->>'observation' AS observation, m.par, m."creeLe" AS le,
-                a.statut, a.matricule
-           FROM volontaire v
-           JOIN LATERAL (SELECT * FROM mouvement_volontaire m WHERE m."volontaireId" = v.id AND m.type = 'SORTIE'
-                          ORDER BY m."creeLe" DESC, m.id DESC LIMIT 1) m ON true
-           LEFT JOIN agent_recense a ON a."volontaireId" = v.id
-          WHERE v.population = $1 AND v.statut = 'SORTI' AND v."motifSortie" = 'RECRUTE_FP'
-            AND m.details->>'observation' LIKE 'Premier salaire au bottin%'
-            AND NOT EXISTS (SELECT 1 FROM demande_bottin d WHERE d."volontaireId" = v.id AND d.type = 'SORTIE')
-          ORDER BY m."creeLe", v."nomComplet"`,
-        [population],
-      );
-      return {
-        titre: `${vol ? 'Volontaires' : 'Communautaires'} sortis par le pointage du bottin`,
-        colonnes: [
-          { titre: 'Noms et prénoms', largeur: 24 },
-          { titre: 'Date de naissance', largeur: 12 },
-          { titre: 'Département', largeur: 14 },
-          { titre: 'Établissement', largeur: 22 },
-          { titre: 'Matricule', largeur: 12 },
-          { titre: 'Premier salaire', largeur: 14 },
-          { titre: 'Devient', largeur: 13 },
-          { titre: 'Demandé par', largeur: 18 },
-          { titre: 'État', largeur: 10 },
-          { titre: 'Contrôle', largeur: 22 },
-        ],
-        lignes: [
-          ...avant.map((v) => [
-            v.nomComplet,
-            dateFr(v.dateNaissance),
-            v.departementId ? (deps.get(v.departementId) ?? '') : '',
-            texte(v.etablissement),
-            texte(v.matricule),
-            v.dateSortie ? moisEnClair(v.dateSortie.slice(0, 7)) : '',
-            v.statut === 'CONTRACTUEL' ? 'Contractuel' : 'Fonctionnaire',
-            [v.par, quand(v.le)].filter(Boolean).join(', le '),
-            'Validée',
-            'Sortie faite avant le contrôle des demandes',
-          ]),
-          ...lignes,
-        ],
-      };
-    }
-
-    const vols = await this.volontaires.find({
-      where: { population, statut: 'EN_POSTE' },
-      order: { nomComplet: 'ASC' },
-    });
-    return {
-      titre: `${vol ? 'Volontaires' : 'Communautaires'} payés aujourd’hui par la bourse`,
-      colonnes: [
-        { titre: 'Noms et prénoms', largeur: 26 },
-        { titre: 'Sexe', largeur: 6 },
-        { titre: 'Date et lieu de naissance', largeur: 18 },
-        { titre: 'Diplôme', largeur: 12 },
-        { titre: vol ? 'Catégorie' : 'Cycle', largeur: 14 },
-        { titre: 'Département', largeur: 14 },
-        { titre: 'Établissement', largeur: 24 },
-        ...(vol ? [{ titre: 'Vague', largeur: 10 }] : []),
-        { titre: 'Téléphone', largeur: 13 },
-        { titre: 'Prise de service', largeur: 12 },
-      ],
-      lignes: vols.map((v) => [
-        v.nomComplet,
-        texte(v.genre),
-        [dateFr(v.dateNaissance), texte(v.lieuNaissance)]
-          .filter(Boolean)
-          .join(' à '),
-        texte(v.diplome),
-        cycle(v.categorie),
-        v.departementId ? (deps.get(v.departementId) ?? '') : '',
-        texte(v.etablissement),
-        ...(vol ? [texte(v.vague)] : []),
-        texte(v.telephone),
-        dateFr(v.datePriseService),
-      ]),
-    };
-  }
 
   /* ---------------------- Classeur au modèle de la bourse ---------------------- */
 
@@ -910,30 +939,62 @@ export class DemandesBottinService {
     };
   }
 
-  /** Le classeur d'une liste (ajoutés, sortis, payés), au modèle de la bourse. */
+  /** Le classeur d'une liste (ajoutés, retraits, payés), au modèle de la bourse, filtré comme à l'écran. */
   async classeurListe(
     nom: NomListe,
     population: Population,
+    f: FiltreListe = {},
   ): Promise<ClasseurModele> {
-    if (nom === 'sortis') return this.classeurRetraits(population, null);
-    if (nom === 'ajoutes') return this.classeurAjoutes(population);
-    return this.classeurPayes(population);
+    if (nom === 'sortis') return this.classeurRetraits(population, null, f);
+    if (nom === 'ajoutes') return this.classeurAjoutes(population, f);
+    return this.classeurPayes(population, f);
+  }
+
+  /** Les filtres en clair, pour le nom du fichier (« Bouenza - Collège - Déserteur »). */
+  private async filtresEnClair(f: FiltreListe, population: Population) {
+    const morceaux: string[] = [];
+    if (f.departementId)
+      morceaux.push(
+        (await this.deps.findOne({ where: { id: f.departementId } }))?.nom ??
+          '',
+      );
+    if (f.categorie)
+      morceaux.push(
+        this.config.categorie(f.categorie, population)?.libelle ?? f.categorie,
+      );
+    if (f.motif)
+      morceaux.push(this.config.motif(f.motif)?.libelle.split(' (')[0] ?? '');
+    if (f.etat) morceaux.push(ETATS_DEMANDE[f.etat] ?? '');
+    if (f.q) morceaux.push(`« ${f.q} »`);
+    const t = morceaux.filter(Boolean).join(' - ');
+    return t ? ` (${t})` : '';
   }
 
   /** Volontaires payés aujourd'hui : liste générale, une feuille par département, RECAP. */
-  private async classeurPayes(population: Population): Promise<ClasseurModele> {
+  private async classeurPayes(
+    population: Population,
+    f: FiltreListe,
+  ): Promise<ClasseurModele> {
     const k = await this.cadreDuModele(population);
     const { groupes, de } = this.cyclesDuModele(population);
     const rangDep = new Map(k.deps.map((d, i) => [d.id, i]));
+    const cherche = f.q ? normaliser(f.q) : '';
     const vols = (
       await this.volontaires.find({ where: { population, statut: 'EN_POSTE' } })
-    ).sort(
-      (a, b) =>
-        (rangDep.get(a.departementId ?? 0) ?? 99) -
-          (rangDep.get(b.departementId ?? 0) ?? 99) ||
-        de(a.categorie).rang - de(b.categorie).rang ||
-        a.nomComplet.localeCompare(b.nomComplet, 'fr'),
-    );
+    )
+      .filter(
+        (v) =>
+          (!f.departementId || v.departementId === f.departementId) &&
+          (!f.categorie || v.categorie === f.categorie) &&
+          (!cherche || v.nomNormalise.includes(cherche)),
+      )
+      .sort(
+        (a, b) =>
+          (rangDep.get(a.departementId ?? 0) ?? 99) -
+            (rangDep.get(b.departementId ?? 0) ?? 99) ||
+          de(a.categorie).rang - de(b.categorie).rang ||
+          a.nomComplet.localeCompare(b.nomComplet, 'fr'),
+      );
     const ligne = (v: Volontaire): LigneListeModele => ({
       nom: v.nomComplet,
       cycle: de(v.categorie).libelle || texte(v.categorie),
@@ -964,50 +1025,59 @@ export class DemandesBottinService {
       ...k.deps.map((d, i) => ({
         feuille: `${i + 1}-${d.nom}`,
         nom: d.nom,
+        id: d.id,
         vols: vols.filter((v) => v.departementId === d.id),
       })),
       {
         feuille: 'Département non renseigné',
         nom: 'Département non renseigné',
+        id: null,
         vols: vols.filter(
           (v) => !v.departementId || !rangDep.has(v.departementId),
         ),
       },
     ];
-    for (const d of parDep) {
-      if (!d.vols.length) continue;
-      const blocs = [
-        ...groupes.map((g, gi) => ({
-          titre: g.titre,
-          vols: d.vols.filter((v) => de(v.categorie).groupe === gi),
-        })),
-        {
-          titre: 'CYCLE NON RENSEIGNE',
-          vols: d.vols.filter((v) => de(v.categorie).groupe < 0),
-        },
-      ]
-        .filter((b) => b.vols.length)
-        .map((b) => ({
-          titre: `${b.titre} (${b.vols.length})`,
-          lignes: b.vols.map(ligne),
-        }));
-      feuilles.push({
-        type: 'LISTE',
-        nom: d.feuille,
-        entete: 'DGRHAS',
-        titre: k.titre,
-        periode: k.periode,
-        sousTitre: null,
-        blocs,
-        signature: true,
-        pied: {
-          gauche: k.gauche,
-          droite: `${departementDe(d.nom)}/MEPPSA ${k.annee}`,
-        },
-      });
-    }
+    // À l'écran (aperçu), seulement la liste générale et le RECAP
+    if (!f.apercu)
+      for (const d of parDep) {
+        if (!d.vols.length) continue;
+        const blocs = [
+          ...groupes.map((g, gi) => ({
+            titre: g.titre,
+            vols: d.vols.filter((v) => de(v.categorie).groupe === gi),
+          })),
+          {
+            titre: 'CYCLE NON RENSEIGNE',
+            vols: d.vols.filter((v) => de(v.categorie).groupe < 0),
+          },
+        ]
+          .filter((b) => b.vols.length)
+          .map((b) => ({
+            titre: `${b.titre} (${b.vols.length})`,
+            lignes: b.vols.map(ligne),
+          }));
+        feuilles.push({
+          type: 'LISTE',
+          nom: d.feuille,
+          entete: 'DGRHAS',
+          titre: k.titre,
+          periode: k.periode,
+          sousTitre: null,
+          blocs,
+          signature: true,
+          pied: {
+            gauche: k.gauche,
+            droite: `${departementDe(d.nom)}/MEPPSA ${k.annee}`,
+          },
+        });
+      }
+    // Le RECAP : tous les départements (un département filtré : lui seul)
     const recap = parDep
-      .filter((d) => d.feuille !== 'Département non renseigné' || d.vols.length)
+      .filter((d) =>
+        f.departementId
+          ? d.id === f.departementId
+          : d.id !== null || d.vols.length,
+      )
       .map((d) => ({
         nom: d.nom,
         cycles: groupes.map((g, gi) => ({
@@ -1029,26 +1099,32 @@ export class DemandesBottinService {
       pied: { gauche: k.gauche, droite: `MEPPSA ${k.annee}` },
     });
     return {
-      nomFichier: `Bourse ${k.Mois} - ${k.vol ? 'volontaires' : 'communautaires'} payés au ${k.date}`,
+      nomFichier: `Bourse ${k.Mois} - ${k.vol ? 'volontaires' : 'communautaires'} payés au ${k.date}${await this.filtresEnClair(f, population)}`,
       feuilles,
       signature: k.signature,
     };
   }
 
   /**
-   * Les retraits par le pointage du bottin, au format de la feuille RETRAITS : tous, ou ceux d'un
-   * bottin (mois du premier salaire). Les sorties à valider et les refusées suivent, chacune sur
-   * sa feuille. « Nombre de mois » : mois de bourse payés (états validés) depuis le premier salaire.
+   * Les retraits au format de la feuille RETRAITS : retrouvés au bottin de la Solde (devenus
+   * fonctionnaires ou contractuels) et retraits pour un autre motif (déserteur, décès…). Tous, ou
+   * ceux d'un bottin (mois du premier salaire). Les demandes à valider et les refusées suivent,
+   * chacune sur sa feuille. « Nombre de mois » : mois de bourse payés (états validés) depuis le
+   * premier salaire ou la date du retrait.
    */
   async classeurRetraits(
     population: Population,
     mois: string | null,
+    f: FiltreListe = {},
   ): Promise<ClasseurModele> {
     const k = await this.cadreDuModele(population);
-    const { de } = this.cyclesDuModele(population);
+    const { de, sansAccent } = this.cyclesDuModele(population);
     const ds = (
       await this.demandes.find({
-        where: { type: 'SORTIE', population },
+        where: {
+          type: In(mois ? ['SORTIE'] : ['SORTIE', 'RETRAIT']),
+          population,
+        },
         order: { faiteLe: 'ASC', id: 'ASC' },
       })
     ).filter((d) => !mois || texte(d.donnees.mois) === mois);
@@ -1077,18 +1153,77 @@ export class DemandesBottinService {
         : []
       ).map((v) => [v.id, v]),
     );
-    const premier = new Map<string, string>([
-      ...ds
-        .filter((d) => d.volontaireId)
-        .map((d): [string, string] => [d.volontaireId!, texte(d.donnees.mois)]),
-      ...avant.map((v): [string, string] => [
-        v.id,
-        (v.dateSortie ?? '').slice(0, 7),
-      ]),
-    ]);
-    // Mois de bourse payés depuis le premier salaire (états de bourse validés)
+    // Chaque retrait : son motif, son état, et le mois d'où la bourse ne devait plus être payée
+    type Retrait = {
+      id: string | null;
+      nom: string;
+      depSecours: string;
+      etat: string;
+      motif: string;
+      depuis: string;
+      date: string;
+      obs: string;
+    };
+    const obsMotif = (code: string, explication: string) => {
+      if (code === 'DECES') return 'DECEDE';
+      if (code === 'RETIRE_DDEPPSA')
+        return `RETIRE PAR LA DDEPPSA${explication ? ` : ${explication}` : ''}`;
+      const m = this.config.motif(code);
+      return sansAccent((m?.libelle ?? code).split(' (')[0]);
+    };
+    const dateFrDe = (m: string) =>
+      /^\d{4}-\d{2}$/.test(m) ? `01/${m.slice(5, 7)}/${m.slice(0, 4)}` : '';
+    const tous: Retrait[] = [
+      ...avant.map((a) => ({
+        id: a.id,
+        nom: vols.get(a.id)?.nomComplet ?? '',
+        depSecours: '',
+        etat: 'VALIDEE',
+        motif: 'RECRUTE_FP',
+        depuis: (a.dateSortie ?? '').slice(0, 7),
+        date: dateFrDe((a.dateSortie ?? '').slice(0, 7)),
+        obs: 'SALARIE',
+      })),
+      ...ds.map((d) => {
+        const x = d.donnees;
+        const retrait = d.type === 'RETRAIT';
+        const motif = retrait ? texte(x.motif) : 'RECRUTE_FP';
+        const depuis = retrait ? texte(x.date).slice(0, 7) : texte(x.mois);
+        const base = retrait
+          ? obsMotif(motif, texte(x.explication))
+          : `SALARIE (${d.statut === 'CONTRACTUEL' ? 'CONTRACTUEL' : 'FONCTIONNAIRE'})`;
+        return {
+          id: d.volontaireId,
+          nom: d.nomComplet,
+          depSecours: texte(x.departement),
+          etat: d.etat,
+          motif,
+          depuis,
+          date: retrait ? dateFr(x.date) : dateFrDe(depuis),
+          obs:
+            d.etat === 'REJETEE'
+              ? `REFUSEE${d.note ? ` : ${d.note}` : ''} (${base})`
+              : base,
+        };
+      }),
+    ];
+    const cherche = f.q ? normaliser(f.q) : '';
+    const retenus = tous.filter((r) => {
+      const v = r.id ? vols.get(r.id) : undefined;
+      return (
+        (!f.departementId || v?.departementId === f.departementId) &&
+        (!f.categorie || v?.categorie === f.categorie) &&
+        (!f.motif || r.motif === f.motif) &&
+        (!cherche || normaliser(r.nom).includes(cherche))
+      );
+    });
+    // Mois de bourse payés depuis le premier salaire ou le retrait (états de bourse validés)
     const payes = new Map<string, number>();
-    if (ids.length)
+    const idsRetenus = [
+      ...new Set(retenus.map((r) => r.id).filter((x): x is string => !!x)),
+    ];
+    const depuis = new Map(retenus.map((r) => [r.id, r.depuis]));
+    if (idsRetenus.length)
       for (const r of await this.volontaires.query<
         { id: string; du: string | null; n: number }[]
       >(
@@ -1096,103 +1231,70 @@ export class DemandesBottinService {
            FROM ligne_bourse l JOIN etat_bourse e ON e.id = l."etatId"
           WHERE e.statut = 'VALIDE' AND l."volontaireId" = ANY($1)
           GROUP BY 1, 2`,
-        [ids],
+        [idsRetenus],
       ))
-        if (r.du && r.du >= (premier.get(r.id) ?? '9999'))
+        if (r.du && r.du >= (depuis.get(r.id) || '9999'))
           payes.set(r.id, (payes.get(r.id) ?? 0) + r.n);
-    const dateDe = (m: string) =>
-      /^\d{4}-\d{2}$/.test(m) ? `01/${m.slice(5, 7)}/${m.slice(0, 4)}` : '';
-    const ligne = (
-      id: string | null,
-      nom: string,
-      depSecours: string,
-      obs: string,
-    ): LigneRetraitModele => {
-      const v = id ? vols.get(id) : undefined;
+    const ligne = (r: Retrait): LigneRetraitModele => {
+      const v = r.id ? vols.get(r.id) : undefined;
       const c = de(v?.categorie);
       return {
-        nom,
+        nom: r.nom,
         cycle: c.libelle,
         departement:
           (v?.departementId ? k.nomDep.get(v.departementId) : null) ??
-          depSecours,
+          r.depSecours,
         montant: c.montant,
-        mois: id ? (payes.get(id) ?? 0) : 0,
-        obs,
-        date: dateDe(id ? (premier.get(id) ?? '') : ''),
+        mois: r.id ? (payes.get(r.id) ?? 0) : 0,
+        obs: r.obs,
+        date: r.date,
       };
     };
-    const retires = [
-      ...avant.map((a) =>
-        ligne(a.id, vols.get(a.id)?.nomComplet ?? '', '', 'SALARIE'),
-      ),
-      ...ds
-        .filter((d) => d.etat === 'VALIDEE')
-        .map((d) =>
-          ligne(
-            d.volontaireId,
-            d.nomComplet,
-            texte(d.donnees.departement),
-            'SALARIE',
-          ),
-        ),
-    ];
     const qui = k.vol ? 'VOLONTAIRES' : 'COMMUNAUTAIRES';
     const pied = {
       gauche: `Liste des enseignants ${k.vol ? 'volontaires' : 'communautaires'} retirés`,
       droite: `MEPPSA/${k.annee}`,
     };
     const sous = mois
-      ? `BOTTIN DE LA SOLDE : ${this.cyclesDuModele(population).sansAccent(moisEnClair(mois))} (PREMIER SALAIRE)`
-      : 'RETIRES PAR LE POINTAGE DU BOTTIN DE LA SOLDE';
-    const feuilles: FeuilleModele[] = [
-      {
+      ? `BOTTIN DE LA SOLDE : ${sansAccent(moisEnClair(mois))} (PREMIER SALAIRE)`
+      : f.motif
+        ? `MOTIF : ${obsMotif(f.motif, '')}`
+        : null;
+    const feuilles: FeuilleModele[] = [];
+    const de3 = (etat: string) => retenus.filter((r) => r.etat === etat);
+    if (!f.etat || f.etat === 'VALIDEE')
+      feuilles.push({
         type: 'RETRAITS',
         nom: 'RETRAITS',
         titre: `LISTE DES ENSEIGNANTS ${qui} RETIRES`,
         sousTitre: sous,
-        lignes: retires,
+        lignes: de3('VALIDEE').map(ligne),
         pied,
-      },
-    ];
-    const enAttente = ds.filter((d) => d.etat === 'A_CONTROLER');
-    if (enAttente.length)
+      });
+    if ((!f.etat && de3('A_CONTROLER').length) || f.etat === 'A_CONTROLER')
       feuilles.push({
         type: 'RETRAITS',
         nom: 'A VALIDER',
-        titre: `LISTE DES ENSEIGNANTS ${qui} A RETIRER (SORTIES A VALIDER)`,
+        titre: `LISTE DES ENSEIGNANTS ${qui} A RETIRER (A VALIDER)`,
         sousTitre: sous,
-        lignes: enAttente.map((d) =>
-          ligne(
-            d.volontaireId,
-            d.nomComplet,
-            texte(d.donnees.departement),
-            'A VALIDER',
-          ),
-        ),
+        lignes: de3('A_CONTROLER').map(ligne),
         pied,
       });
-    const refusees = ds.filter((d) => d.etat === 'REJETEE');
-    if (refusees.length)
+    if ((!f.etat && de3('REJETEE').length) || f.etat === 'REJETEE')
       feuilles.push({
         type: 'RETRAITS',
         nom: 'REFUSEES',
-        titre: `SORTIES REFUSEES PAR LE CONTROLE (${qui} NON RETIRES)`,
+        titre: `RETRAITS REFUSES PAR LE CONTROLE (${qui} NON RETIRES)`,
         sousTitre: sous,
-        lignes: refusees.map((d) =>
-          ligne(
-            d.volontaireId,
-            d.nomComplet,
-            texte(d.donnees.departement),
-            `REFUSEE${d.note ? ` : ${d.note}` : ''}`,
-          ),
-        ),
+        lignes: de3('REJETEE').map(ligne),
         pied,
       });
     return {
-      nomFichier: mois
-        ? `Bottin ${moisEnClair(mois)} - retraits ${k.vol ? 'des volontaires' : 'des communautaires'}`
-        : `Retraits par le bottin - ${k.vol ? 'volontaires' : 'communautaires'} au ${k.date}`,
+      nomFichier: `${
+        mois
+          ? `Bottin ${moisEnClair(mois)} - retraits ${k.vol ? 'des volontaires' : 'des communautaires'}`
+          : `Retraits - ${k.vol ? 'volontaires' : 'communautaires'} au ${k.date}`
+      }${await this.filtresEnClair(f, population)}`,
       feuilles,
       signature: k.signature,
     };
@@ -1201,13 +1303,24 @@ export class DemandesBottinService {
   /** Les volontaires ajoutés : au format de la liste générale, un bloc par état de la demande. */
   private async classeurAjoutes(
     population: Population,
+    f: FiltreListe,
   ): Promise<ClasseurModele> {
     const k = await this.cadreDuModele(population);
     const { de } = this.cyclesDuModele(population);
-    const ds = await this.demandes.find({
-      where: { type: 'AJOUT', population },
-      order: { faiteLe: 'ASC', id: 'ASC' },
-    });
+    const cherche = f.q ? normaliser(f.q) : '';
+    const ds = (
+      await this.demandes.find({
+        where: { type: 'AJOUT', population },
+        order: { faiteLe: 'ASC', id: 'ASC' },
+      })
+    ).filter(
+      (d) =>
+        (!f.departementId ||
+          Number(d.donnees.departementId) === f.departementId) &&
+        (!f.categorie || texte(d.donnees.categorie) === f.categorie) &&
+        (!f.etat || d.etat === f.etat) &&
+        (!cherche || normaliser(d.nomComplet).includes(cherche)),
+    );
     const ligne = (d: DemandeBottin, obs: string): LigneListeModele => {
       const x = d.donnees;
       const c = de(texte(x.categorie));
@@ -1245,7 +1358,7 @@ export class DemandesBottinService {
       .filter((b) => b.lignes.length)
       .map((b) => ({ ...b, titre: `${b.titre} (${b.lignes.length})` }));
     return {
-      nomFichier: `${k.vol ? 'Volontaires' : 'Communautaires'} ajoutés au bottin - ${k.date}`,
+      nomFichier: `${k.vol ? 'Volontaires' : 'Communautaires'} ajoutés au bottin - ${k.date}${await this.filtresEnClair(f, population)}`,
       feuilles: [
         {
           type: 'LISTE',
