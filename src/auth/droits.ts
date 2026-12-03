@@ -5,7 +5,8 @@ import { ROLES, type Role } from '../entities';
  * Droits par rubrique (réunion DG du 26/10/2026) : pour chaque rôle, et pour une personne en
  * particulier, le DG choisit les rubriques du menu que l'on voit et ce qu'on peut y faire.
  *
- * - MASQUE : la rubrique n'apparaît pas et ses enregistrements sont refusés ;
+ * - MASQUE : la rubrique n'apparaît pas ; ses lectures et ses enregistrements sont refusés
+ *   (lecture comprise depuis le 03/12/2026, sauf ce dont une page encore ouverte a besoin) ;
  * - LECTURE : on la consulte, mais tout enregistrement est refusé ;
  * - MODIFICATION : on la voit et on y travaille, même si le rôle ne l'a pas d'origine.
  * Sans réglage, la rubrique suit les droits d'origine du rôle.
@@ -526,6 +527,59 @@ const LECTURES_LIEES: Record<string, string[]> = {
   '/recrutement': ['agents/statistiques'],
 };
 
+/**
+ * Rubrique masquée pour un compte ordinaire (DG, 03/12/2026 : « Masquée » interdit aussi la
+ * lecture). Restent lisibles les petites lectures dont la page d'une autre rubrique, non masquée,
+ * a besoin : des chiffres, des listes de choix, ou les mêmes personnes que cette page montre déjà
+ * (jamais la liste des personnes de la rubrique masquée). Relevé du 03/12/2026 dans les pages.
+ */
+const LECTURES_LIEES_MASQUE: Record<string, string[]> = {
+  '/administration/origines': ['pilotage/beneficiaires'],
+  '/affectations': ['lots', 'doublons/recrutes'],
+  '/candidats': ['commission/membres', 'pilotage/budget'],
+  '/commission': ['candidats/quota-beneficiaires'],
+  '/demandes/nouvelle': ['demandes-prestation/catalogue'],
+  '/enrolement/effectifs-ecoles': ['ecoles-controle'],
+  '/enrolement/saisie': ['enrolement/membres'],
+  '/enrolement/volontaires': ['doublons/volontaires'],
+  '/personnel': ['recensement/tableau'],
+  '/personnel/agents': [
+    'recensement/tableau',
+    'recensement/retraits/operation',
+    'doublons/personnel',
+  ],
+  '/pilotage': ['lots'],
+  '/recensement': ['propositions-ecoles'],
+  '/recrutement': ['agents/statistiques'],
+  '/structures': ['besoins-administratifs'],
+};
+
+/**
+ * Listes de choix lues par beaucoup de pages, sans donnée de personne (l'adresse exacte, pas ce qui
+ * est en dessous) : lisibles même si leur rubrique est masquée.
+ */
+const LISTES_DE_CHOIX = [
+  'enrolement/campagnes',
+  'enrolement/specialites',
+  'enrolement/bottin/references',
+  'recensement/campagnes',
+  'prestations',
+  'origines',
+];
+
+/** Lecture permise bien que toutes les rubriques de l'adresse soient masquées pour le compte. */
+function lisibleMalgreMasque(
+  droits: Record<string, Niveau>,
+  chemin: string,
+): boolean {
+  const c = cheminCompare(chemin);
+  const sous = (p: string) => sousPrefixe(c, p);
+  if (LECTURES_VISITEUR.some(sous) || LISTES_DE_CHOIX.includes(c)) return true;
+  return Object.entries(LECTURES_LIEES_MASQUE).some(
+    ([r, prefixes]) => droits[r] !== 'MASQUE' && prefixes.some(sous),
+  );
+}
+
 /** Téléchargements (Excel, Word, PDF, scans, pièces, modèles) : jamais pour un visiteur. */
 const FICHIER =
   /(^|\/)(export|excel|word|pdf|scan|modele|fichier|justificatif|telecharger)(\/|$)|\/pieces\/[^/]+$/;
@@ -597,7 +651,8 @@ export function rubriquesDe(chemin: string): string[] {
 /**
  * Décision pour une requête :
  * - « permis » : un réglage ouvre la rubrique (le contrôle d'origine du rôle est levé) ;
- * - « refuse » : la rubrique est en lecture seule ou masquée, et c'est un enregistrement ;
+ * - « refuse » : la rubrique est en lecture seule ou masquée, et c'est un enregistrement ; ou elle
+ *   est masquée, et c'est une lecture dont aucune page ouverte n'a besoin ;
  * - « normal » : on applique les droits d'origine du rôle.
  */
 export function decider(
@@ -617,7 +672,18 @@ export function decider(
   const lecture = ['GET', 'HEAD', 'OPTIONS'].includes(methode.toUpperCase());
   if (n.includes('MODIFICATION')) return { decision: 'permis' };
   if (n.includes(undefined)) return { decision: 'normal' };
-  if (lecture) return { decision: n.includes('LECTURE') ? 'permis' : 'normal' };
+  if (lecture) {
+    if (n.includes('LECTURE')) return { decision: 'permis' };
+    // Masquée (DG, 03/12/2026) : la lecture aussi est refusée, même par une autre adresse que la
+    // page ; restent les listes de choix et ce dont une page encore ouverte a besoin
+    if (n.every((x) => x === 'MASQUE') && !lisibleMalgreMasque(droits, chemin))
+      return {
+        decision: 'refuse',
+        message:
+          'Cette rubrique est masquée pour votre compte : demandez au DG de vous l’ouvrir.',
+      };
+    return { decision: 'normal' };
+  }
   if (n.includes('LECTURE_SEULE'))
     return {
       decision: 'refuse',

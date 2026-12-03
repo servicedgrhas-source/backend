@@ -1,4 +1,5 @@
 import { joursDepuis } from '../common/jours';
+import { randomInt } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -1093,7 +1094,8 @@ export class MutationService {
     });
     const code = Array.from(
       { length: 6 },
-      () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)],
+      // Tirage sûr (audit du 03/12/2026) : Math.random se devine, comme pour les prestations
+      () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[randomInt(32)],
     ).join('');
     const d = await this.repo.save({
       ...champs,

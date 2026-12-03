@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   NotFoundException,
@@ -336,6 +337,15 @@ export class CircuitController {
     const d = await this.demandes.findOne({ where: { id } });
     if (!d) throw new NotFoundException('Demande introuvable');
     const mes = await this.service.structuresDe(u);
+    // Même règle que la fiche de la demande (audit du 03/12/2026) : une école, une inspection ou
+    // une DDEPPSA ne lit que le circuit des demandes qui passent par elle (avis, instructions).
+    if (
+      ['STRUCTURE', 'DDEPPSA'].includes(u.role) &&
+      !d.circuit?.some((e) => !!e.structureId && mes.includes(e.structureId))
+    )
+      throw new ForbiddenException(
+        'Cette demande ne passe pas par votre structure.',
+      );
     const enCours = d.etapeCourante !== null && !!d.circuit;
     return {
       circuit: d.circuit ?? [],

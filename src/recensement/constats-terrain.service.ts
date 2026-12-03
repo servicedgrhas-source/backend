@@ -654,8 +654,10 @@ export class ConstatsTerrainService {
    * Le bilan d'un recensement, département par département : écoles (visitées, terminées, fermées
    * ou introuvables), agents de la base (vus, et comment), agents ajoutés, et ceux qu'aucune équipe
    * n'a vus. Les agents comptés : ceux rattachés à une école en service.
+   * Avec un département (compte DDEPPSA, audit du 03/12/2026) : seulement sa ligne, et le total
+   * est celui de ce département.
    */
-  async bilan(campagneId: number) {
+  async bilan(campagneId: number, departementId?: number) {
     const [c] = await this.ds.query<{ id: number; nom: string }[]>(
       `SELECT id, nom FROM campagne_recensement WHERE id = $1`,
       [campagneId],
@@ -722,8 +724,9 @@ export class ConstatsTerrainService {
       [campagneId],
     );
     const signalees = await this.ds.query<{ n: number }[]>(
-      `SELECT count(*)::int AS n FROM constat_ecole WHERE "campagneId" = $1 AND "structureId" IS NULL`,
-      [campagneId],
+      `SELECT count(*)::int AS n FROM constat_ecole WHERE "campagneId" = $1 AND "structureId" IS NULL
+          ${departementId ? `AND proposition->>'departementId' = $2::text` : ''}`,
+      departementId ? [campagneId, departementId] : [campagneId],
     );
     const deps = await this.ds.query<
       { id: number; nom: string; ordre: number }[]
@@ -771,7 +774,11 @@ export class ConstatsTerrainService {
           nouveaux: parN.get(d.id) ?? 0,
         };
       })
-      .filter((l) => l.ecoles || l.agents || l.nouveaux);
+      .filter(
+        (l) =>
+          (l.ecoles || l.agents || l.nouveaux) &&
+          (!departementId || l.departementId === departementId),
+      );
     const somme = (k: keyof (typeof lignes)[number]) =>
       lignes.reduce((n, l) => n + (typeof l[k] === 'number' ? l[k] : 0), 0);
     return {
@@ -803,7 +810,7 @@ export class ConstatsTerrainService {
    * vérifier), et tous les constats (absent et pourquoi, parti, décédé…, avec la distance du recenseur à l’école : un constat fait loin est à vérifier).
    */
   async bilanExcel(campagneId: number, departementId?: number) {
-    const b = await this.bilan(campagneId);
+    const b = await this.bilan(campagneId, departementId);
     const filtreDep = departementId ? 'AND s."departementId" = $2' : '';
     const params: unknown[] = departementId
       ? [campagneId, departementId]

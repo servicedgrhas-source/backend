@@ -38,10 +38,66 @@ describe('Droits par rubrique', () => {
     expect(decider(d, '/candidats/import', 'POST').decision).toBe('refuse');
   });
 
-  it('masquée : enregistrements refusés, lectures selon le rôle', () => {
+  it('masquée : enregistrements et lectures refusés (DG, 03/12/2026)', () => {
     const d = { '/candidats': 'MASQUE' as const };
-    expect(decider(d, '/candidats', 'GET').decision).toBe('normal');
+    expect(decider(d, '/candidats', 'GET').decision).toBe('refuse');
+    expect(decider(d, '/candidats/12', 'GET').decision).toBe('refuse');
+    expect(decider(d, '/Candidats', 'GET').decision).toBe('refuse');
     expect(decider(d, '/candidats', 'PUT').decision).toBe('refuse');
+    // Les comptes (rubrique qu'on ne peut que fermer) aussi
+    expect(
+      decider({ '/administration': 'MASQUE' }, '/utilisateurs', 'GET').decision,
+    ).toBe('refuse');
+  });
+
+  it('masquée : ce dont une page encore ouverte a besoin reste lisible', () => {
+    // Le budget du pilotage s'affiche dans la page des candidats ; la liste des candidats, elle,
+    // reste refusée même si une autre page la lit
+    const pilotage = { '/pilotage': 'MASQUE' as const };
+    expect(decider(pilotage, '/pilotage/budget/national', 'GET').decision).toBe(
+      'normal',
+    );
+    expect(decider(pilotage, '/pilotage/repartition', 'GET').decision).toBe(
+      'refuse',
+    );
+    expect(
+      decider(
+        { ...pilotage, '/candidats': 'MASQUE' },
+        '/pilotage/budget/x',
+        'GET',
+      ).decision,
+    ).toBe('refuse');
+    expect(
+      decider({ '/candidats': 'MASQUE' }, '/candidats', 'GET').decision,
+    ).toBe('refuse');
+    // Listes de choix (l'adresse exacte, pas ce qui est en dessous)
+    const recensements = { '/recensement/campagnes': 'MASQUE' as const };
+    expect(
+      decider(recensements, '/recensement/campagnes', 'GET').decision,
+    ).toBe('normal');
+    expect(
+      decider(recensements, '/recensement/campagnes/3/bilan.xlsx', 'GET')
+        .decision,
+    ).toBe('refuse');
+    // Lectures communes (organigramme, paramètres) : jamais refusées
+    const organigramme = { '/administration/organigramme': 'MASQUE' as const };
+    expect(decider(organigramme, '/structures', 'GET').decision).toBe('normal');
+    expect(decider(organigramme, '/structures', 'POST').decision).toBe(
+      'refuse',
+    );
+  });
+
+  it('masquée sur une adresse partagée : refusée seulement si toutes ses rubriques le sont', () => {
+    const une = { '/mutations': 'MASQUE' as const };
+    expect(decider(une, '/mutations', 'GET').decision).toBe('normal');
+    const toutes = {
+      '/mutations': 'MASQUE' as const,
+      '/mutations/nouvelle': 'MASQUE' as const,
+      '/mutations/recommandations': 'MASQUE' as const,
+    };
+    expect(decider(toutes, '/mutations/abc/circuit', 'GET').decision).toBe(
+      'refuse',
+    );
   });
 
   it('adresse partagée : permise dès qu’une rubrique l’est', () => {

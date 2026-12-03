@@ -16,6 +16,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import type { Request } from 'express';
 import { Repository } from 'typeorm';
 import { Public } from '../auth/auth';
+import { ESSAIS_SUIVI } from '../common/essais-rates';
 import { MOTIFS, MOTIFS_MUTATION, LIBELLE_CYCLE } from '../common/referentiels';
 import { Departement } from '../entities';
 import { StockageService } from '../common/stockage';
@@ -198,11 +199,17 @@ export class PortailController {
   }
 
   @Get('suivi')
-  suivi(@Query('numero') numero: string, @Query('code') code: string) {
+  suivi(
+    @Req() req: Request,
+    @Query('numero') numero: string,
+    @Query('code') code: string,
+  ) {
     if (!/^\d+$/.test(numero ?? '') || !code?.trim())
       throw new BadRequestException(
         'Écrivez le numéro et le code de votre demande.',
       );
-    return this.mutations.suivi(Number(numero), code);
+    return ESSAIS_SUIVI.essayer(req.ip, `mutation|${Number(numero)}`, () =>
+      this.mutations.suivi(Number(numero), code),
+    );
   }
 }

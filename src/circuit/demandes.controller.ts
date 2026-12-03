@@ -7,10 +7,13 @@ import {
   ParseIntPipe,
   Post,
   Query,
+  Req,
   UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
+import type { Request } from 'express';
+import { ESSAIS_SUIVI } from '../common/essais-rates';
 import {
   Public,
   Roles,
@@ -77,12 +80,18 @@ export class DemandesController {
   /** Portail : l'agent imprime lui-même l'acte de sa demande accordée. */
   @Public()
   @Get('portail/acte')
-  actePublic(@Query('numero') numero: string, @Query('code') code: string) {
+  actePublic(
+    @Req() req: Request,
+    @Query('numero') numero: string,
+    @Query('code') code: string,
+  ) {
     if (!/^\d+$/.test(numero ?? '') || !code?.trim())
       throw new BadRequestException(
         'Écrivez le numéro et le code de votre demande.',
       );
-    return this.service.actePublic(Number(numero), code);
+    return ESSAIS_SUIVI.essayer(req.ip, `mutation|${Number(numero)}`, () =>
+      this.service.actePublic(Number(numero), code),
+    );
   }
 
   @Public()

@@ -2040,26 +2040,36 @@ export class RecensementService {
     );
     const p = await this.perimetre(u);
     const motsA = motsDuNom(a.nomComplet);
-    return lignes
-      .map((l) => ({
-        ...l,
-        ressemblance: ressemblance(
-          motsA,
-          a.dateNaissance,
-          motsDuNom(l.nomComplet),
-          l.dateNaissance,
-        ),
-        visible: this.dansPerimetre(p, l as unknown as AgentRecense),
-      }))
-      .filter((l) => l.ressemblance)
-      .sort((x, y) =>
-        x.ressemblance === y.ressemblance
-          ? x.nomComplet.localeCompare(y.nomComplet)
-          : x.ressemblance === 'PROBABLE'
-            ? -1
-            : 1,
-      )
-      .slice(0, 20);
+    return (
+      lignes
+        .map((l) => ({
+          ...l,
+          ressemblance: ressemblance(
+            motsA,
+            a.dateNaissance,
+            motsDuNom(l.nomComplet),
+            l.dateNaissance,
+          ),
+          visible: this.dansPerimetre(p, l as unknown as AgentRecense),
+        }))
+        .filter((l) => l.ressemblance)
+        .sort((x, y) =>
+          x.ressemblance === y.ressemblance
+            ? x.nomComplet.localeCompare(y.nomComplet)
+            : x.ressemblance === 'PROBABLE'
+              ? -1
+              : 1,
+        )
+        .slice(0, 20)
+        // Hors du périmètre du compte (audit du 03/12/2026) : seulement « une fiche semblable
+        // existe ailleurs », sans nom, naissance, matricule ni lieu (un compte d'école pouvait
+        // renommer sa fiche pour chercher n'importe qui). La DGRHAS les voit et tranche.
+        .map((l) =>
+          l.visible
+            ? l
+            : { visible: false as const, ressemblance: l.ressemblance },
+        )
+    );
   }
 
   /** Deux fiches de personnes différentes (homonymes vérifiés) : on ne les propose plus à la fusion. */

@@ -25,6 +25,7 @@ import {
   Utilisateur,
   type UtilisateurConnecte,
 } from '../auth/auth';
+import { ESSAIS_IDENTIFICATION, ESSAIS_SUIVI } from '../common/essais-rates';
 import { StockageService } from '../common/stockage';
 import {
   type DepotPrestation,
@@ -272,6 +273,30 @@ function limiter(req: Request, cle: string, limite: number) {
   essais.set(k, [...recents, Date.now()]);
 }
 
+/** Le dossier d'une prestation pour le compteur d'essais ratés (« P-12 », « p12 » : le même). */
+const dossierPrestation = (numero: string) =>
+  `prestation|${numero.replace(/\D/g, '').replace(/^0+/, '')}`;
+
+/** La personne cherchée, écrite toujours pareil (ordre des mots, accents, majuscules). */
+function personneCherchee(dto: {
+  identifiant?: string;
+  matricule?: string;
+  nomComplet?: string;
+}) {
+  const saisie =
+    [dto.identifiant, dto.matricule, dto.nomComplet]
+      .map((v) => (typeof v === 'string' ? v : ''))
+      .find((v) => v.trim()) ?? '';
+  return saisie
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .filter(Boolean)
+    .sort()
+    .join(' ');
+}
+
 /** Portail (sans compte) : l'agent se fait reconnaître, dépose, suit et imprime son acte. */
 @Public()
 @Controller('portail/prestations')
@@ -298,7 +323,11 @@ export class PortailPrestationsController {
     },
   ) {
     limiter(req, 'identifier', 20);
-    return this.service.identifier(dto ?? {});
+    return ESSAIS_IDENTIFICATION.essayer(
+      req.ip,
+      `identite|${personneCherchee(dto ?? {})}`,
+      () => this.service.identifier(dto ?? {}),
+    );
   }
 
   @Post()
@@ -319,12 +348,18 @@ export class PortailPrestationsController {
   }
 
   @Get('suivi')
-  suivi(@Query('numero') numero: string, @Query('code') code: string) {
+  suivi(
+    @Req() req: Request,
+    @Query('numero') numero: string,
+    @Query('code') code: string,
+  ) {
     if (!numero?.trim() || !code?.trim())
       throw new BadRequestException(
         'Écrivez le numéro et le code de votre demande.',
       );
-    return this.service.suivi(numero, code);
+    return ESSAIS_SUIVI.essayer(req.ip, dossierPrestation(numero), () =>
+      this.service.suivi(numero, code),
+    );
   }
 
   /** Le scan de l'acte signé, à voir et imprimer (seulement une fois déposé par la DGRHAS). */
@@ -336,7 +371,11 @@ export class PortailPrestationsController {
     @Res() res: Response,
   ) {
     limiter(req, 'acte', 60);
-    const p = await this.service.actePublic(numero ?? '', code ?? '');
+    const p = await ESSAIS_SUIVI.essayer(
+      req.ip,
+      dossierPrestation(numero ?? ''),
+      () => this.service.actePublic(numero ?? '', code ?? ''),
+    );
     await this.stockage.servir(res, 'justificatifs', p.fichier, {
       mime: p.mime,
       nomAffiche: p.nomOrigine,

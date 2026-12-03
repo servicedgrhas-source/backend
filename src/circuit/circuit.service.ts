@@ -10,7 +10,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Repository } from 'typeorm';
 import type { UtilisateurConnecte } from '../auth/auth';
 import * as bcrypt from 'bcryptjs';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { chiffrerCode, nouveauCode } from '../common/code-personnel';
 import { ecarts, JournalService } from '../core/core.service';
 import {
@@ -376,7 +376,7 @@ export class CircuitService implements OnModuleInit {
       throw new BadRequestException(
         'Un compte existe déjà avec cette adresse : modifiez-le dans Administration › Utilisateurs.',
       );
-    const motDePasse = `${randomBytes(6).toString('base64url')}-${Math.floor(100 + Math.random() * 900)}`;
+    const motDePasse = `${randomBytes(6).toString('base64url')}-${randomInt(100, 1000)}`;
     const code = nouveauCode();
     const compte = await this.users.save({
       email,
