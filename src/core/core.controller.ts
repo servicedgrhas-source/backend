@@ -435,6 +435,7 @@ export class CoreController {
       throw new BadRequestException(
         'Vous ne pouvez pas changer votre propre rôle ni désactiver votre propre compte : demandez-le à un autre administrateur.',
       );
+    if (u.actif !== actif) this.verifierBascule(moi, u);
     // Il reste toujours au moins un administrateur actif
     if (u.role === 'ADMIN' && u.actif && (dto.role !== 'ADMIN' || !actif))
       await this.garderUnAdministrateur(id);
@@ -482,6 +483,46 @@ export class CoreController {
     return this.users.findOne({ where: { id } });
   }
 
+  /**
+   * Désactiver ou réactiver un compte (04/12/2026) : le compte administrateur de départ et le DG le
+   * font pour tous les comptes, administrateurs compris ; les autres administrateurs, pour les comptes
+   * qui ne sont pas administrateurs. Le compte de départ ne se désactive jamais ; personne ne se
+   * désactive soi-même ; il reste toujours un administrateur actif. Ses sessions se ferment.
+   */
+  @Roles('ADMIN', 'DG')
+  @Post('utilisateurs/:id/actif')
+  @HttpCode(200)
+  async basculerActif(
+    @Moi() moi: UtilisateurConnecte,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body('actif') actifBrut: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const actif = actifBrut === true;
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('Compte introuvable.');
+    if (u.actif === actif) return u;
+    if (id === moi.id)
+      throw new BadRequestException(
+        'Vous ne pouvez pas désactiver votre propre compte.',
+      );
+    this.verifierBascule(moi, u);
+    if (u.role === 'ADMIN' && !actif) await this.garderUnAdministrateur(id);
+    await this.users.update(id, { actif });
+    if (!actif) {
+      await this.sessions.fermerSessions([id]);
+      await this.renouvelerJeton(moi, [id], res);
+    }
+    await this.journal.log(
+      moi,
+      actif ? 'COMPTE_REACTIVE' : 'COMPTE_DESACTIVE',
+      'utilisateur',
+      id,
+      { email: u.email, role: u.role },
+    );
+    return this.users.findOne({ where: { id } });
+  }
+
   /** Lève le blocage d'un compte après trop d'essais ratés. */
   @Roles('ADMIN', 'DG')
   @Post('utilisateurs/:id/debloquer')
@@ -525,6 +566,25 @@ export class CoreController {
         'Seul l’administrateur modifie un compte administrateur.',
       );
     return u;
+  }
+
+  /**
+   * Qui peut activer ou désactiver ce compte : un administrateur seulement par le compte de départ
+   * (ADMIN_EMAIL) ou le DG ; le compte de départ, par personne.
+   */
+  private verifierBascule(moi: UtilisateurConnecte, u: Utilisateur) {
+    if (estCompteDeDepart(u.email))
+      throw new ForbiddenException(
+        'Le compte administrateur de départ ne se désactive pas.',
+      );
+    if (
+      u.role === 'ADMIN' &&
+      moi.role !== 'DG' &&
+      !estCompteDeDepart(moi.email)
+    )
+      throw new ForbiddenException(
+        'Seuls le compte administrateur de départ et le DG désactivent ou réactivent un administrateur.',
+      );
   }
 
   /** E-mail déjà pris par un autre compte (sans tenir compte des majuscules) ? */
@@ -705,4 +765,10 @@ export class CoreController {
     );
     res.send(contenu);
   }
+}
+
+/** Le compte administrateur créé au démarrage du système (ADMIN_EMAIL). */
+function estCompteDeDepart(email?: string | null) {
+  const depart = (process.env.ADMIN_EMAIL ?? '').trim().toLowerCase();
+  return !!depart && !!email && email.trim().toLowerCase() === depart;
 }
