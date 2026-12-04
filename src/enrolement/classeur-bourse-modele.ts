@@ -51,6 +51,11 @@ export interface LigneRetraitModele {
   mois: number;
   obs: string;
   date: string;
+  /** Pour l'écran seulement (pas dans l'Excel) : la personne au registre. */
+  volontaireId?: string | null;
+  /** Écran seulement : qui l'a retiré, et comment (import, pointage d'avant le 03/12…). */
+  par?: string | null;
+  comment?: string | null;
 }
 
 export interface FeuilleRetraitsModele {

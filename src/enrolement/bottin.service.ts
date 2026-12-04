@@ -238,7 +238,23 @@ export class BottinService {
 
   /** Mois déjà importés dans ce volet (et bottins communs d'avant les volets), avec leur nombre de lignes. */
   async mois(population: Population = 'VOLONTAIRE') {
-    return this.lignes.query<
+    // Sorties du pointage d'avant le 03/12/2026 (sans opération) : comptées dans leur bottin
+    const anciennes = new Map(
+      (
+        await this.lignes.query<{ mois: string; n: number }[]>(
+          `SELECT to_char(v."dateSortie", 'YYYY-MM') AS mois, count(*)::int AS n
+             FROM volontaire v
+             JOIN LATERAL (SELECT * FROM mouvement_volontaire m WHERE m."volontaireId" = v.id AND m.type = 'SORTIE'
+                            ORDER BY m."creeLe" DESC, m.id DESC LIMIT 1) m ON true
+            WHERE v.population = $1 AND v.statut = 'SORTI' AND v."motifSortie" = 'RECRUTE_FP'
+              AND m.details->>'observation' LIKE 'Premier salaire au bottin%'
+              AND NOT EXISTS (SELECT 1 FROM demande_bottin d WHERE d."volontaireId" = v.id AND d.type = 'SORTIE')
+            GROUP BY 1`,
+          [population],
+        )
+      ).map((x) => [x.mois, x.n]),
+    );
+    const mois = await this.lignes.query<
       {
         mois: string;
         n: number;
@@ -261,6 +277,10 @@ export class BottinService {
         GROUP BY l.mois ORDER BY l.mois DESC`,
       [population],
     );
+    return mois.map((m) => ({
+      ...m,
+      validees: m.validees + (anciennes.get(m.mois) ?? 0),
+    }));
   }
 
   /**
@@ -542,6 +562,58 @@ export class BottinService {
       throw new NotFoundException(
         `Aucun bottin de ${moisEnClair(mois)} n’a été importé ici.`,
       );
+    // Sorties faites avant les opérations (pointage d'avant le 03/12/2026) : aucune opération ne
+    // les relie à la ligne. On les retrouve par l'observation « Premier salaire au bottin de … »,
+    // puis le matricule, sinon le nom exact — sinon l'onglet « Sortis » restait à 0 (04/12/2026).
+    const anciennes = await this.lignes.query<
+      {
+        id: string;
+        nomComplet: string;
+        nomNormalise: string;
+        obs: string | null;
+        statut: string | null;
+      }[]
+    >(
+      `SELECT v.id, v."nomComplet", v."nomNormalise", m.details->>'observation' AS obs,
+              (SELECT a.statut FROM agent_recense a WHERE a."volontaireId" = v.id ORDER BY a.id LIMIT 1) AS statut
+         FROM volontaire v
+         JOIN LATERAL (SELECT * FROM mouvement_volontaire m WHERE m."volontaireId" = v.id AND m.type = 'SORTIE'
+                        ORDER BY m."creeLe" DESC, m.id DESC LIMIT 1) m ON true
+        WHERE v.population = $1 AND v.statut = 'SORTI' AND v."motifSortie" = 'RECRUTE_FP'
+          AND m.details->>'observation' LIKE $2
+          AND NOT EXISTS (SELECT 1 FROM demande_bottin d WHERE d."volontaireId" = v.id AND d.type = 'SORTIE')`,
+      [population, `Premier salaire au bottin de ${moisEnClair(mois)}%`],
+    );
+    if (anciennes.length) {
+      const prises = new Set<string>();
+      const relier = (
+        l: (typeof lignes)[number],
+        v: (typeof anciennes)[number],
+      ) => {
+        prises.add(v.id);
+        l.etat = 'VALIDEE';
+        l.personne = v.nomComplet;
+        l.statut = v.statut === 'CONTRACTUEL' ? 'CONTRACTUEL' : 'FONCTIONNAIRE';
+      };
+      const libres = lignes.filter((l) => !l.demande);
+      for (const l of libres)
+        if (l.matricule) {
+          const v = anciennes.find(
+            (x) =>
+              !prises.has(x.id) &&
+              (x.obs ?? '').includes(`(matricule ${l.matricule})`),
+          );
+          if (v) relier(l, v);
+        }
+      for (const l of libres)
+        if (!l.etat) {
+          const n = normaliser(l.nomComplet);
+          const v = anciennes.find(
+            (x) => !prises.has(x.id) && x.nomNormalise === n,
+          );
+          if (v) relier(l, v);
+        }
+    }
     return {
       mois,
       fichiers: fichiers.map((f) => ({

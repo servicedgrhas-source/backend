@@ -177,6 +177,8 @@ export interface FiltreListe {
   controle?: boolean;
   /** Retraits d'un bottin : seulement ses sorties au premier salaire (pas les retraits par motif). */
   sorties?: boolean;
+  /** Seulement les retraits faits par le pointage (liste de toutes ses opérations). */
+  pointageSeul?: boolean;
 }
 
 /** Les filtres lus dans l'adresse (?departement=&cycle=&motif=&etat=&q=&apercu=1). */
@@ -1981,8 +1983,10 @@ export class DemandesBottinService implements OnApplicationBootstrap {
     );
     // Sorties faites avant le contrôle des demandes (pointages d'avant le 03/12/2026)
     const avant = (
-      await this.volontaires.query<{ id: string; dateSortie: string | null }[]>(
-        `SELECT v.id, v."dateSortie"::text AS "dateSortie"
+      await this.volontaires.query<
+        { id: string; dateSortie: string | null; par: string | null }[]
+      >(
+        `SELECT v.id, v."dateSortie"::text AS "dateSortie", m.par
            FROM volontaire v
            JOIN LATERAL (SELECT * FROM mouvement_volontaire m WHERE m."volontaireId" = v.id AND m.type = 'SORTIE'
                           ORDER BY m."creeLe" DESC, m.id DESC LIMIT 1) m ON true
@@ -1992,10 +1996,42 @@ export class DemandesBottinService implements OnApplicationBootstrap {
         [population],
       )
     ).filter((v) => !mois || v.dateSortie?.slice(0, 7) === mois);
+    // La liste générale des retraits (sans bottin) : TOUS les retirés du registre, même ceux sortis
+    // ailleurs que par le pointage (états de paiement, registre, alignement) — DGRHAS, 04/12/2026
+    const dejaVus = new Set([
+      ...ds
+        .filter((d) => etatListe(d.etat) !== 'REJETEE')
+        .map((d) => d.volontaireId),
+      ...avant.map((v) => v.id),
+    ]);
+    const registre =
+      mois || f.sorties || f.pointageSeul
+        ? []
+        : (
+            await this.volontaires.query<
+              {
+                id: string;
+                dateSortie: string | null;
+                motif: string | null;
+                par: string | null;
+                comment: string | null;
+              }[]
+            >(
+              `SELECT v.id, v."dateSortie"::text AS "dateSortie", v."motifSortie" AS motif,
+                      m.par, m.details->>'observation' AS comment
+                 FROM volontaire v
+                 LEFT JOIN LATERAL (SELECT * FROM mouvement_volontaire m WHERE m."volontaireId" = v.id AND m.type = 'SORTIE'
+                                     ORDER BY m."creeLe" DESC, m.id DESC LIMIT 1) m ON true
+                WHERE v.population = $1 AND v.statut = 'SORTI'
+                ORDER BY v."dateSortie" NULLS FIRST, v."nomComplet"`,
+              [population],
+            )
+          ).filter((v) => !dejaVus.has(v.id));
     const ids = [
       ...new Set([
         ...ds.map((d) => d.volontaireId).filter((x): x is string => !!x),
         ...avant.map((v) => v.id),
+        ...registre.map((v) => v.id),
       ]),
     ];
     const vols = new Map(
@@ -2006,6 +2042,8 @@ export class DemandesBottinService implements OnApplicationBootstrap {
     );
     // Chaque retrait : son motif, son état, et le mois d'où la bourse ne devait plus être payée
     type Retrait = {
+      par?: string | null;
+      comment?: string | null;
       id: string | null;
       nom: string;
       depSecours: string;
@@ -2025,6 +2063,29 @@ export class DemandesBottinService implements OnApplicationBootstrap {
     const dateFrDe = (m: string) =>
       /^\d{4}-\d{2}$/.test(m) ? `01/${m.slice(5, 7)}/${m.slice(0, 4)}` : '';
     const tous: Retrait[] = [
+      ...registre.map((r) => {
+        const motif = r.motif ?? '';
+        return {
+          id: r.id,
+          nom: vols.get(r.id)?.nomComplet ?? '',
+          depSecours: vols.get(r.id)?.departementBrut ?? '',
+          etat: 'VALIDEE',
+          motif,
+          depuis: (r.dateSortie ?? '').slice(0, 7),
+          date: dateFr(r.dateSortie),
+          obs:
+            motif === 'RECRUTE_FP'
+              ? 'SALARIE'
+              : motif
+                ? obsMotif(motif, '')
+                : 'RETIRE',
+          // Sans mouvement de sortie : la personne est arrivée déjà retirée à l'import du registre
+          par: r.par,
+          comment: r.par
+            ? r.comment
+            : 'Déjà retiré à l’import du registre des volontaires',
+        };
+      }),
       ...avant.map((a) => ({
         id: a.id,
         nom: vols.get(a.id)?.nomComplet ?? '',
@@ -2034,6 +2095,8 @@ export class DemandesBottinService implements OnApplicationBootstrap {
         depuis: (a.dateSortie ?? '').slice(0, 7),
         date: dateFrDe((a.dateSortie ?? '').slice(0, 7)),
         obs: 'SALARIE',
+        par: a.par,
+        comment: 'Pointage du bottin d’avant le 03/12/2026',
       })),
       ...ds.map((d) => {
         const x = d.donnees;
@@ -2103,6 +2166,9 @@ export class DemandesBottinService implements OnApplicationBootstrap {
             ? `${r.obs} (REINTEGRE)`
             : r.obs,
         date: r.date,
+        volontaireId: r.id,
+        par: r.par ?? null,
+        comment: r.comment ?? null,
       };
     };
     const qui = k.vol ? 'VOLONTAIRES' : 'COMMUNAUTAIRES';
@@ -2359,7 +2425,10 @@ export class DemandesBottinService implements OnApplicationBootstrap {
       ...(population === 'VOLONTAIRE'
         ? [await this.classeurAjoutes(population, f)]
         : []),
-      await this.classeurRetraits(population, null, f),
+      await this.classeurRetraits(population, null, {
+        ...f,
+        pointageSeul: true,
+      }),
       await this.classeurMouvements(population, 'TRANSFERT', f),
       await this.classeurMouvements(population, 'REINTEGRATION', f),
     ];
