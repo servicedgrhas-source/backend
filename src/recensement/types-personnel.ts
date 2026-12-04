@@ -1,6 +1,6 @@
 /**
  * Types de personnel du projet de loi (DG, vocaux du 04/12/2026) : enseignant ; administratif et
- * économique ; recherche pédagogique (l'INRAP) ; inspection ; orientation scolaire et
+ * économique ; développement des curricula (l'INRAP) ; inspection ; orientation scolaire et
  * professionnelle ; santé et social en milieu scolaire ; technique.
  *
  * Le type n'est pas saisi : il se déduit de ce qui est écrit sur la fiche (« dès qu'on donne une
@@ -33,9 +33,9 @@ export const TYPES_PERSONNEL: TypePersonnel[] = [
     court: 'Admin.',
   },
   {
-    code: 'RECHERCHE',
-    libelle: 'Personnel de recherche pédagogique',
-    court: 'Rech.',
+    code: 'CURRICULA',
+    libelle: 'Personnel de développement des curricula',
+    court: 'Curricula',
   },
   { code: 'INSPECTION', libelle: 'Personnel d’inspection', court: 'Inspect.' },
   {
@@ -65,7 +65,7 @@ export const REGLES_TYPES_PERSONNEL: [string, string][] = [
     'SANTE_SOCIAL',
     'INFIRMI|MEDECIN|SAGE.?FEMME|SANTE|SOIGNANT|PHARMACIEN|PSYCHOLOGUE|DISPENSAIRE|ASSISTANTE? SOCIAL|ASSISTANTE? DE SERVICE SOCIAL|TRAVAILLEU.{1,3} SOCIA|AFFAIRES SOCIALES',
   ],
-  ['RECHERCHE', 'CHERCHEUR|RECHERCHE|INRAP'],
+  ['CURRICULA', 'CURRICUL|CHERCHEUR|RECHERCHE|INRAP'],
   [
     'ENSEIGNANT',
     'ENSEI|ENSIG|ENSEG|INS.?.?ITUT(EUR|RICE)|^INST|P.?OFESSEUR|PROSSEUR|^PROF|^PCEG|^PCEPS|^MEPS|ARTS PLASTIQUES|^PCL|^PLP|^PTA|^PEPS|MAITRE|MAITRESSE|EDUCATEUR|EDUCATRICE|MONITEUR|MONITRICE|ALPHABETISEUR|ANIMATEUR|ANIMATRICE|PROVISEUR|CENSEUR|DIRECT(EUR|RICE) DES ETUDES|DIRECT(EUR|RICE) (D.?|DE L.?)ECOLE|FRANCAIS|ANGLAIS|ESPAGNOL|ALLEMAND|PHILOSOPH|MATHEMATIQ|HISTOIRE|GEOGRAPH|SCIENCES|PHYSIQUE|CHIMIE|BIOLOGIE|^EPS|LETTRES|PRIMAIRE|PRESCOLAIRE|^COLLEGE|^LYCEE|ALPHABETISATION',

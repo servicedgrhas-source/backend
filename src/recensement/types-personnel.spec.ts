@@ -16,7 +16,8 @@ describe('Types de personnel (DG, 04/12/2026)', () => {
     expect(typeDuTexte('Infirmier')).toBe('SANTE_SOCIAL');
     expect(typeDuTexte('Chauffeur')).toBe('TECHNIQUE');
     expect(typeDuTexte('Informaticien')).toBe('TECHNIQUE');
-    expect(typeDuTexte('Chercheur')).toBe('RECHERCHE');
+    expect(typeDuTexte('Chercheur')).toBe('CURRICULA');
+    expect(typeDuTexte('Concepteur des curricula')).toBe('CURRICULA');
     expect(typeDuTexte('Insrituteur adjoint contractuel')).toBe('ENSEIGNANT');
     expect(typeDuTexte('Pofesseur certifié des lycées')).toBe('ENSEIGNANT');
     expect(typeDuTexte('Commis des S.A.F.')).toBe('ADMINISTRATIF');
