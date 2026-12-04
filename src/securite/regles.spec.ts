@@ -53,6 +53,30 @@ describe('Outil de détection : règles', () => {
     });
     expect(classer('/api/recensement/export', 'GET').export).toBe(true);
     expect(classer('/api/mutations/excel', 'GET').export).toBe(true);
+    // Pointage du bottin : l'écran n'est pas un export, l'Excel et le fichier déposé le sont
+    expect(
+      classer(
+        '/api/enrolement/bottin/listes/payes?format=modele&apercu=1',
+        'GET',
+      ).export,
+    ).toBe(false);
+    expect(
+      classer('/api/enrolement/bottin/situation?q=jean', 'GET').export,
+    ).toBe(false);
+    expect(
+      classer('/api/enrolement/bottin/communautaires/mois/2026-12', 'GET')
+        .export,
+    ).toBe(false);
+    expect(
+      classer('/api/enrolement/bottin/listes/operations?format=xlsx&q=a', 'GET')
+        .export,
+    ).toBe(true);
+    expect(
+      classer('/api/enrolement/bottin/mois/2026-12?format=xlsx', 'GET').export,
+    ).toBe(true);
+    expect(classer('/api/enrolement/bottin/fichiers/3', 'GET').export).toBe(
+      true,
+    );
     expect(classer('/api/recensement/agents/42', 'PUT').fiche).toBeNull();
   });
 

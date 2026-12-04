@@ -156,8 +156,16 @@ const FICHES: [RegExp, string][] = [
   [/^doublons\/[^/]+\/([^/]+)$/, 'doublon'],
 ];
 
-/** Exports d'une base entière (Excel, Word, PDF, bottin, sauvegarde). */
-const EXPORT = /(^|\/)(excel|export|word|bottin|telecharger|listes|pdf)(\/|$)/;
+/** Exports d'une base entière (Excel, Word, PDF, sauvegarde). */
+const EXPORT = /(^|\/)(excel|export|word|telecharger|listes|pdf)(\/|$)/;
+/**
+ * Pointage du bottin : l'écran du compte qui pointe appelle sans cesse `enrolement/bottin/...`
+ * (listes, recherche, bottins) ; seuls les vrais téléchargements comptent comme exports : l'Excel
+ * (`?format=xlsx`) et le fichier de la Solde déposé (04/12/2026).
+ */
+const BOTTIN = /^enrolement\/bottin(\/|$)/;
+const exportBottin = (chemin: string, requete: string) =>
+  /(^|&)format=xlsx(&|$)/.test(requete) || /\/fichiers\/[^/]+$/.test(chemin);
 
 /**
  * Adresses pièges : tentantes pour un programme qui cherche à tout récupérer, jamais appelées par
@@ -218,7 +226,12 @@ export function classer(cheminBrut: string, methode: string): Classe {
     commune,
     lecture,
     fiche,
-    export: lecture && !commune && EXPORT.test(chemin),
+    export:
+      lecture &&
+      !commune &&
+      (BOTTIN.test(chemin)
+        ? exportBottin(chemin, cheminBrut.split('?')[1] ?? '')
+        : EXPORT.test(chemin)),
   };
 }
 

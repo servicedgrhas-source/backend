@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Repository } from 'typeorm';
 import type { UtilisateurConnecte } from '../auth/auth';
@@ -533,6 +537,11 @@ export class BottinService {
         ORDER BY (d.id IS NULL), l."nomComplet"`,
       [mois, population],
     );
+    // Un mois sans bottin importé dans ce volet (adresse tapée à la main) : pas de bottin vide
+    if (!fichiers.length && !lignes.length)
+      throw new NotFoundException(
+        `Aucun bottin de ${moisEnClair(mois)} n’a été importé ici.`,
+      );
     return {
       mois,
       fichiers: fichiers.map((f) => ({

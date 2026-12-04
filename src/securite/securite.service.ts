@@ -203,7 +203,8 @@ export class SecuriteService {
   ): Promise<boolean> {
     if (this.exempte(u)) return false;
     const t = Date.now();
-    const classe = classer(req.path, req.method);
+    // Avec la requête (?format=xlsx…) : le pointage du bottin ne compte que ses vrais téléchargements
+    const classe = classer(req.originalUrl ?? req.path, req.method);
     (
       req as Request & { securite?: { u: UtilisateurConnecte; classe: Classe } }
     ).securite = { u, classe };
