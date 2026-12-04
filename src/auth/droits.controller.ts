@@ -31,6 +31,7 @@ import {
   validerDroits,
   type ConfigDroits,
 } from './droits';
+import { ATTRIBUTIONS_DGES_DGAENF } from './attributions-dges-dgaenf';
 import {
   ATTRIBUTIONS_DDEPPSA,
   ATTRIBUTIONS_DGRHAS,
@@ -397,6 +398,20 @@ export class DroitsController {
         ? forme(a, a.base === 'DG' ? null : codeDuPoste(s.sigle!))
         : null;
     }
+    // DGES et DGAENF (arrêtés 8267 et 8268) : le texte, et sa place dans le circuit des demandes
+    const t = s.sigle
+      ? ATTRIBUTIONS_DGES_DGAENF.find((x) => x.sigles.includes(s.sigle!))
+      : undefined;
+    if (t)
+      return {
+        ...forme(t, null),
+        circuit:
+          s.type === 'BUREAU'
+            ? 'Les demandes de ses agents partent d’abord au chef de service : le bureau ne vise pas (DG, 04/12/2026).'
+            : s.type === 'SERVICE' || s.sigle!.startsWith('SD-')
+              ? 'Le chef de service vise en premier les demandes de ses agents et de ceux de ses bureaux, puis les transmet au directeur.'
+              : 'Le directeur vise les demandes après ses chefs de service, puis les transmet au directeur général, qui seul les fait sortir vers la DGRHAS.',
+      };
     // Inspections scolaires (rangées sous leur DDEPPSA)
     if (s.type === 'INSPECTION') return forme(ATTRIBUTIONS_INSPECTION, null);
     // Secrétariat et services d'une DDEPPSA (pas ses inspections, traitées plus haut)
