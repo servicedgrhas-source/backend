@@ -200,14 +200,19 @@ export class PrestationsService {
       ];
     if (t.circuitExterne) {
       etapes.push(
-        { phase: 'EXTERNE', libelle: 'Lieu de service' },
-        { phase: 'EXTERNE', libelle: 'Inspection (ou direction centrale)' },
+        // Dans une direction, la demande entre par le chef de service, jamais par le bureau (DG, 04/12/2026)
+        {
+          phase: 'EXTERNE',
+          libelle:
+            'Lieu de service (l’école, ou le chef de service dans une direction)',
+        },
+        { phase: 'EXTERNE', libelle: 'Inspection (ou directeur)' },
         {
           phase: 'EXTERNE',
           libelle:
             t.decision === 'DDEPPSA'
               ? 'Direction départementale (DDEPPSA)'
-              : 'DDEPPSA (ou direction générale)',
+              : 'DDEPPSA (ou directeur général)',
         },
       );
     }

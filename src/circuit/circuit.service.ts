@@ -96,6 +96,9 @@ const ROLE_PAR_TYPE: Record<string, string[]> = {
   DGRHAS: ['DG'],
 };
 
+/** Bureaux : jamais une étape de la voie hiérarchique (« le bureau c'est trop bas »). */
+const BUREAUX = ['BUREAU', 'BUREAU_DGRHAS'];
+
 /** Type de mutation selon le motif (demandes saisies ou importées avant le catalogue). */
 const TYPE_PAR_MOTIF: Record<string, string> = {
   ANCIENNETE: 'MUTATION_ANCIENNETE',
@@ -990,7 +993,11 @@ export class CircuitService implements OnModuleInit {
         : null;
       while (s && !vus.has(s.id)) {
         vus.add(s.id);
-        circuit.push(this.etape('EXTERNE', s, null));
+        // Le bureau est trop bas : dans une direction, la demande entre par le chef de SERVICE,
+        // puis le directeur, puis le directeur général (DG, 04/12/2026). Un agent d'un bureau
+        // commence donc à son service ; un bureau sans parent reste sa seule étape.
+        if (!BUREAUX.includes(s.type) || !s.parentId)
+          circuit.push(this.etape('EXTERNE', s, null));
         // Jusqu'au DDEPPSA ou à la direction générale (pas au cabinet ni au ministère)
         if (
           s.type === 'DDEPPSA' ||
