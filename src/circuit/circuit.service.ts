@@ -196,6 +196,12 @@ export class CircuitService implements OnModuleInit {
     );
     const manquants = CATALOGUE.filter((t) => !codes.has(t.code));
     if (manquants.length) await this.types.save(manquants);
+    // (04/12/2026) Le certificat des services faits passait par « BF », qui est le bureau du FICHIER :
+    // il entre au bureau des finances (SFM-BF), sous le service des finances, s'il n'a pas été changé
+    await this.types.query(
+      `UPDATE type_prestation SET "etapesInternes" = '["SFM-BF","SFM","DAAF","DGRHAS"]'::jsonb
+        WHERE code = 'CERTIFICAT_SERVICES_FAITS' AND "etapesInternes" = '["BF","SFM","DAAF","DGRHAS"]'::jsonb`,
+    );
     // Demandes enregistrées avant les circuits : elles entrent au bureau de la DGRHAS
     await this.mettreEnCircuit();
   }
@@ -356,6 +362,19 @@ export class CircuitService implements OnModuleInit {
   ) {
     const s = await this.structures.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Structure introuvable');
+    // (04/12/2026) Un poste de la DGRHAS n'est pas un « responsable de structure » : son compte a le
+    // rôle de son poste (arrêté 8271), créé dans Administration › Droits › Les postes
+    if (
+      [
+        'DGRHAS',
+        'DIRECTION_DGRHAS',
+        'SERVICE_DGRHAS',
+        'BUREAU_DGRHAS',
+      ].includes(s.type)
+    )
+      throw new BadRequestException(
+        'Poste de la DGRHAS : créez son compte dans Administration › Droits par rubrique › « Les postes de la DGRHAS » (il y reçoit le rôle de son poste).',
+      );
     if (!s.responsableId)
       throw new BadRequestException(
         'Désignez d’abord le responsable en poste.',

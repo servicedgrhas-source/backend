@@ -73,7 +73,12 @@ const TYPES_FICHIERS =
  * Filet de sécurité du compte visiteur : toute réponse qui serait un fichier (Excel, Word, PDF,
  * archive) ou un téléchargement est remplacée par un refus, quelle que soit l'adresse.
  */
-export function bloquerFichiers(res: Response) {
+export function bloquerFichiers(
+  res: Response,
+  message = 'Compte visiteur : la consultation est permise, pas l’impression ni le téléchargement.',
+  types: RegExp = TYPES_FICHIERS,
+  disposition = true,
+) {
   const setHeader = res.setHeader.bind(res) as (
     nom: string,
     valeur: number | string | readonly string[],
@@ -87,8 +92,8 @@ export function bloquerFichiers(res: Response) {
   ) => {
     const n = nom.toLowerCase();
     if (
-      n === 'content-disposition' ||
-      (n === 'content-type' && TYPES_FICHIERS.test(String(valeur)))
+      (disposition && n === 'content-disposition') ||
+      (n === 'content-type' && types.test(String(valeur)))
     ) {
       bloque = true;
       return res;
@@ -106,15 +111,21 @@ export function bloquerFichiers(res: Response) {
     res.statusCode = 403;
     res.removeHeader('Content-Length');
     setHeader('Content-Type', 'application/json; charset=utf-8');
-    return end(
-      JSON.stringify({
-        statusCode: 403,
-        message:
-          'Compte visiteur : la consultation est permise, pas l’impression ni le téléchargement.',
-      }),
-    );
+    return end(JSON.stringify({ statusCode: 403, message }));
   }) as Response['end'];
 }
+
+/**
+ * Comptes hors de la DGRHAS (DG, 04/12/2026 : « les impressions et les exportations, il n'y a que la
+ * DGRHAS ; importation, exportation, c'est exclusif à la DGRHAS ») : directions départementales,
+ * écoles et inspections, cabinet. Ils consultent les pièces jointes (images, PDF) de leurs demandes,
+ * mais ne reçoivent aucune exportation (Excel, Word, CSV, archive).
+ */
+export const ROLES_HORS_DGRHAS: Role[] = ['DDEPPSA', 'STRUCTURE', 'CABINET'];
+export const MESSAGE_HORS_DGRHAS =
+  'Les exportations et les impressions sont réservées à la DGRHAS.';
+const TYPES_EXPORTATIONS =
+  /officedocument|msword|ms-excel|spreadsheet|zip|gzip|sql|text\/csv/i;
 
 const CLE_PUBLIC = 'public';
 const CLE_ROLES = 'roles';
@@ -310,6 +321,14 @@ export class AuthGuard implements CanActivate {
       this.consultation(req.user, chemin);
       return true;
     }
+    // Hors DGRHAS : aucune exportation (Excel, Word, CSV, archive), quelle que soit l'adresse
+    if (ROLES_HORS_DGRHAS.includes(req.user.role))
+      bloquerFichiers(
+        ctx.switchToHttp().getResponse<Response>(),
+        MESSAGE_HORS_DGRHAS,
+        TYPES_EXPORTATIONS,
+        false,
+      );
     // Compte vide : tout ce qui n'est pas dans ses rubriques ouvertes lui est refusé
     // (sa seule règle ; puis le niveau de son rôle de départ, plus bas)
     if (req.user.compteVide) {

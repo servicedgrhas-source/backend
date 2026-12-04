@@ -555,6 +555,9 @@ const LECTURES_LIEES_MASQUE: Record<string, string[]> = {
   '/enrolement/effectifs-ecoles': ['ecoles-controle'],
   '/enrolement/saisie': ['enrolement/membres'],
   '/enrolement/volontaires': ['doublons/volontaires'],
+  // (04/12/2026) Les postes de la DGRHAS ont les notes masquées sauf le mouvement : leurs « Dossiers à
+  // traiter » lisent quand même leur liste de notes à viser
+  '/prestations': ['notes/a-faire'],
   '/personnel': ['recensement/tableau'],
   '/personnel/agents': [
     'recensement/tableau',

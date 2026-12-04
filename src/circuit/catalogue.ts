@@ -829,7 +829,8 @@ const D: Def[] = [
     decision: 'DGRHAS',
     decisionTexte: 'DGRHAS-Ministre',
     externe: false,
-    internes: ['BF', 'SFM', 'DAAF', 'DGRHAS'],
+    // Bureau des finances (SFM-BF), sous le service des finances : « BF » est le bureau du fichier
+    internes: ['SFM-BF', 'SFM', 'DAAF', 'DGRHAS'],
   },
   {
     numero: 42,

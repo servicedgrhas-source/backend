@@ -3,9 +3,15 @@ import {
   Body,
   Controller,
   Get,
+  Param,
+  ParseIntPipe,
+  Post,
   Put,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
+import * as bcrypt from 'bcryptjs';
+import { randomBytes, randomInt } from 'node:crypto';
+import { chiffrerCode, nouveauCode } from '../common/code-personnel';
 import { DataSource } from 'typeorm';
 import { ForbiddenException } from '@nestjs/common';
 import { peutConfierDroits, peutGererDroits } from './compte-depart';
@@ -13,6 +19,7 @@ import { JournalService, ParametresService } from '../core/core.service';
 import {
   CLE_DROITS,
   Roles,
+  TOUS_LES_ROLES,
   Utilisateur,
   type UtilisateurConnecte,
 } from './auth';
@@ -24,6 +31,23 @@ import {
   validerDroits,
   type ConfigDroits,
 } from './droits';
+import {
+  ATTRIBUTIONS_DDEPPSA,
+  ATTRIBUTIONS_DGRHAS,
+  ATTRIBUTIONS_INSPECTION,
+  codeDuPoste,
+  rubriquesDuPoste,
+  type Attribution,
+} from './postes';
+
+interface NoeudDgrhas {
+  id: number;
+  sigle: string | null;
+  nom: string;
+  type: string;
+  parentId: number | null;
+  niveau: number;
+}
 
 /** Administration › Droits : qui voit quoi, qui fait quoi (réunion DG du 26/10/2026). */
 @Controller('droits')
@@ -238,5 +262,243 @@ export class DroitsController {
       changements: await this.changementsDroits(avant, c),
     });
     return this.configuration(u);
+  }
+  /** Structures de la DGRHAS, dans l'ordre de l'organigramme (la DG d'abord, puis chaque branche). */
+  private async arbreDgrhas(): Promise<NoeudDgrhas[]> {
+    return this.db.query<NoeudDgrhas[]>(
+      `WITH RECURSIVE t AS (
+         SELECT id, sigle, nom, type, "parentId", 0 AS niveau, ARRAY[coalesce(ordre, 0), id] AS chemin
+           FROM structure WHERE type = 'DGRHAS' AND actif
+         UNION ALL
+         SELECT s.id, s.sigle, s.nom, s.type, s."parentId", t.niveau + 1, t.chemin || ARRAY[coalesce(s.ordre, 0), s.id]
+           FROM structure s JOIN t ON s."parentId" = t.id
+          WHERE s.actif AND s.type IN ('DIRECTION_DGRHAS', 'SERVICE_DGRHAS', 'BUREAU_DGRHAS') AND t.niveau < 4)
+       SELECT id, sigle, nom, type, "parentId", niveau FROM t ORDER BY chemin`,
+    );
+  }
+
+  /**
+   * Postes de la DGRHAS (DG, 04/12/2026) : pour chaque direction, service et bureau, ses attributions
+   * (arrêté 8271), le rôle proposé (rôle de départ, rubriques où il travaille, qu'il consulte) et les
+   * comptes déjà rattachés à ce poste. Un service reçoit ce que font ses bureaux, une direction ce que
+   * font ses services.
+   */
+  @Roles('ADMIN', 'DG')
+  @Get('postes')
+  async postes() {
+    const arbre = await this.arbreDgrhas();
+    const attribution = (n: NoeudDgrhas) =>
+      ATTRIBUTIONS_DGRHAS.find((a) => !!n.sigle && a.sigles.includes(n.sigle));
+    const enfants = new Map<number, NoeudDgrhas[]>();
+    for (const n of arbre)
+      if (n.parentId)
+        enfants.set(n.parentId, [...(enfants.get(n.parentId) ?? []), n]);
+    const dessous = (n: NoeudDgrhas): Attribution[] =>
+      (enfants.get(n.id) ?? []).flatMap((e) => {
+        const a = attribution(e);
+        return [...(a ? [a] : []), ...dessous(e)];
+      });
+    const comptes = await this.db.query<
+      {
+        id: string;
+        nom: string;
+        email: string;
+        role: string;
+        actif: boolean;
+        structureId: number;
+      }[]
+    >(
+      `SELECT id, nom, email, role, actif, "structureId" FROM utilisateur WHERE "structureId" = ANY($1) ORDER BY actif DESC, nom`,
+      [arbre.map((n) => n.id)],
+    );
+    const connues = new Set(Object.keys(RUBRIQUES_API));
+    return arbre.map((n) => {
+      const a = attribution(n);
+      const r = a
+        ? rubriquesDuPoste(a, dessous(n), a.base !== 'DG')
+        : { travaille: [], consulte: [] };
+      return {
+        structureId: n.id,
+        parentId: n.parentId,
+        sigle: n.sigle,
+        nom: n.nom,
+        type: n.type,
+        niveau: n.niveau,
+        comptes: comptes.filter((c) => c.structureId === n.id),
+        attribution: a
+          ? {
+              intitule: a.intitule,
+              chef: a.chef,
+              texte: a.texte,
+              missions: a.missions,
+              limite: a.limite ?? null,
+              base: a.base,
+              code:
+                a.base === 'DG' ? null : codeDuPoste(n.sigle ?? String(n.id)),
+              libelle: a.court,
+              travaille: r.travaille.filter((x) => connues.has(x)),
+              consulte: r.consulte.filter((x) => connues.has(x)),
+            }
+          : null,
+      };
+    });
+  }
+
+  /**
+   * Attributions officielles d'une structure (Organigramme, DG 04/12/2026 : « quand on clique sur un
+   * bureau, afficher ses attributions ») : bureaux, services et directions de la DGRHAS (arrêté 8271),
+   * secrétariat et services des DDEPPSA (arrêté 15351), inspections scolaires. Sinon null.
+   */
+  @Roles(...TOUS_LES_ROLES)
+  @Get('attributions/:id')
+  async attributions(@Param('id', ParseIntPipe) id: number) {
+    const [s] = await this.db.query<
+      {
+        sigle: string | null;
+        nom: string;
+        type: string;
+        parentType: string | null;
+      }[]
+    >(
+      `SELECT s.sigle, s.nom, s.type, p.type AS "parentType"
+         FROM structure s LEFT JOIN structure p ON p.id = s."parentId" WHERE s.id = $1`,
+      [id],
+    );
+    if (!s) return null;
+    const forme = (
+      a: Omit<
+        Attribution,
+        'sigles' | 'court' | 'travaille' | 'consulte' | 'base'
+      > & {
+        court?: string;
+      },
+      code: string | null,
+    ) => ({
+      intitule: a.intitule,
+      chef: a.chef,
+      texte: a.texte,
+      missions: a.missions,
+      limite: a.limite ?? null,
+      code,
+      libelle: a.court ?? null,
+    });
+    if (
+      [
+        'DGRHAS',
+        'DIRECTION_DGRHAS',
+        'SERVICE_DGRHAS',
+        'BUREAU_DGRHAS',
+      ].includes(s.type)
+    ) {
+      const a = ATTRIBUTIONS_DGRHAS.find(
+        (x) => !!s.sigle && x.sigles.includes(s.sigle),
+      );
+      return a
+        ? forme(a, a.base === 'DG' ? null : codeDuPoste(s.sigle!))
+        : null;
+    }
+    // Inspections scolaires (rangées sous leur DDEPPSA)
+    if (s.type === 'INSPECTION') return forme(ATTRIBUTIONS_INSPECTION, null);
+    // Secrétariat et services d'une DDEPPSA (pas ses inspections, traitées plus haut)
+    if (s.parentType === 'DDEPPSA' && ['SERVICE', 'BUREAU'].includes(s.type)) {
+      const a = ATTRIBUTIONS_DDEPPSA.find((x) => x.nom.test(s.nom));
+      return a ? forme(a, null) : null;
+    }
+    return null;
+  }
+  /**
+   * Compte d'un poste de la DGRHAS (DG, 04/12/2026 : « on crée le compte pour un poste, pas pour une
+   * personne ») : rattaché au bureau, au service ou à la direction (il reçoit les demandes de son
+   * étape du circuit), avec le rôle de départ du poste et, s'il est enregistré, le rôle du poste.
+   * Mot de passe provisoire et code personnel montrés une seule fois.
+   */
+  @Roles('ADMIN', 'DG')
+  @Post('postes/:id/compte')
+  async compteDuPoste(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { email?: string; nom?: string },
+  ) {
+    const c = this.lire();
+    if (!peutGererDroits(u, c.gestionnaires))
+      throw new ForbiddenException(
+        'Les comptes des postes se créent par le compte administrateur de départ et le DG, ou par un administrateur à qui ils ont confié les droits.',
+      );
+    const noeud = (await this.arbreDgrhas()).find((n) => n.id === id);
+    const a = noeud
+      ? ATTRIBUTIONS_DGRHAS.find(
+          (x) => !!noeud.sigle && x.sigles.includes(noeud.sigle),
+        )
+      : undefined;
+    if (!noeud || !a)
+      throw new BadRequestException(
+        'Ce poste n’est pas dans l’arrêté des services et bureaux de la DGRHAS.',
+      );
+    if (a.base === 'DG')
+      throw new BadRequestException(
+        'Le compte du DG se crée dans Administration › Utilisateurs.',
+      );
+    const email = (body.email ?? '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
+      throw new BadRequestException(
+        'Indiquez l’adresse e-mail du compte (elle sert d’identifiant).',
+      );
+    const [existe] = await this.db.query<{ id: string }[]>(
+      `SELECT id FROM utilisateur WHERE lower(email) = $1`,
+      [email],
+    );
+    if (existe)
+      throw new BadRequestException(
+        'Un compte existe déjà avec cette adresse : modifiez-le dans Administration › Utilisateurs.',
+      );
+    // Nom affiché sous les visas : la personne si on la donne, sinon le responsable en poste, sinon le poste
+    const [resp] = await this.db.query<{ nom: string }[]>(
+      `SELECT a."nomComplet" AS nom FROM structure s JOIN agent_recense a ON a.id = s."responsableId" WHERE s.id = $1`,
+      [id],
+    );
+    const nom =
+      (body.nom ?? '').trim() || resp?.nom || `${a.chef} — ${a.court}`;
+    if (nom.length > 120) throw new BadRequestException('Nom trop long.');
+    const motDePasse = `${randomBytes(6).toString('base64url')}-${randomInt(100, 1000)}`;
+    const code = nouveauCode();
+    const [cree] = await this.db.query<{ id: string }[]>(
+      `INSERT INTO utilisateur (email, nom, role, "structureId", "departementId", actif, "motDePasseHash", "codeChiffre", "codeCreeLe")
+       VALUES ($1, $2, $3, $4, NULL, true, $5, $6, now()) RETURNING id`,
+      [
+        email,
+        nom,
+        a.base,
+        id,
+        await bcrypt.hash(motDePasse, 10),
+        chiffrerCode(code),
+      ],
+    );
+    // Le rôle du poste, s'il a été enregistré dans les droits
+    const roleDuPoste = codeDuPoste(noeud.sigle!);
+    const avecRole = !!c.rolesPerso?.[roleDuPoste];
+    if (avecRole) {
+      const n = {
+        ...c,
+        attributions: { ...(c.attributions ?? {}), [cree.id]: roleDuPoste },
+      };
+      await this.db.query(
+        `INSERT INTO parametre (cle, valeur, description) VALUES ($1, $2, $3)
+         ON CONFLICT (cle) DO UPDATE SET valeur = EXCLUDED.valeur`,
+        [
+          CLE_DROITS,
+          JSON.stringify(n),
+          'Droits par rubrique, par rôle et par personne (Administration › Droits)',
+        ],
+      );
+      await this.params.charger();
+    }
+    await this.journal.log(u, 'CREATION_UTILISATEUR', 'utilisateur', cree.id, {
+      email,
+      role: a.base,
+      structure: noeud.sigle,
+      poste: a.court,
+      rolePerso: avecRole ? roleDuPoste : null,
+    });
+    return { email, nom, motDePasse, code, poste: a.court, avecRole };
   }
 }
