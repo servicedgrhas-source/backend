@@ -73,6 +73,7 @@ import {
   type AgesRetraite,
   type CriteresAgents,
 } from './criteres-agents';
+import { TYPES_PERSONNEL, typePersonnelDe } from './types-personnel';
 
 /** Périmètre d'un compte : tout (DGRHAS), un département (DDEPPSA), des structures (chef d'établissement, inspection…). */
 export type Perimetre =
@@ -103,7 +104,9 @@ export interface FiltresAgents extends CriteresAgents {
   rattachement?: string;
   /**
    * Volontaires et communautaires selon la bourse (DG, 02/12/2026) : VOLONTAIRE ou COMMUNAUTAIRE
-   * (payés par cette bourse), PAYE (par l'une ou l'autre), NON_PAYE (sur aucune des deux).
+   * (payés par cette bourse), PAYE (par l'une ou l'autre), NON_PAYE (sur aucune des deux) ;
+   * CONTROLES : les agents comptés au tableau de bord (DG, 04/12/2026), sans les volontaires et
+   * communautaires non payés.
    */
   bourse?: string;
   page?: number;
@@ -511,6 +514,8 @@ export class RecensementService {
       ajouter(`${vc} AND ${enBourse} AND vb.population = $X)`, f.bourse);
     else if (f.bourse === 'PAYE') conds.push(`${vc} AND ${enBourse})`);
     else if (f.bourse === 'NON_PAYE') conds.push(`${vc} AND NOT ${enBourse})`);
+    else if (f.bourse === 'CONTROLES')
+      conds.push(`NOT (${vc} AND NOT ${enBourse}))`);
     const lieuEcrit = `coalesce(trim(a.donnees->>'LIEU_SERVICE'), '') <> ''`;
     if (f.rattachement === 'SANS_LIEU')
       conds.push(`a."structureId" IS NULL AND ${lieuEcrit}`);
@@ -884,10 +889,22 @@ export class RecensementService {
           )
         )[0] ?? null)
       : null;
+    // Type de personnel (DG, 04/12/2026) : déduit de la fonction, du grade ou du registre
+    const type = typePersonnelDe({
+      donnees: a.donnees,
+      categorieRegistre:
+        volontaire?.statut === 'EN_POSTE' ? volontaire.categorie : null,
+    });
     return {
       agent: a,
       parcours: parcoursDe(a),
       volontaire,
+      typePersonnel: {
+        ...type,
+        libelle:
+          TYPES_PERSONNEL.find((t) => t.code === type.code)?.libelle ??
+          type.code,
+      },
       structure: structure
         ? { id: structure.id, nom: structure.nom, sigle: structure.sigle }
         : null,

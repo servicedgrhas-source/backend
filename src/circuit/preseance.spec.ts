@@ -42,4 +42,15 @@ describe('Ordre de préséance des structures', () => {
       'Boko-Songho 10',
     ]);
   });
+  it('DG 04/12 : directions départementales après les directions centrales, puis inspections, services, bureaux', () => {
+    const l = [
+      s('BUREAU', 'B'),
+      s('SERVICE', 'S'),
+      s('INSPECTION', 'IEPA'),
+      s('DDEPPSA', 'DD'),
+      s('DIRECTION_CENTRALE', 'DC'),
+      s('MINISTERE', 'MIN'),
+    ].sort(parPreseance);
+    expect(l.map((x) => x.sigle)).toEqual(['MIN', 'DC', 'DD', 'IEPA', 'S', 'B']);
+  });
 });

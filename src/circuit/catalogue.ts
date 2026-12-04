@@ -1381,8 +1381,10 @@ const RESPONSABLE_CYCLE: Record<string, string> = {
 
 /**
  * Ordre de préséance des niveaux, quand le DG n'a pas rangé les structures (flèches ou glisser) :
- * le cabinet, l'inspection générale (au-dessus des directions), les directions générales, puis les
- * directions centrales, les services, les bureaux ; côté départements, DDEPPSA, inspections, écoles.
+ * le ministère, le cabinet, l'inspection générale (au-dessus des directions), les directions
+ * générales, puis les directions centrales. Les directions départementales viennent ensuite : le
+ * directeur départemental a rang de chef de service (DG, 04/12/2026) ; puis les inspections (« après
+ * les directions départementales »), puis les services et les bureaux ; les écoles en dernier.
  */
 const PRESEANCE: Record<string, number> = {
   MINISTERE: 0,
@@ -1394,12 +1396,12 @@ const PRESEANCE: Record<string, number> = {
   ORGANISME_TUTELLE: 3.5,
   DIRECTION_CENTRALE: 4,
   DIRECTION_DGRHAS: 4,
+  DDEPPSA: 4.5,
+  INSPECTION: 4.6,
   SERVICE: 5,
   SERVICE_DGRHAS: 5,
   BUREAU: 6,
   BUREAU_DGRHAS: 6,
-  DDEPPSA: 7,
-  INSPECTION: 8,
   ETABLISSEMENT: 9,
 };
 const sigles = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });

@@ -3,6 +3,11 @@
  * à compter (assistant du DG) et à ouvrir la liste des agents. Un chiffre et sa liste ne peuvent
  * donc pas se contredire. « a » désigne agent_recense.
  */
+import {
+  CODES_TYPES_PERSONNEL,
+  SQL_TYPE_PERSONNEL,
+} from './types-personnel';
+
 export interface CriteresAgents {
   /** M, F, ou INCONNU (pas écrit). */
   genre?: string;
@@ -22,6 +27,8 @@ export interface CriteresAgents {
   matricule?: string;
   /** ECRITE ou INCONNU. */
   specialite?: string;
+  /** Type de personnel déduit de la fiche (types-personnel.ts) : ENSEIGNANT… ou A_PRECISER. */
+  typePersonnel?: string;
   /** Seulement les fiches admises (pas celles à contrôler, à décider ou rejetées). */
   admis?: boolean;
 }
@@ -81,6 +88,10 @@ export function criteresDe(
     ageMax: ageLu(q.ageMax),
     age: q.age === 'INCONNU' ? 'INCONNU' : undefined,
     retraite: q.retraite && retraiteValide(q.retraite) ? q.retraite : undefined,
+    typePersonnel:
+      q.typePersonnel && CODES_TYPES_PERSONNEL.includes(q.typePersonnel)
+        ? q.typePersonnel
+        : undefined,
     admis: q.admis === '1' || undefined,
   };
 }
@@ -155,6 +166,8 @@ export function conditionsCriteres(
   if (c.categorie) ajouter(`${SQL_CATEGORIE} = $X`, c.categorie);
   if (c.cycle) ajouter(`${SQL_CYCLE} = $X`, c.cycle);
   if (c.lieu) ajouter(`${SQL_LIEU} = $X`, c.lieu);
+  if (c.typePersonnel)
+    ajouter(`${SQL_TYPE_PERSONNEL} = $X`, c.typePersonnel);
   if (c.age === 'INCONNU') ajouter(SQL_SANS_AGE);
   if (c.ageMin !== undefined) ajouter(`${SQL_AGE} >= $X`, c.ageMin);
   if (c.ageMax !== undefined) ajouter(`${SQL_AGE} <= $X`, c.ageMax);

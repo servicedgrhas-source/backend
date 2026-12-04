@@ -11,6 +11,8 @@ import {
 } from './auth/auth';
 import { SecuriteService } from './securite/securite.service';
 import { ParametresService } from './core/core.service';
+import { SQL_TYPE_PERSONNEL } from './recensement/types-personnel';
+import { CalculMemorise } from './common/calcul-memorise';
 
 type Ligne = Record<string, string | number | null>;
 
@@ -20,11 +22,35 @@ const REFUSEE = `(decision IS NOT DISTINCT FROM 'REJETEE' OR (decision IS NULL A
 
 @Controller()
 export class DashboardController {
+  /**
+   * Types de personnel (DG, 04/12/2026) : les mêmes agents que les cartes du tableau de bord (les
+   * contrôlés : fonctionnaires, contractuels, volontaires et communautaires payés en bourse). Le type
+   * se lit dans le texte de chaque fiche : le calcul est gardé tant que les fiches ne changent pas.
+   */
+  private readonly typesPersonnel: CalculMemorise<Record<string, number>>;
+
   constructor(
     @InjectDataSource() private readonly db: DataSource,
     private readonly params: ParametresService,
     private readonly securite: SecuriteService,
-  ) {}
+  ) {
+    this.typesPersonnel = new CalculMemorise(
+      db,
+      ['agent_recense', 'volontaire'],
+      async () => {
+        const lignes = await db.query<{ t: string; n: number }[]>(
+          `SELECT ${SQL_TYPE_PERSONNEL} AS t, count(*)::int AS n FROM agent_recense a
+            WHERE coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND a.retrait IS NULL
+              AND (a.statut NOT IN ('VOLONTAIRE', 'COMMUNAUTAIRE') OR EXISTS (SELECT 1 FROM volontaire vp
+                   WHERE vp.id = a."volontaireId" AND vp.statut = 'EN_POSTE'))
+            GROUP BY 1`,
+        );
+        return Object.fromEntries(lignes.map((l) => [l.t, l.n]));
+      },
+      'Types de personnel (tableau de bord)',
+    );
+    this.typesPersonnel.prechauffer();
+  }
 
   @Public()
   @Get('sante')
@@ -85,7 +111,7 @@ export class DashboardController {
   @Get('tableau-de-bord')
   async tableau() {
     // Tout le pays en un seul aller-retour (sous-requêtes agrégées) ; les paquets à part, en parallèle
-    const [[t], lots] = await Promise.all([
+    const [[t], lots, types] = await Promise.all([
       this.db.query<Record<string, unknown>[]>(
         `SELECT
           (SELECT json_build_object(
@@ -168,6 +194,10 @@ export class DashboardController {
                       WHEN type IN ('DIRECTION_GENERALE', 'DGRHAS') THEN 'DIRECTIONS_GENERALES'
                       WHEN type IN ('DIRECTION_CENTRALE', 'DIRECTION_DGRHAS') THEN 'DIRECTIONS_CENTRALES'
                       WHEN type = 'CABINET' THEN 'CABINET'
+                      -- (DG, 04/12/2026 : ministère, inspection générale et organismes sous tutelle séparés)
+                      WHEN type = 'MINISTERE' THEN 'MINISTERE'
+                      WHEN type = 'INSPECTION_GENERALE' THEN 'INSPECTION_GENERALE'
+                      WHEN type = 'ORGANISME_TUTELLE' THEN 'ORGANISMES'
                       ELSE 'AUTRES' END AS k, count(*)::int AS n
                FROM structure WHERE actif GROUP BY 1) s) AS "structuresParType",
           (SELECT coalesce(json_agg(x), '[]') FROM (
@@ -199,6 +229,7 @@ export class DashboardController {
           WHERE l."numeroFichier" IS NOT NULL
           GROUP BY l.id
         ) x ORDER BY groupe, d1 NULLS LAST, d2, numero`),
+      this.typesPersonnel.lire(),
     ]);
     const d = t.demandes as Record<string, number>;
     return {
@@ -213,6 +244,7 @@ export class DashboardController {
       },
       anneeScolaire: this.params.get('ANNEE_SCOLAIRE'),
       lots,
+      typesPersonnel: types.donnees,
     };
   }
 }
