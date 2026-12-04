@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import { ForbiddenException } from '@nestjs/common';
+import { peutConfierDroits, peutGererDroits } from './compte-depart';
 import { JournalService, ParametresService } from '../core/core.service';
 import {
   CLE_DROITS,
@@ -36,7 +38,13 @@ export class DroitsController {
     try {
       return validerDroits(JSON.parse(this.params.get(CLE_DROITS) || '{}'));
     } catch {
-      return { roles: {}, utilisateurs: {}, rolesPerso: {}, attributions: {} };
+      return {
+        roles: {},
+        utilisateurs: {},
+        rolesPerso: {},
+        attributions: {},
+        gestionnaires: [],
+      };
     }
   }
 
@@ -147,12 +155,16 @@ export class DroitsController {
 
   @Roles('ADMIN', 'DG')
   @Get()
-  configuration() {
+  configuration(@Utilisateur() u: UtilisateurConnecte) {
+    const c = this.lire();
     return {
-      ...this.lire(),
+      ...c,
       rubriques: Object.keys(RUBRIQUES_API),
       nonOuvrables: [...RUBRIQUES_NON_OUVRABLES],
       rolesLibres: ROLES_LIBRES,
+      // (04/12/2026) Ce que ce compte peut faire ici : régler les droits, et les confier à d'autres
+      peutModifier: peutGererDroits(u, c.gestionnaires),
+      peutConfier: peutConfierDroits(u),
     };
   }
 
@@ -165,6 +177,27 @@ export class DroitsController {
     const c = validerDroits(body);
     // L'état d'avant, pour dire dans le journal ce qui a changé (DG, 09/11/2026)
     const avant = this.lire();
+    // Réservé au compte de départ, au DG et à qui ils l'ont confié ; confier : eux deux seulement
+    if (!peutGererDroits(u, avant.gestionnaires))
+      throw new ForbiddenException(
+        'Les droits par rubrique se règlent par le compte administrateur de départ et le DG, ou par un administrateur à qui ils l’ont confié.',
+      );
+    const memes = (a: string[] = [], b: string[] = []) =>
+      a.length === b.length && a.every((x) => b.includes(x));
+    if (!memes(avant.gestionnaires, c.gestionnaires) && !peutConfierDroits(u))
+      throw new ForbiddenException(
+        'Seuls le compte administrateur de départ et le DG confient ou retirent le réglage des droits.',
+      );
+    if (c.gestionnaires?.length) {
+      const admins = await this.db.query<{ id: string }[]>(
+        `SELECT id::text FROM utilisateur WHERE id::text = ANY($1) AND role = 'ADMIN'`,
+        [c.gestionnaires],
+      );
+      if (admins.length !== c.gestionnaires.length)
+        throw new BadRequestException(
+          'Le réglage des droits ne se confie qu’à un compte administrateur.',
+        );
+    }
     // Rôle personnalisé donné à un compte : le compte prend son rôle de départ (ses actions)
     const attribues = Object.entries(c.attributions ?? {});
     if (attribues.length) {
@@ -201,8 +234,9 @@ export class DroitsController {
       personnes: Object.keys(c.utilisateurs).length,
       rolesPerso: Object.keys(c.rolesPerso ?? {}).length,
       attributions: Object.keys(c.attributions ?? {}).length,
+      gestionnaires: c.gestionnaires,
       changements: await this.changementsDroits(avant, c),
     });
-    return this.configuration();
+    return this.configuration(u);
   }
 }

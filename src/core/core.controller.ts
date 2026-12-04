@@ -35,6 +35,8 @@ import {
 import type { Response } from 'express';
 import { Not, Repository } from 'typeorm';
 import { SessionService } from '../auth/session.service';
+import { estCompteDeDepart, peutGererDroits } from '../auth/compte-depart';
+import { validerDroits } from '../auth/droits';
 import { SecuriteService } from '../securite/securite.service';
 import {
   Public,
@@ -43,6 +45,7 @@ import {
   type UtilisateurConnecte,
   TOUS_LES_ROLES,
   ROLES_INTERNES,
+  CLE_DROITS,
 } from '../auth/auth';
 import {
   NOTES_AFFECTATION,
@@ -121,6 +124,11 @@ class UtilisateurDto {
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Date de fin d’accès invalide.' })
   finAcces?: string | null;
+  /**
+   * Rôle créé dans Administration › Droits (« PERSO_… ») donné au compte (04/12/2026) ; vide : aucun.
+   * Le compte prend alors le rôle de départ de ce rôle créé.
+   */
+  @IsOptional() @IsString() @MaxLength(60) rolePerso?: string | null;
 }
 
 @Controller()
@@ -391,6 +399,7 @@ export class CoreController {
       throw new BadRequestException(
         'Mot de passe requis (8 caractères minimum)',
       );
+    if (dto.rolePerso) dto.role = this.baseDuRolePerso(moi, dto.rolePerso);
     const email = dto.email.trim().toLowerCase();
     await this.emailLibre(email);
     const code = nouveauCode();
@@ -413,6 +422,7 @@ export class CoreController {
       role: u.role,
       ...(u.finAcces ? { finAcces: u.finAcces } : {}),
     });
+    if (dto.rolePerso) await this.donnerRolePerso(moi, u.id, dto.rolePerso);
     // Le code n'est montré qu'ici (et ensuite après vérification) : à remettre à la personne
     return { ...u, motDePasseHash: undefined, codeChiffre: undefined, code };
   }
@@ -425,6 +435,7 @@ export class CoreController {
     @Body() dto: UtilisateurDto,
     @Res({ passthrough: true }) res: Response,
   ) {
+    if (dto.rolePerso) dto.role = this.baseDuRolePerso(moi, dto.rolePerso);
     const u = await this.cible(moi, id, dto.role);
     const email = dto.email.trim().toLowerCase();
     if (email !== u.email.toLowerCase()) await this.emailLibre(email, id);
@@ -464,6 +475,8 @@ export class CoreController {
       await this.sessions.fermerSessions([id]);
       await this.renouvelerJeton(moi, [id], res);
     }
+    if (dto.rolePerso !== undefined)
+      await this.donnerRolePerso(moi, id, dto.rolePerso || null);
     await this.journal.log(moi, 'MODIFICATION_UTILISATEUR', 'utilisateur', id, {
       role: dto.role,
       actif,
@@ -566,6 +579,63 @@ export class CoreController {
         'Seul l’administrateur modifie un compte administrateur.',
       );
     return u;
+  }
+
+  private droits() {
+    try {
+      return validerDroits(JSON.parse(this.params.get(CLE_DROITS) || '{}'));
+    } catch {
+      return validerDroits({});
+    }
+  }
+
+  /** Le rôle de départ d'un rôle créé ; refusé à qui ne règle pas les droits. */
+  private baseDuRolePerso(moi: UtilisateurConnecte, code: string) {
+    const c = this.droits();
+    const r = c.rolesPerso?.[code];
+    if (!r) throw new BadRequestException('Ce rôle créé n’existe plus.');
+    if (!peutGererDroits(moi, c.gestionnaires))
+      throw new ForbiddenException(
+        'Un rôle créé se donne par le compte administrateur de départ ou le DG (ou qui ils ont chargé des droits).',
+      );
+    return r.base;
+  }
+
+  /** Donne (ou retire) le rôle créé d'un compte, comme Administration › Droits. */
+  private async donnerRolePerso(
+    moi: UtilisateurConnecte,
+    id: string,
+    code: string | null,
+  ) {
+    const c = this.droits();
+    const actuel = c.attributions?.[id] ?? null;
+    if (actuel === code) return;
+    if (!peutGererDroits(moi, c.gestionnaires))
+      throw new ForbiddenException(
+        'Un rôle créé se donne par le compte administrateur de départ ou le DG (ou qui ils ont chargé des droits).',
+      );
+    const attributions = { ...(c.attributions ?? {}) };
+    if (code) {
+      const r = c.rolesPerso?.[code];
+      if (!r) throw new BadRequestException('Ce rôle créé n’existe plus.');
+      attributions[id] = code;
+      await this.users.update(id, { role: r.base });
+    } else delete attributions[id];
+    // (comme Administration › Droits : la valeur entière, puis relue)
+    await this.users.manager.query(
+      `INSERT INTO parametre (cle, valeur, description) VALUES ($1, $2, $3)
+       ON CONFLICT (cle) DO UPDATE SET valeur = EXCLUDED.valeur`,
+      [
+        CLE_DROITS,
+        JSON.stringify({ ...c, attributions }),
+        'Droits par rubrique, par rôle et par personne (Administration › Droits)',
+      ],
+    );
+    await this.params.charger();
+    await this.journal.log(moi, 'DROITS_RUBRIQUES', 'utilisateur', id, {
+      rolePerso: code ? c.rolesPerso?.[code]?.libelle : null,
+      avant: actuel ? c.rolesPerso?.[actuel]?.libelle : null,
+    });
   }
 
   /**
@@ -765,10 +835,4 @@ export class CoreController {
     );
     res.send(contenu);
   }
-}
-
-/** Le compte administrateur créé au démarrage du système (ADMIN_EMAIL). */
-function estCompteDeDepart(email?: string | null) {
-  const depart = (process.env.ADMIN_EMAIL ?? '').trim().toLowerCase();
-  return !!depart && !!email && email.trim().toLowerCase() === depart;
 }

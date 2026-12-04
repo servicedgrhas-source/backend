@@ -38,6 +38,11 @@ export interface ConfigDroits {
   >;
   /** Rôle personnalisé de chaque compte (id du compte → code du rôle). */
   attributions?: Record<string, string>;
+  /**
+   * Administrateurs à qui le compte de départ ou le DG a confié le réglage des droits (04/12/2026) ;
+   * par défaut, personne d'autre qu'eux deux.
+   */
+  gestionnaires?: string[];
 }
 
 /** Rôles qui ne peuvent pas servir de départ à un rôle personnalisé. */
@@ -321,6 +326,7 @@ export function validerDroits(brut: unknown): ConfigDroits {
     utilisateurs?: unknown;
     rolesPerso?: unknown;
     attributions?: unknown;
+    gestionnaires?: unknown;
   };
   const objet = (v: unknown) =>
     (v && typeof v === 'object' && !Array.isArray(v) ? v : {}) as Record<
@@ -381,7 +387,14 @@ export function validerDroits(brut: unknown): ConfigDroits {
     const n = niveaux(v);
     if (Object.keys(n).length) utilisateurs[id] = n;
   }
-  return { roles, utilisateurs, rolesPerso, attributions };
+  const gestionnaires = [
+    ...new Set(
+      (Array.isArray(b.gestionnaires) ? b.gestionnaires : []).filter(
+        (x): x is string => typeof x === 'string' && UUID.test(x),
+      ),
+    ),
+  ];
+  return { roles, utilisateurs, rolesPerso, attributions, gestionnaires };
 }
 
 /**
