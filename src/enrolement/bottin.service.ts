@@ -768,8 +768,16 @@ export class BottinService {
         !!l.departement &&
         (normaliser(l.departement).includes(normaliser(dep)) ||
           memeDepartementLarge(l.departement, dep));
+      // Le nom exact et la même date passent avant un nom seulement proche
+      const nomV = motsDuNom(v.nomComplet).slice().sort().join(' ');
+      const memeNom = (l: LigneLue) =>
+        motsDuNom(l.nomComplet).slice().sort().join(' ') === nomV;
+      const memeDate = (l: LigneLue) =>
+        !!v.dateNaissance && v.dateNaissance === l.dateNaissance;
       candidats.sort(
         (a, b) =>
+          Number(memeNom(b)) - Number(memeNom(a)) ||
+          Number(memeDate(b)) - Number(memeDate(a)) ||
           Number(memeDep(b)) - Number(memeDep(a)) ||
           a.mois.localeCompare(b.mois),
       );

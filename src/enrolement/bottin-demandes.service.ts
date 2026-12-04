@@ -39,7 +39,10 @@ import {
   type LigneRetraitModele,
 } from './classeur-bourse-modele';
 import { ConfigEnrolementService } from './configuration';
-import { DIPLOMES_ENROLEMENT } from './enrolement.service';
+import {
+  DIPLOMES_ENROLEMENT,
+  SPECIALITES_ENROLEMENT,
+} from './enrolement.service';
 import { VolontairesService } from './volontaires.service';
 
 /**
@@ -828,7 +831,7 @@ export class DemandesBottinService implements OnApplicationBootstrap {
     return this.executerUne(u, d);
   }
 
-  /** Listes du formulaire : diplômes (comme la saisie des enrôlements) et motifs d'un changement de département. */
+  /** Listes du formulaire : diplômes et spécialités (comme la saisie des enrôlements), motifs d'un changement de département. */
   references() {
     return {
       diplomes: Object.entries(DIPLOMES_ENROLEMENT).map(([code, d]) => ({
@@ -836,6 +839,8 @@ export class DemandesBottinService implements OnApplicationBootstrap {
         libelle: d.libelle,
         categorie: CATEGORIE_DU_DIPLOME[code] ?? null,
       })),
+      // Comme à la saisie des enrôlements : au collège et au lycée seulement
+      specialites: SPECIALITES_ENROLEMENT,
       motifsTransfert: Object.entries(MOTIFS_TRANSFERT).map(
         ([code, libelle]) => ({
           code,
