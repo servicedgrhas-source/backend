@@ -26,6 +26,8 @@ export interface LigneEnrole {
   origineEcrite?: string | null;
   membre: string | null;
   etat: string;
+  /** Pourquoi la DGRHAS ne l’a pas retenu (export des non retenus, 04/12/2026). */
+  motif?: string | null;
   observation: string | null;
 }
 
@@ -44,7 +46,7 @@ export const ETAPES_ENROLE: Record<string, string> = {
   NON_RETENU: 'Non retenu',
 };
 
-const COLONNES: {
+const TOUTES_COLONNES: {
   titre: string;
   cle: keyof LigneEnrole | 'n';
   largeur: number;
@@ -88,6 +90,7 @@ const COLONNES: {
     aLaLigne: true,
   },
   { titre: 'Étape', cle: 'etat', largeur: 16 },
+  { titre: 'Motif (non retenu)', cle: 'motif', largeur: 40, aLaLigne: true },
   { titre: 'Observation', cle: 'observation', largeur: 30, aLaLigne: true },
 ];
 
@@ -107,8 +110,18 @@ const aPlacer = (l: LigneEnrole) => l.etat === 'RETENU' && !l.retenu;
 
 export async function classeurEnroles(
   lignes: LigneEnrole[],
-  o: { titre: string; filtres: string; par: string },
+  o: {
+    titre: string;
+    filtres: string;
+    par: string;
+    /** Non retenus : la légende et le récapitulatif parlent du motif, pas du département retenu. */
+    nonRetenus?: boolean;
+  },
 ): Promise<Buffer> {
+  // La colonne du motif seulement quand il y a des non retenus
+  const COLONNES = TOUTES_COLONNES.filter(
+    (c) => c.cle !== 'motif' || lignes.some((l) => l.motif),
+  );
   const wb = new ExcelJS.Workbook();
   wb.creator = 'SIGRHAS-MEPPSA';
   const ws = wb.addWorksheet('Base des enrôlés', {
@@ -131,7 +144,6 @@ export async function classeurEnroles(
     headerFooter: {
       oddFooter: `&L${o.titre}&RPage &P sur &N`,
     },
-    views: [{ state: 'frozen', ySplit: 5, xSplit: 2 }],
   });
   const nbCol = COLONNES.length;
   const nbAPlacer = lignes.filter(aPlacer).length;
@@ -148,7 +160,9 @@ export async function classeurEnroles(
   ws.getCell(2, 1).font = { size: 10, color: { argb: GRIS_TEXTE } };
   ws.mergeCells(3, 1, 3, nbCol);
   const legende = ws.getCell(3, 1);
-  legende.value = nbAPlacer
+  legende.value = o.nonRetenus
+    ? 'Les dossiers non retenus par la DGRHAS, avec le motif de chacun.'
+    : nbAPlacer
     ? `Lignes en orange : ${nbAPlacer} retenu(s) sans département retenu, à placer avant la note de service (Enrôlement › Base des enrôlés).`
     : 'Tous les retenus ont leur département retenu.';
   const horsAge = lignes.filter((l) => l.horsLimite).length;
@@ -250,12 +264,17 @@ export async function classeurEnroles(
   const diplomes = [...new Set(lignes.map((l) => l.diplome))].sort((a, b) =>
     a.localeCompare(b, 'fr'),
   );
-  const deps = [...new Set(lignes.map((l) => l.retenu ?? ''))].sort((a, b) =>
+  // Lignes du récapitulatif : le département retenu, ou le motif (en bref) pour les non retenus
+  const cleRecap = (l: LigneEnrole) =>
+    o.nonRetenus
+      ? (l.motif ?? '').split(/[(:]/)[0].trim() || 'Motif non précisé'
+      : (l.retenu ?? '');
+  const deps = [...new Set(lignes.map(cleRecap))].sort((a, b) =>
     a ? (b ? a.localeCompare(b, 'fr') : -1) : 1,
   );
   const nb2 = diplomes.length + 2;
   ws2.columns = [
-    { width: 30 },
+    { width: o.nonRetenus ? 48 : 30 },
     ...diplomes.map(() => ({ width: 16 })),
     { width: 12 },
   ];
@@ -263,11 +282,12 @@ export async function classeurEnroles(
   ws2.getCell(1, 1).value = `${o.titre} — récapitulatif`;
   ws2.getCell(1, 1).font = { bold: true, size: 13, color: { argb: VERT } };
   ws2.mergeCells(2, 1, 2, nb2);
-  ws2.getCell(2, 1).value =
-    'Nombre d’enrôlés par département retenu et par diplôme (mêmes filtres que la première feuille).';
+  ws2.getCell(2, 1).value = o.nonRetenus
+    ? 'Nombre de non retenus par motif et par diplôme.'
+    : 'Nombre d’enrôlés par département retenu et par diplôme (mêmes filtres que la première feuille).';
   ws2.getCell(2, 1).font = { size: 10, color: { argb: GRIS_TEXTE } };
   const t2 = ws2.getRow(4);
-  ['Département retenu', ...diplomes, 'Total'].forEach((v, i) => {
+  [o.nonRetenus ? 'Motif' : 'Département retenu', ...diplomes, 'Total'].forEach((v, i) => {
     const c = t2.getCell(i + 1);
     c.value = v;
     c.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
@@ -282,7 +302,7 @@ export async function classeurEnroles(
   const compte = (dep: string | null, dip: string | null) =>
     lignes.filter(
       (l) =>
-        (dep === null || (l.retenu ?? '') === dep) &&
+        (dep === null || cleRecap(l) === dep) &&
         (dip === null || l.diplome === dip),
     ).length;
   deps.forEach((d, i) => {

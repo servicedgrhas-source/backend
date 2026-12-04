@@ -989,6 +989,22 @@ export class EnrolementService implements OnApplicationBootstrap {
    * Où en est un dossier d'enrôlement, en clair (DG, 23/11/2026 : l'opérateur de saisie ne voit
    * pas les autres étapes) : retenu ou non, et pourquoi il n'est pas retenu.
    */
+  /** Le motif en clair de chaque non retenu (export des non retenus, 04/12/2026), par id. */
+  async motifsNonRetenus(campagneId: number, liste: Enrole[]) {
+    const ecartes = liste.filter((e) => e.etat === 'NON_RETENU');
+    const connus = ecartes.some((e) => e.ecarteDejaConnu)
+      ? await this.comparateurConnus(campagneId)
+      : null;
+    return new Map(
+      ecartes.map((e) => [
+        e.id,
+        e.ecarteDejaConnu && connus
+          ? texteDejaConnu(connus(e.nomComplet, e.dateNaissance)[0])
+          : e.motifDecision?.trim() || 'Motif non précisé par la DGRHAS',
+      ]),
+    );
+  }
+
   private async situationDe(e: Enrole) {
     if (e.etat === 'RETENU')
       return { libelle: 'Retenu', motif: null, decision: this.decisionDe(e) };

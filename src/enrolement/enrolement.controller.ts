@@ -768,7 +768,11 @@ export class EnrolementController {
     const parEnrole = avecOrigine
       ? await this.origines.libellesParEnrole(campagne)
       : new Map<string, { libelle: string }>();
-    const titre = `BASE DES ENRÔLÉS — ENRÔLEMENT ${c.annee} (${c.anneeScolaire})`;
+    const nonRetenus = etat === 'NON_RETENU';
+    const motifs = nonRetenus
+      ? await this.service.motifsNonRetenus(campagne, liste)
+      : new Map<string, string>();
+    const titre = `${nonRetenus ? 'NON RETENUS' : 'BASE DES ENRÔLÉS'} — ENRÔLEMENT ${c.annee} (${c.anneeScolaire})`;
     const tampon = await classeurEnroles(
       liste.map((e) => ({
         nom: e.nomComplet,
@@ -787,10 +791,12 @@ export class EnrolementController {
         origineEcrite: avecOrigine ? e.origineBrute : null,
         membre: e.membre,
         etat: e.etat,
+        motif: motifs.get(e.id) ?? null,
         observation: e.observation,
       })),
       {
         titre,
+        nonRetenus,
         filtres: etat
           ? `étape : ${ETAPES_ENROLE[etat] ?? etat}`
           : 'toutes les étapes',
@@ -803,7 +809,7 @@ export class EnrolementController {
     );
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="Enrolement ${c.annee}.xlsx"`,
+      `attachment; filename="Enrolement ${c.annee}${nonRetenus ? ' - non retenus' : ''}.xlsx"`,
     );
     res.send(tampon);
   }
