@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  type OnApplicationBootstrap,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
@@ -153,7 +154,13 @@ export interface AjoutVolontaire {
   forcer?: boolean | string;
 }
 
-export type NomListe = 'ajoutes' | 'sortis' | 'payes';
+export type NomListe =
+  | 'ajoutes'
+  | 'sortis'
+  | 'payes'
+  | 'transferts'
+  | 'reintegrations'
+  | 'operations';
 
 /** Filtres des listes à l'écran, repris tels quels par l'Excel et le PDF. */
 export interface FiltreListe {
@@ -168,6 +175,8 @@ export interface FiltreListe {
   apercu?: boolean;
   /** Compte du contrôle : il voit aussi les anciennes demandes à valider et les annulées. */
   controle?: boolean;
+  /** Retraits d'un bottin : seulement ses sorties au premier salaire (pas les retraits par motif). */
+  sorties?: boolean;
 }
 
 /** Les filtres lus dans l'adresse (?departement=&cycle=&motif=&etat=&q=&apercu=1). */
@@ -184,6 +193,7 @@ export const filtreDe = (q: Record<string, unknown>): FiltreListe => {
     q: t(q.q).slice(0, 80) || undefined,
     mois: /^\d{4}-\d{2}$/.test(t(q.mois)) ? t(q.mois) : undefined,
     apercu: t(q.apercu) === '1',
+    sorties: t(q.sorties) === '1',
   };
 };
 
@@ -220,7 +230,7 @@ const enClair = (code: string | null | undefined) =>
   code ? code.charAt(0) + code.slice(1).toLowerCase().replace(/_/g, ' ') : '';
 
 @Injectable()
-export class DemandesBottinService {
+export class DemandesBottinService implements OnApplicationBootstrap {
   constructor(
     @InjectRepository(DemandeBottin)
     private readonly demandes: Repository<DemandeBottin>,
@@ -1197,6 +1207,59 @@ export class DemandesBottinService {
     return { id: d.id, fait: true };
   }
 
+  /** Au démarrage, sans le retarder : les anciennes demandes encore en attente prennent effet. */
+  onApplicationBootstrap() {
+    setTimeout(() => {
+      this.appliquerAnciennes().catch((e: Error) =>
+        console.error('Pointage du bottin, anciennes demandes :', e.message),
+      );
+    }, 5000);
+  }
+
+  /**
+   * Les demandes d'avant le 04/12/2026 encore « à valider » prennent effet comme si elles venaient
+   * d'être faites (DGRHAS, 04/12/2026 : le compte qui pointe ne doit jamais voir son travail « pas
+   * appliqué »). Faites au nom de leur auteur ; le contrôle peut toujours les annuler. Une demande
+   * que le registre refuse reste en attente, pour le contrôle.
+   */
+  async appliquerAnciennes() {
+    const ds = await this.demandes.find({
+      where: { etat: 'A_CONTROLER' },
+      order: { id: 'ASC' },
+    });
+    const parAuteur = new Map<string, DemandeBottin[]>();
+    for (const d of ds)
+      if (d.faiteParId)
+        parAuteur.set(d.faiteParId, [
+          ...(parAuteur.get(d.faiteParId) ?? []),
+          d,
+        ]);
+    for (const [id, liste] of parAuteur) {
+      const [x] = await this.demandes.query<
+        {
+          id: string;
+          email: string;
+          nom: string;
+          role: UtilisateurConnecte['role'];
+          departementId: number | null;
+        }[]
+      >(
+        `SELECT id, email, nom, role, "departementId" FROM utilisateur WHERE id::text = $1`,
+        [id],
+      );
+      if (!x) continue;
+      const u: UtilisateurConnecte = { ...x, initiales: null };
+      const r = await this.appliquer(u, liste, 'APPLIQUEE', '');
+      await this.journal.log(
+        u,
+        'BOTTIN_ANCIENNES_APPLIQUEES',
+        'demande_bottin',
+        null,
+        { faites: r.faites.size, erreurs: r.erreurs },
+      );
+    }
+  }
+
   /** L'état d'avant (registre et fiches du personnel liées), gardé pour pouvoir annuler. */
   private async photographier(volontaireId: string): Promise<AvantOperation> {
     const v = await this.volontaires.findOne({ where: { id: volontaireId } });
@@ -1713,6 +1776,13 @@ export class DemandesBottinService {
     if (nom === 'sortis')
       return this.classeurRetraits(population, f.mois ?? null, f);
     if (nom === 'ajoutes') return this.classeurAjoutes(population, f);
+    if (nom === 'transferts' || nom === 'reintegrations')
+      return this.classeurMouvements(
+        population,
+        nom === 'transferts' ? 'TRANSFERT' : 'REINTEGRATION',
+        f,
+      );
+    if (nom === 'operations') return this.classeurOperations(population, f);
     return this.classeurPayes(population, f);
   }
 
@@ -1730,7 +1800,9 @@ export class DemandesBottinService {
       );
     if (f.motif)
       morceaux.push(this.config.motif(f.motif)?.libelle.split(' (')[0] ?? '');
-    if (f.etat) morceaux.push(ETATS_DEMANDE[f.etat] ?? '');
+    // Le compte du pointage ne voit jamais l’état du contrôle, même dans le nom du fichier
+    if (f.etat && f.controle !== false)
+      morceaux.push(ETATS_DEMANDE[f.etat] ?? '');
     if (f.q) morceaux.push(`« ${f.q} »`);
     const t = morceaux.filter(Boolean).join(' - ');
     return t ? ` (${t})` : '';
@@ -1901,10 +1973,11 @@ export class DemandesBottinService {
       })
     ).filter(
       (d) =>
-        !mois ||
-        (d.type === 'SORTIE'
-          ? texte(d.donnees.mois) === mois
-          : !!pendant?.(d.faiteLe)),
+        (!f.sorties || d.type === 'SORTIE') &&
+        (!mois ||
+          (d.type === 'SORTIE'
+            ? texte(d.donnees.mois) === mois
+            : !!pendant?.(d.faiteLe))),
     );
     // Sorties faites avant le contrôle des demandes (pointages d'avant le 03/12/2026)
     const avant = (
@@ -2174,6 +2247,139 @@ export class DemandesBottinService {
     };
   }
 
+  /**
+   * Changements de département ou réintégrations (DGRHAS, 04/12/2026 : chaque onglet des
+   * opérations s'imprime) : au format de la liste générale, un bloc par état.
+   */
+  private async classeurMouvements(
+    population: Population,
+    type: 'TRANSFERT' | 'REINTEGRATION',
+    f: FiltreListe,
+  ): Promise<ClasseurModele> {
+    const k = await this.cadreDuModele(population, f.mois);
+    const { de } = this.cyclesDuModele(population);
+    const garde = filtreSouple(f.q);
+    const ds = (
+      await this.demandes.find({
+        where: { type, population },
+        order: { faiteLe: 'ASC', id: 'ASC' },
+      })
+    ).filter(
+      (d) =>
+        (!f.etat || etatListe(d.etat) === f.etat) &&
+        (!garde || garde(d.nomComplet)),
+    );
+    const ids = ds.map((d) => d.volontaireId).filter((x): x is string => !!x);
+    const vols = new Map(
+      (ids.length
+        ? await this.volontaires.find({ where: { id: In(ids) } })
+        : []
+      ).map((v) => [v.id, v]),
+    );
+    const transfert = type === 'TRANSFERT';
+    const ligne = (d: DemandeBottin, suite = ''): LigneListeModele => {
+      const x = d.donnees;
+      const v = d.volontaireId ? vols.get(d.volontaireId) : undefined;
+      const c = de(v?.categorie ?? texte(x.categorie));
+      return {
+        nom: d.nomComplet,
+        cycle: c.libelle,
+        departement: transfert
+          ? texte(x.versDepartement)
+          : ((v?.departementId ? k.nomDep.get(v.departementId) : null) ??
+            texte(x.departement)),
+        etablissement:
+          (transfert ? texte(x.versEtablissement) : '') ||
+          v?.etablissement ||
+          texte(x.etablissement),
+        vague: v?.vague ?? '',
+        montant: c.montant,
+        telephone: v?.telephone ?? '',
+        obs: `${
+          transfert
+            ? `Venu de ${texte(x.departement) || '?'} le ${dateFr(x.date)} : ${texte(x.motifLibelle)}`
+            : `Réintégré le ${dateFr(x.date)} (retiré pour ${texte(x.motifSortieLibelle) || '?'})`
+        }${suite}`,
+      };
+    };
+    const blocs = [
+      {
+        titre: transfert ? 'CHANGEMENTS DE DEPARTEMENT' : 'REINTEGRATIONS',
+        lignes: ds
+          .filter((d) => etatListe(d.etat) === 'VALIDEE')
+          .map((d) => ligne(d)),
+      },
+      {
+        titre: 'A VALIDER',
+        lignes: ds
+          .filter((d) => d.etat === 'A_CONTROLER')
+          .map((d) => ligne(d, ' — à valider')),
+      },
+      {
+        titre: 'ANNULES OU REFUSES',
+        lignes: ds
+          .filter((d) => etatListe(d.etat) === 'REJETEE')
+          .map((d) =>
+            ligne(
+              d,
+              ` — ${d.etat === 'ANNULEE' ? 'annulé' : 'refusé'}${d.note ? ` : ${d.note}` : ''}`,
+            ),
+          ),
+      },
+    ]
+      .filter((b) => b.lignes.length)
+      .map((b) => ({ ...b, titre: `${b.titre} (${b.lignes.length})` }));
+    const faits = ds.filter((d) => etatListe(d.etat) === 'VALIDEE').length;
+    return {
+      nomFichier: `${transfert ? 'Changements de département' : 'Réintégrations'} - ${k.vol ? 'volontaires' : 'communautaires'} au ${k.date}${await this.filtresEnClair(f, population)}`,
+      feuilles: [
+        {
+          type: 'LISTE',
+          nom: transfert ? 'Changements' : 'Réintégrations',
+          entete: 'CABINET',
+          titre: k.titre,
+          periode: ` ${transfert ? 'CHANGEMENTS DE DEPARTEMENT' : 'REINTEGRATIONS'} AU ${k.date.replace(/-/g, '/')} `,
+          sousTitre: `${k.qui} ${transfert ? 'AYANT CHANGE DE DEPARTEMENT' : 'REINTEGRES'} / EFF : ${faits}`,
+          blocs: blocs.length ? blocs : [{ titre: null, lignes: [] }],
+          signature: false,
+          pied: null,
+        },
+      ],
+      signature: k.signature,
+    };
+  }
+
+  /** Toutes les opérations du pointage : ajouts, retraits, changements de département, réintégrations. */
+  private async classeurOperations(
+    population: Population,
+    f: FiltreListe,
+  ): Promise<ClasseurModele> {
+    const k = await this.cadreDuModele(population, f.mois);
+    const parts = [
+      ...(population === 'VOLONTAIRE'
+        ? [await this.classeurAjoutes(population, f)]
+        : []),
+      await this.classeurRetraits(population, null, f),
+      await this.classeurMouvements(population, 'TRANSFERT', f),
+      await this.classeurMouvements(population, 'REINTEGRATION', f),
+    ];
+    // Pas de page vide à l'impression : seulement les feuilles qui ont des noms
+    const tout = parts.flatMap((p) => p.feuilles);
+    const noms = (x: (typeof tout)[number]) => {
+      const y = x as { lignes?: unknown[]; blocs?: { lignes?: unknown[] }[] };
+      return (
+        (y.lignes?.length ?? 0) +
+        (y.blocs ?? []).reduce((n, b) => n + (b.lignes?.length ?? 0), 0)
+      );
+    };
+    const avecDesNoms = tout.filter((x) => noms(x) > 0);
+    return {
+      nomFichier: `Opérations du pointage du bottin - ${k.vol ? 'volontaires' : 'communautaires'} au ${k.date}${await this.filtresEnClair(f, population)}`,
+      feuilles: avecDesNoms.length ? avecDesNoms : tout.slice(0, 1),
+      signature: k.signature,
+    };
+  }
+
   /** Le classeur Excel au modèle de la bourse. */
   async excelModele(doc: ClasseurModele) {
     return {
@@ -2184,5 +2390,11 @@ export class DemandesBottinService {
 }
 
 export const nomListe = (v: unknown): NomListe =>
-  v === 'sortis' || v === 'payes' ? v : 'ajoutes';
+  v === 'sortis' ||
+  v === 'payes' ||
+  v === 'transferts' ||
+  v === 'reintegrations' ||
+  v === 'operations'
+    ? v
+    : 'ajoutes';
 export { volet };
