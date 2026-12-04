@@ -185,6 +185,8 @@ export class DashboardController {
               WHERE type = 'ETABLISSEMENT' AND actif GROUP BY 1) e) AS "etablissementsParCycle",
           (SELECT coalesce(json_object_agg(k, n), '{}') FROM (
              SELECT CASE
+                      -- (DG, 04/12/2026 : le Cabinet compte aussi les directions qui lui sont rattachées)
+                      WHEN type = 'DIRECTION_CENTRALE' AND "parentId" IN (SELECT id FROM structure WHERE type = 'CABINET') THEN 'CABINET'
                       WHEN type = 'ETABLISSEMENT' THEN 'ECOLES'
                       WHEN type = 'INSPECTION' THEN 'INSPECTIONS'
                       WHEN type = 'DDEPPSA' THEN 'DDEPPSA'
