@@ -34,7 +34,7 @@ import { DEPARTEMENTS } from '../common/referentiels';
 import { BottinService } from './bottin.service';
 import {
   DemandesBottinService,
-  filtreDe,
+  filtrePour,
   nomListe,
   volet,
   type AjoutVolontaire,
@@ -828,20 +828,25 @@ export class VolontairesController {
   @Roles(...ROLES_TRAITEMENT)
   @Get(['bottin/mois/:mois', 'bottin/communautaires/mois/:mois'])
   async detailBottin(
+    @Utilisateur() u: UtilisateurConnecte,
     @Req() req: Request,
     @Param('mois') mois: string,
     @Query('format') format: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ) {
     if (format !== 'xlsx' && format !== 'modele')
-      return this.bottin.detailMois(mois, voletDe(req));
+      return this.bottin.detailMois(
+        mois,
+        voletDe(req),
+        DemandesBottinService.peutValider(u),
+      );
     if (!/^\d{4}-\d{2}$/.test(mois))
       throw new BadRequestException('Mois du bottin invalide.');
     // Ce qu'a donné ce bottin, au modèle de la bourse : RETRAITS, puis à valider et refusées
     const doc = await this.demandesBottin.classeurRetraits(
       voletDe(req),
       mois,
-      filtreDe(req.query),
+      filtrePour(u, req.query),
     );
     if (format !== 'xlsx') return doc;
     const f = await this.demandesBottin.excelModele(doc);
@@ -1093,6 +1098,7 @@ export class VolontairesController {
   @Roles(...ROLES_TRAITEMENT)
   @Get(['bottin/listes/:liste', 'bottin/communautaires/listes/:liste'])
   async listeBottin(
+    @Utilisateur() u: UtilisateurConnecte,
     @Req() req: Request,
     @Param('liste') liste: string,
     @Query('format') format: string | undefined,
@@ -1104,7 +1110,7 @@ export class VolontairesController {
     const doc = await this.demandesBottin.classeurListe(
       nom,
       voletDe(req),
-      filtreDe(req.query),
+      filtrePour(u, req.query),
     );
     if (format !== 'xlsx') return doc;
     const f = await this.demandesBottin.excelModele(doc);

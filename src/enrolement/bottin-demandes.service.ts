@@ -23,7 +23,12 @@ import {
   LigneBottin,
   Volontaire,
 } from '../entities';
-import { BottinService, type Population, volet } from './bottin.service';
+import {
+  BottinService,
+  etatVu,
+  type Population,
+  volet,
+} from './bottin.service';
 import {
   type ClasseurModele,
   classeurModele,
@@ -37,10 +42,13 @@ import { DIPLOMES_ENROLEMENT } from './enrolement.service';
 import { VolontairesService } from './volontaires.service';
 
 /**
- * Pointage du bottin sous contrôle (DG, 03/12/2026) : le compte qui pointe le bottin n'a pas le
- * dernier mot. Chaque sortie (volontaire ou communautaire retrouvé au bottin) et chaque ajout d'un
- * volontaire devient une demande « à valider » ; le registre ne change qu'à la validation par un
- * compte du contrôle (chef de service, directeur, bureau d'études, DG), jamais par son auteur.
+ * Pointage du bottin (DG, 03/12/2026 ; refait le 04/12/2026) : chaque opération du compte qui pointe
+ * (sortie au bottin, retrait, changement de département, réintégration, ajout d'un volontaire)
+ * s'applique tout de suite au registre, avec l'état d'avant gardé (`donnees.avant`). Le contrôle
+ * (chef de service, directeur, bureau d'études, DG) la revoit ensuite : il la confirme ou l'annule,
+ * et l'annulation remet la personne comme avant. Le compte qui pointe ne voit rien du contrôle.
+ * États : APPLIQUEE (faite, à revoir), VALIDEE (confirmée), ANNULEE (défaite) ; A_CONTROLER et
+ * REJETEE : anciennes demandes d'avant le 04/12/2026 (pas encore appliquées / refusées).
  */
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -87,7 +95,35 @@ export const ETATS_DEMANDE: Record<string, string> = {
   A_CONTROLER: 'À valider',
   VALIDEE: 'Validée',
   REJETEE: 'Refusée',
+  APPLIQUEE: 'Faite',
+  ANNULEE: 'Annulée',
 };
+/** Opérations qui ont pris effet dans le registre (faites, confirmées ou non). */
+const ETATS_FAITS = ['APPLIQUEE', 'VALIDEE'];
+/** Pour les listes : faite = comme validée, annulée = comme refusée (sans effet). */
+const etatListe = (etat: string) =>
+  etat === 'APPLIQUEE' ? 'VALIDEE' : etat === 'ANNULEE' ? 'REJETEE' : etat;
+/** L'état d'avant une opération, gardé pour pouvoir l'annuler. */
+interface AvantOperation {
+  volontaire: Partial<Volontaire>;
+  fiches: {
+    id: number;
+    statut: string;
+    matricule: string | null;
+    matriculeSolde: string | null;
+    parcours: unknown;
+    retrait: unknown;
+  }[];
+}
+const CHAMPS_AVANT = [
+  'statut',
+  'motifSortie',
+  'dateSortie',
+  'premierMois',
+  'departementId',
+  'departementBrut',
+  'etablissement',
+] as const;
 const dateFr = (d: unknown) =>
   typeof d === 'string' && DATE_RE.test(d.slice(0, 10))
     ? d.slice(0, 10).split('-').reverse().join('/')
@@ -130,6 +166,8 @@ export interface FiltreListe {
   mois?: string;
   /** À l'écran : la liste générale et le RECAP, sans les feuilles des départements. */
   apercu?: boolean;
+  /** Compte du contrôle : il voit aussi les anciennes demandes à valider et les annulées. */
+  controle?: boolean;
 }
 
 /** Les filtres lus dans l'adresse (?departement=&cycle=&motif=&etat=&q=&apercu=1). */
@@ -147,6 +185,20 @@ export const filtreDe = (q: Record<string, unknown>): FiltreListe => {
     mois: /^\d{4}-\d{2}$/.test(t(q.mois)) ? t(q.mois) : undefined,
     apercu: t(q.apercu) === '1',
   };
+};
+
+/**
+ * Les filtres d'un compte : le compte du contrôle voit aussi les anciennes demandes à valider et
+ * les opérations annulées ; les autres (« Pointage du bottin ») ne voient que ce qui est fait.
+ */
+export const filtrePour = (
+  u: UtilisateurConnecte,
+  q: Record<string, unknown>,
+): FiltreListe => {
+  const f = filtreDe(q);
+  return DemandesBottinService.peutValider(u)
+    ? { ...f, controle: true }
+    : { ...f, etat: undefined, controle: false };
 };
 
 /** Une personne déjà connue quelque part, montrée pendant la saisie d'un ajout. */
@@ -198,7 +250,7 @@ export class DemandesBottinService {
 
   /* ------------------------------ Demandes ------------------------------ */
 
-  /** Sorties des personnes cochées au pointage : des demandes, rien ne change encore dans le registre. */
+  /** Sorties des personnes cochées au pointage : faites tout de suite, revues ensuite par le contrôle. */
   async demanderSorties(
     u: UtilisateurConnecte,
     choix: { volontaireId: string; ligneId: number; statut?: string }[],
@@ -288,12 +340,15 @@ export class DemandesBottinService {
       );
     }
     if (nouvelles.length) await this.demandes.save(nouvelles);
+    // Sorties faites tout de suite ; le contrôle peut les annuler ensuite
+    const r = await this.executer(u, nouvelles);
+    erreurs.push(...r.erreurs);
     await this.journal.log(u, 'BOTTIN_DEMANDE_SORTIE', 'demande_bottin', null, {
       population,
-      demandes: nouvelles.length,
+      demandes: r.faites.size,
       erreurs: erreurs.length,
     });
-    return { demandes: nouvelles.length, erreurs };
+    return { demandes: r.faites.size, erreurs };
   }
 
   /**
@@ -524,7 +579,8 @@ export class DemandesBottinService {
     await this.journal.log(u, 'BOTTIN_DEMANDE_AJOUT', 'demande_bottin', d.id, {
       nom,
     });
-    return { id: d.id };
+    // L'opération prend effet tout de suite ; le contrôle peut l'annuler ensuite
+    return this.executerUne(u, d);
   }
 
   /**
@@ -714,7 +770,7 @@ export class DemandesBottinService {
     });
     if (deja)
       throw new BadRequestException(
-        `${v.nomComplet} : une demande (${LIBELLE_TYPE[deja.type] ?? deja.type}) attend déjà le contrôle. Attendez sa décision.`,
+        `${v.nomComplet} : une opération (${LIBELLE_TYPE[deja.type] ?? deja.type}) est déjà en cours sur cette personne.`,
       );
     const fichier = piece
       ? await this.stockage.enregistrer('justificatifs', piece)
@@ -756,7 +812,8 @@ export class DemandesBottinService {
         motif: motif.code,
       },
     );
-    return { id: d.id };
+    // L'opération prend effet tout de suite ; le contrôle peut l'annuler ensuite
+    return this.executerUne(u, d);
   }
 
   /** Listes du formulaire : diplômes (comme la saisie des enrôlements) et motifs d'un changement de département. */
@@ -797,7 +854,7 @@ export class DemandesBottinService {
     });
     if (deja)
       throw new BadRequestException(
-        `${v.nomComplet} : une demande (${LIBELLE_TYPE[deja.type] ?? deja.type}) attend déjà le contrôle. Attendez sa décision.`,
+        `${v.nomComplet} : une opération (${LIBELLE_TYPE[deja.type] ?? deja.type}) est déjà en cours sur cette personne.`,
       );
     return v;
   }
@@ -888,7 +945,8 @@ export class DemandesBottinService {
       d.id,
       { nom: v.nomComplet, de: avant?.nom ?? null, vers: vers.nom, motif },
     );
-    return { id: d.id };
+    // L'opération prend effet tout de suite ; le contrôle peut l'annuler ensuite
+    return this.executerUne(u, d);
   }
 
   /**
@@ -965,20 +1023,31 @@ export class DemandesBottinService {
       d.id,
       { nom: v.nomComplet, motifSortie: v.motifSortie },
     );
-    return { id: d.id };
+    // L'opération prend effet tout de suite ; le contrôle peut l'annuler ensuite
+    return this.executerUne(u, d);
   }
 
-  /** Demandes d'un volet, les plus récentes d'abord. */
+  /**
+   * Opérations d'un volet, les plus récentes d'abord. Le compte du contrôle voit leur état de revue
+   * (à revoir, confirmée, annulée) ; le compte qui pointe voit seulement « faite » ou « annulée ».
+   */
   async liste(u: UtilisateurConnecte, population: Population) {
     const ds = await this.demandes.find({
       where: { population },
       order: { faiteLe: 'DESC', id: 'DESC' },
       take: 3000,
     });
+    const controle = DemandesBottinService.peutValider(u);
+    // À revoir : faites et pas encore confirmées, ou anciennes demandes pas encore appliquées
     const compter = (type: string) =>
-      ds.filter((d) => d.type === type && d.etat === 'A_CONTROLER').length;
+      ds.filter(
+        (d) =>
+          d.type === type &&
+          (d.etat === 'A_CONTROLER' || d.etat === 'APPLIQUEE'),
+      ).length;
+    const etatPour = (etat: string) => etatVu(etat, controle);
     return {
-      peutValider: DemandesBottinService.peutValider(u),
+      peutValider: controle,
       aValider: {
         SORTIE: compter('SORTIE'),
         AJOUT: compter('AJOUT'),
@@ -989,7 +1058,7 @@ export class DemandesBottinService {
       demandes: ds.map((d) => ({
         id: d.id,
         type: d.type,
-        etat: d.etat,
+        etat: etatPour(d.etat),
         nomComplet: d.nomComplet,
         statut: d.statut,
         donnees: d.donnees,
@@ -999,17 +1068,25 @@ export class DemandesBottinService {
         },
         faitePar: d.faitePar,
         faiteLe: d.faiteLe,
-        /** La demande est de la personne connectée : elle peut la retirer, pas la valider. */
+        /** L'opération est de la personne connectée : elle peut la défaire, pas la revoir. */
         moi: d.faiteParId === u.id,
-        controlePar: d.controlePar,
-        controleLe: d.controleLe,
-        note: d.note,
+        /** Son auteur peut encore la défaire (faite, pas encore confirmée). */
+        defaire:
+          d.faiteParId === u.id &&
+          (d.etat === 'APPLIQUEE' || d.etat === 'A_CONTROLER'),
+        controlePar: controle ? d.controlePar : null,
+        controleLe: controle ? d.controleLe : null,
+        note: controle ? d.note : null,
         volontaireId: d.volontaireId,
       })),
     };
   }
 
-  /** Validation ou refus par un compte du contrôle. */
+  /**
+   * Revue par un compte du contrôle. Opération faite (APPLIQUEE) : « VALIDER » la confirme,
+   * « REFUSER » l'annule (la personne redevient comme avant). Ancienne demande pas encore appliquée
+   * (A_CONTROLER, d'avant le 04/12/2026) : « VALIDER » l'applique, « REFUSER » la refuse.
+   */
   async decider(
     u: UtilisateurConnecte,
     population: Population,
@@ -1017,197 +1094,72 @@ export class DemandesBottinService {
   ) {
     if (!DemandesBottinService.peutValider(u))
       throw new ForbiddenException(
-        'Seuls les comptes du contrôle (chef de service, directeur, bureau d’études, DG) valident les demandes du bottin.',
+        'Seuls les comptes du contrôle (chef de service, directeur, bureau d’études, DG) revoient les opérations du bottin.',
       );
     const ids = (Array.isArray(dto?.ids) ? dto.ids : [])
       .map(Number)
       .filter((x) => x > 0);
-    if (!ids.length) throw new BadRequestException('Cochez les demandes.');
+    if (!ids.length) throw new BadRequestException('Cochez les opérations.');
     const valider = dto.decision === 'VALIDER';
     const note = texte(dto.note);
     if (!valider && note.length < 3)
-      throw new BadRequestException('Écrivez le motif du refus.');
+      throw new BadRequestException('Écrivez pourquoi vous annulez.');
     const toutes = await this.demandes.find({
-      where: { id: In(ids), population, etat: 'A_CONTROLER' },
+      where: {
+        id: In(ids),
+        population,
+        etat: In(['A_CONTROLER', ...ETATS_FAITS]),
+      },
     });
     const erreurs: string[] = [];
-    // L'auteur d'une demande ne la valide pas lui-même (sauf le DG)
+    // L'auteur d'une opération ne la revoit pas lui-même (sauf le DG)
     const ds = toutes.filter((d) => {
       if (d.faiteParId === u.id && u.role !== 'DG') {
         erreurs.push(
-          `${d.nomComplet} : c’est votre demande, un autre compte du contrôle la valide.`,
+          `${d.nomComplet} : c’est votre opération, un autre compte du contrôle la revoit.`,
         );
         return false;
       }
       return true;
     });
-    const fin = { controlePar: u.nom, controleLe: new Date() };
     let faites = 0;
-    if (!valider) {
-      if (ds.length)
+    const anciennes = ds.filter((d) => d.etat === 'A_CONTROLER');
+    const appliquees = ds.filter((d) => ETATS_FAITS.includes(d.etat));
+    if (valider) {
+      const r = await this.appliquer(u, anciennes, 'VALIDEE', note);
+      faites += r.faites.size;
+      erreurs.push(...r.erreurs);
+      const aConfirmer = appliquees.filter((d) => d.etat === 'APPLIQUEE');
+      if (aConfirmer.length)
         await this.demandes.update(
-          { id: In(ds.map((d) => d.id)) },
-          { ...fin, etat: 'REJETEE', note },
+          { id: In(aConfirmer.map((d) => d.id)) },
+          {
+            etat: 'VALIDEE',
+            controlePar: u.nom,
+            controleLe: new Date(),
+            note: note || null,
+          },
         );
-      faites = ds.length;
+      faites += aConfirmer.length;
     } else {
-      const sorties = ds.filter((d) => d.type === 'SORTIE' && d.volontaireId);
-      if (sorties.length) {
-        const r = await this.bottin.appliquerSorties(
-          u,
-          sorties.map((d) => ({
-            volontaireId: d.volontaireId!,
-            ligneId: d.ligneId ?? 0,
-            statut: d.statut ?? 'FONCTIONNAIRE',
-          })),
+      if (anciennes.length)
+        await this.demandes.update(
+          { id: In(anciennes.map((d) => d.id)) },
+          {
+            etat: 'REJETEE',
+            controlePar: u.nom,
+            controleLe: new Date(),
+            note,
+          },
         );
-        const ok = new Set(r.faits);
-        for (const d of sorties)
-          if (ok.has(d.volontaireId!)) {
-            await this.demandes.update(d.id, {
-              ...fin,
-              etat: 'VALIDEE',
-              note: note || null,
-            });
-            faites++;
-          } else
-            erreurs.push(
-              `${d.nomComplet} : ${r.erreursPar[d.volontaireId!] ?? 'sortie impossible'}`,
-            );
-      }
-      // Retraits (déserteur, décès…) : la sortie du registre avec le motif, la date et l'explication
-      const retraits = ds.filter((d) => d.type === 'RETRAIT' && d.volontaireId);
-      for (const d of retraits) {
-        const x = d.donnees;
-        try {
-          await this.registre.sortir(
-            u,
-            d.volontaireId!,
-            {
-              motif: texte(x.motif),
-              date: texte(x.date),
-              observation:
-                `Retrait demandé au pointage du bottin (demande n° ${d.id} de ${d.faitePar ?? '—'}, validée par ${u.nom})${x.explication ? ` : ${texte(x.explication)}` : ''}`.slice(
-                  0,
-                  1000,
-                ),
-            },
-            false,
-          );
-          await this.demandes.update(d.id, {
-            ...fin,
-            etat: 'VALIDEE',
-            note: note || null,
-          });
-          faites++;
-        } catch (e) {
-          erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
-        }
-      }
-      // Changements de département : le registre change, les listes et le RECAP suivent
-      const transferts = ds.filter(
-        (d) => d.type === 'TRANSFERT' && d.volontaireId,
-      );
-      for (const d of transferts) {
-        const x = d.donnees;
-        try {
-          await this.registre.transferer(
-            u,
-            d.volontaireId!,
-            {
-              departementId: Number(x.versDepartementId),
-              etablissement: texte(x.versEtablissement) || null,
-              date: texte(x.date),
-              motif: texte(x.motif),
-              observation:
-                `Changement de département demandé au pointage du bottin (demande n° ${d.id} de ${d.faitePar ?? '—'}, validée par ${u.nom}) : ${texte(x.motifLibelle)} — ${texte(x.explication)}`.slice(
-                  0,
-                  1000,
-                ),
-            },
-            false,
-          );
-          await this.demandes.update(d.id, {
-            ...fin,
-            etat: 'VALIDEE',
-            note: note || null,
-          });
-          faites++;
-        } catch (e) {
-          erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
-        }
-      }
-      // Réintégrations : la personne revient en bourse le mois de la reprise
-      const reintegrations = ds.filter(
-        (d) => d.type === 'REINTEGRATION' && d.volontaireId,
-      );
-      for (const d of reintegrations) {
-        const x = d.donnees;
-        try {
-          await this.registre.reintegrer(
-            u,
-            d.volontaireId!,
-            {
-              date: texte(x.date),
-              observation:
-                `Réintégration demandée au pointage du bottin (demande n° ${d.id} de ${d.faitePar ?? '—'}, validée par ${u.nom}) : ${texte(x.explication)}`.slice(
-                  0,
-                  1000,
-                ),
-            },
-            false,
-          );
-          await this.demandes.update(d.id, {
-            ...fin,
-            etat: 'VALIDEE',
-            note: note || null,
-          });
-          faites++;
-        } catch (e) {
-          erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
-        }
-      }
-      if (retraits.length || transferts.length || reintegrations.length)
-        await this.registre.lierApresSerie();
-      for (const d of ds.filter((x) => x.type === 'AJOUT').slice(0, 50)) {
-        const x = d.donnees;
-        try {
-          const f = (await this.registre.creer(u, {
-            population: 'VOLONTAIRE',
-            nomComplet: texte(x.nomComplet) || d.nomComplet,
-            genre: texte(x.genre) || null,
-            dateNaissance: texte(x.dateNaissance) || null,
-            lieuNaissance: texte(x.lieuNaissance) || null,
-            diplome: texte(x.diplome) || null,
-            specialite: texte(x.specialite) || null,
-            categorie: texte(x.categorie) || null,
-            departementId: Number(x.departementId) || null,
-            etablissement: texte(x.etablissement) || null,
-            telephone: texte(x.telephone) || null,
-            datePriseService: texte(x.datePriseService) || null,
-            observation:
-              `Ajouté au pointage du bottin : demande n° ${d.id} de ${d.faitePar ?? '—'}, validée par ${u.nom}.${x.observation ? ` ${texte(x.observation)}` : ''}`.slice(
-                0,
-                1000,
-              ),
-            // Le doublon a été vérifié à la demande, puis par le contrôle
-            forcer: true,
-          })) as { volontaire: { id: string } };
-          await this.demandes.update(d.id, {
-            ...fin,
-            etat: 'VALIDEE',
-            note: note || null,
-            volontaireId: f.volontaire.id,
-          });
-          faites++;
-        } catch (e) {
-          erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
-        }
-      }
+      faites += anciennes.length;
+      const r = await this.annuler(u, appliquees, note);
+      faites += r.faites;
+      erreurs.push(...r.erreurs);
     }
     await this.journal.log(
       u,
-      valider ? 'BOTTIN_DEMANDE_VALIDEE' : 'BOTTIN_DEMANDE_REFUSEE',
+      valider ? 'BOTTIN_DEMANDE_VALIDEE' : 'BOTTIN_OPERATION_ANNULEE',
       'demande_bottin',
       null,
       { population, demandes: faites, erreurs: erreurs.length },
@@ -1215,14 +1167,380 @@ export class DemandesBottinService {
     return { faites, erreurs };
   }
 
-  /** L'auteur retire sa demande tant qu'elle n'est pas contrôlée. */
+  /**
+   * L'opération enregistrée prend effet tout de suite (DG, 04/12/2026). Si le registre la refuse
+   * (déjà sorti, motif inactif…), elle n'est pas gardée et la raison est renvoyée.
+   */
+  private async executer(u: UtilisateurConnecte, ds: DemandeBottin[]) {
+    const r = await this.appliquer(u, ds, 'APPLIQUEE', '');
+    const ratees = ds.filter((d) => !r.faites.has(d.id));
+    if (ratees.length) {
+      await this.demandes.delete({ id: In(ratees.map((d) => d.id)) });
+      for (const d of ratees) {
+        await this.stockage.supprimer('justificatifs', d.photoPresence);
+        await this.stockage.supprimer('justificatifs', d.photoPriseService);
+      }
+    }
+    return r;
+  }
+
+  /** Une seule opération : faite, ou la raison du refus. */
+  private async executerUne(u: UtilisateurConnecte, d: DemandeBottin) {
+    const r = await this.executer(u, [d]);
+    if (!r.faites.has(d.id))
+      throw new BadRequestException(
+        (r.erreurs[0] ?? `${d.nomComplet} : opération impossible.`).replace(
+          `${d.nomComplet} : `,
+          '',
+        ),
+      );
+    return { id: d.id, fait: true };
+  }
+
+  /** L'état d'avant (registre et fiches du personnel liées), gardé pour pouvoir annuler. */
+  private async photographier(volontaireId: string): Promise<AvantOperation> {
+    const v = await this.volontaires.findOne({ where: { id: volontaireId } });
+    const volontaire: Record<string, unknown> = {};
+    for (const k of CHAMPS_AVANT) volontaire[k] = v ? v[k] : null;
+    const fiches = await this.volontaires.query<AvantOperation['fiches']>(
+      `SELECT id, statut, matricule, donnees->>'MATRICULE_SOLDE' AS "matriculeSolde", parcours, retrait
+         FROM agent_recense WHERE "volontaireId" = $1`,
+      [volontaireId],
+    );
+    return { volontaire: volontaire, fiches };
+  }
+
+  /** Fin d'une opération : son état, l'état d'avant, qui l'a confirmée. */
+  private async marquer(
+    d: DemandeBottin,
+    etat: 'APPLIQUEE' | 'VALIDEE',
+    u: UtilisateurConnecte,
+    note: string,
+    avant: AvantOperation | undefined,
+  ) {
+    d.etat = etat;
+    if (avant) d.donnees = { ...d.donnees, avant };
+    // Faite tout de suite (pas une ancienne demande validée plus tard) : sa date est celle de l'opération
+    if (etat === 'APPLIQUEE') d.donnees = { ...d.donnees, immediat: true };
+    if (etat === 'VALIDEE') {
+      d.controlePar = u.nom;
+      d.controleLe = new Date();
+      d.note = note || null;
+    }
+    await this.demandes.save(d);
+  }
+
+  /** Les effets dans le registre (sortie, retrait, changement, réintégration, ajout). */
+  private async appliquer(
+    u: UtilisateurConnecte,
+    ds: DemandeBottin[],
+    etat: 'APPLIQUEE' | 'VALIDEE',
+    note: string,
+  ) {
+    const erreurs: string[] = [];
+    const faites = new Set<number>();
+    if (!ds.length) return { faites, erreurs };
+    const qui =
+      etat === 'APPLIQUEE' ? `faite par ${u.nom}` : `validée par ${u.nom}`;
+    const avants = new Map<number, AvantOperation>();
+    for (const d of ds)
+      if (d.volontaireId && d.type !== 'AJOUT')
+        avants.set(d.id, await this.photographier(d.volontaireId));
+    const sorties = ds.filter((d) => d.type === 'SORTIE' && d.volontaireId);
+    if (sorties.length) {
+      const r = await this.bottin.appliquerSorties(
+        u,
+        sorties.map((d) => ({
+          volontaireId: d.volontaireId!,
+          ligneId: d.ligneId ?? 0,
+          statut: d.statut ?? 'FONCTIONNAIRE',
+        })),
+      );
+      const ok = new Set(r.faits);
+      for (const d of sorties)
+        if (ok.has(d.volontaireId!)) {
+          await this.marquer(d, etat, u, note, avants.get(d.id));
+          faites.add(d.id);
+        } else
+          erreurs.push(
+            `${d.nomComplet} : ${r.erreursPar[d.volontaireId!] ?? 'sortie impossible'}`,
+          );
+    }
+    // Retraits (déserteur, décès…) : la sortie du registre avec le motif, la date et l'explication
+    const retraits = ds.filter((d) => d.type === 'RETRAIT' && d.volontaireId);
+    for (const d of retraits) {
+      const x = d.donnees;
+      try {
+        await this.registre.sortir(
+          u,
+          d.volontaireId!,
+          {
+            motif: texte(x.motif),
+            date: texte(x.date),
+            observation:
+              `Retrait demandé au pointage du bottin (demande n° ${d.id} de ${d.faitePar ?? '—'}, ${qui})${x.explication ? ` : ${texte(x.explication)}` : ''}`.slice(
+                0,
+                1000,
+              ),
+          },
+          false,
+        );
+        await this.marquer(d, etat, u, note, avants.get(d.id));
+        faites.add(d.id);
+      } catch (e) {
+        erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
+      }
+    }
+    // Changements de département : le registre change, les listes et le RECAP suivent
+    const transferts = ds.filter(
+      (d) => d.type === 'TRANSFERT' && d.volontaireId,
+    );
+    for (const d of transferts) {
+      const x = d.donnees;
+      try {
+        await this.registre.transferer(
+          u,
+          d.volontaireId!,
+          {
+            departementId: Number(x.versDepartementId),
+            etablissement: texte(x.versEtablissement) || null,
+            date: texte(x.date),
+            motif: texte(x.motif),
+            observation:
+              `Changement de département demandé au pointage du bottin (demande n° ${d.id} de ${d.faitePar ?? '—'}, ${qui}) : ${texte(x.motifLibelle)} — ${texte(x.explication)}`.slice(
+                0,
+                1000,
+              ),
+          },
+          false,
+        );
+        await this.marquer(d, etat, u, note, avants.get(d.id));
+        faites.add(d.id);
+      } catch (e) {
+        erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
+      }
+    }
+    // Réintégrations : la personne revient en bourse le mois de la reprise
+    const reintegrations = ds.filter(
+      (d) => d.type === 'REINTEGRATION' && d.volontaireId,
+    );
+    for (const d of reintegrations) {
+      const x = d.donnees;
+      try {
+        await this.registre.reintegrer(
+          u,
+          d.volontaireId!,
+          {
+            date: texte(x.date),
+            observation:
+              `Réintégration demandée au pointage du bottin (demande n° ${d.id} de ${d.faitePar ?? '—'}, ${qui}) : ${texte(x.explication)}`.slice(
+                0,
+                1000,
+              ),
+          },
+          false,
+        );
+        await this.marquer(d, etat, u, note, avants.get(d.id));
+        faites.add(d.id);
+      } catch (e) {
+        erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
+      }
+    }
+    if (retraits.length || transferts.length || reintegrations.length)
+      await this.registre.lierApresSerie();
+    for (const d of ds.filter((x) => x.type === 'AJOUT').slice(0, 50)) {
+      const x = d.donnees;
+      try {
+        const f = (await this.registre.creer(u, {
+          population: 'VOLONTAIRE',
+          nomComplet: texte(x.nomComplet) || d.nomComplet,
+          genre: texte(x.genre) || null,
+          dateNaissance: texte(x.dateNaissance) || null,
+          lieuNaissance: texte(x.lieuNaissance) || null,
+          diplome: texte(x.diplome) || null,
+          specialite: texte(x.specialite) || null,
+          categorie: texte(x.categorie) || null,
+          departementId: Number(x.departementId) || null,
+          etablissement: texte(x.etablissement) || null,
+          telephone: texte(x.telephone) || null,
+          datePriseService: texte(x.datePriseService) || null,
+          observation:
+            `Ajouté au pointage du bottin : demande n° ${d.id} de ${d.faitePar ?? '—'}, ${qui}.${x.observation ? ` ${texte(x.observation)}` : ''}`.slice(
+              0,
+              1000,
+            ),
+          // Le doublon a été vérifié à la demande, puis par le contrôle
+          forcer: true,
+        })) as { volontaire: { id: string } };
+        d.volontaireId = f.volontaire.id;
+        await this.marquer(d, etat, u, note, undefined);
+        faites.add(d.id);
+      } catch (e) {
+        erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
+      }
+    }
+    return { faites, erreurs };
+  }
+
+  /**
+   * Annulation d'opérations faites : la personne redevient comme avant (registre et fiche du
+   * personnel) ; un ajout est effacé s'il n'a encore été payé sur aucun état. Les plus récentes
+   * d'abord : une opération suivie d'une autre sur la même personne s'annule après elle.
+   */
+  private async annuler(
+    u: UtilisateurConnecte,
+    ds: DemandeBottin[],
+    note: string,
+  ) {
+    const erreurs: string[] = [];
+    let faites = 0;
+    for (const d of [...ds].sort((a, b) => b.id - a.id)) {
+      try {
+        await this.annulerUne(u, d, note);
+        faites++;
+      } catch (e) {
+        erreurs.push(`${d.nomComplet} : ${(e as Error).message}`);
+      }
+    }
+    if (faites) await this.registre.lierApresSerie();
+    return { faites, erreurs };
+  }
+
+  private async annulerUne(
+    u: UtilisateurConnecte,
+    d: DemandeBottin,
+    note: string,
+  ) {
+    const id = d.volontaireId;
+    if (!id) throw new Error('personne introuvable.');
+    const suivante = await this.demandes
+      .createQueryBuilder('d')
+      .where('d."volontaireId" = :id AND d.id > :n AND d.etat IN (:...etats)', {
+        id,
+        n: d.id,
+        etats: ETATS_FAITS,
+      })
+      .getOne();
+    if (suivante)
+      throw new Error(
+        `une opération plus récente (${LIBELLE_TYPE[suivante.type] ?? suivante.type}) a suivi : annulez-la d’abord.`,
+      );
+    if (d.type === 'AJOUT') {
+      const [n] = await this.volontaires.query<{ n: number }[]>(
+        `SELECT (SELECT count(*) FROM ligne_bourse WHERE "volontaireId" = $1)
+              + (SELECT count(*) FROM ligne_mise_en_route WHERE "volontaireId" = $1)
+              + (SELECT count(*) FROM regularisation WHERE "volontaireId" = $1) AS n`,
+        [id],
+      );
+      if (Number(n?.n) > 0)
+        throw new Error(
+          'déjà sur un état de la bourse : retirez-le plutôt (motif Doublon ou autre).',
+        );
+      // Le volontaire est né de cet ajout : toute fiche que le registre a créée pour lui est
+      // effacée (elle peut précéder l'opération de quelques millisecondes) ; une fiche qui existait
+      // déjà (liée par nom) est seulement déliée
+      await this.volontaires.query(
+        `DELETE FROM agent_recense WHERE "volontaireId" = $1 AND "creePar" = 'Registre des volontaires'`,
+        [id],
+      );
+      await this.volontaires.query(
+        `UPDATE agent_recense SET "volontaireId" = NULL WHERE "volontaireId" = $1`,
+        [id],
+      );
+      await this.volontaires.query(
+        `UPDATE ligne_rapport_personnel SET "volontaireId" = NULL WHERE "volontaireId" = $1`,
+        [id],
+      );
+      await this.volontaires.query(
+        `DELETE FROM mouvement_volontaire WHERE "volontaireId" = $1`,
+        [id],
+      );
+      await this.volontaires.delete(id);
+    } else {
+      const avant = d.donnees.avant as AvantOperation | undefined;
+      if (!avant?.volontaire)
+        throw new Error(
+          'opération faite avant le 04/12/2026 : elle ne s’annule pas ici (corrigez la fiche du registre).',
+        );
+      await this.volontaires.update(id, avant.volontaire);
+      const gardees = avant.fiches.map((f) => f.id);
+      // Fiche du personnel créée par l'opération (sortie au bottin sans fiche) : effacée
+      await this.volontaires.query(
+        `DELETE FROM agent_recense WHERE "volontaireId" = $1 AND NOT (id = ANY($2::int[]))
+            AND "creePar" = 'Registre des volontaires' AND "creeLe" >= $3`,
+        [id, gardees, d.faiteLe],
+      );
+      for (const f of avant.fiches)
+        await this.volontaires.query(
+          `UPDATE agent_recense
+              SET statut = $2, matricule = $3,
+                  donnees = CASE WHEN $4::text IS NULL THEN donnees - 'MATRICULE_SOLDE'
+                                 ELSE jsonb_set(donnees, '{MATRICULE_SOLDE}', to_jsonb($4::text)) END,
+                  parcours = $5::jsonb, retrait = $6::jsonb
+            WHERE id = $1`,
+          [
+            f.id,
+            f.statut,
+            f.matricule,
+            f.matriculeSolde,
+            JSON.stringify(f.parcours ?? []),
+            f.retrait === null || f.retrait === undefined
+              ? null
+              : JSON.stringify(f.retrait),
+          ],
+        );
+      await this.volontaires.query(
+        `INSERT INTO mouvement_volontaire ("volontaireId", type, "dateEffet", motif, details, par)
+         VALUES ($1, 'ANNULATION', CURRENT_DATE, $2, $3::jsonb, $4)`,
+        [
+          id,
+          d.type,
+          JSON.stringify({
+            observation: `Annulation de l’opération n° ${d.id} (${LIBELLE_TYPE[d.type] ?? d.type})${note ? ` : ${note}` : ''}`,
+          }),
+          u.nom,
+        ],
+      );
+    }
+    await this.demandes.update(d.id, {
+      etat: 'ANNULEE',
+      controlePar: u.nom,
+      controleLe: new Date(),
+      note: note || null,
+    });
+  }
+
+  /**
+   * Son auteur défait son opération (erreur de saisie) tant que le contrôle ne l'a pas confirmée ;
+   * une ancienne demande pas encore appliquée est simplement retirée.
+   */
   async retirer(u: UtilisateurConnecte, id: number) {
     const d = await this.demandes.findOne({ where: { id } });
-    if (!d) throw new NotFoundException('Demande introuvable.');
-    if (d.etat !== 'A_CONTROLER')
-      throw new BadRequestException('Demande déjà contrôlée.');
+    if (!d) throw new NotFoundException('Opération introuvable.');
     if (d.faiteParId !== u.id)
-      throw new ForbiddenException('Seul son auteur retire une demande.');
+      throw new ForbiddenException('Seul son auteur défait une opération.');
+    if (d.etat === 'APPLIQUEE') {
+      const r = await this.annuler(u, [d], 'Défaite par son auteur');
+      if (!r.faites)
+        throw new BadRequestException(
+          (r.erreurs[0] ?? 'Impossible de défaire.').replace(
+            `${d.nomComplet} : `,
+            '',
+          ),
+        );
+      await this.journal.log(
+        u,
+        'BOTTIN_OPERATION_DEFAITE',
+        'demande_bottin',
+        id,
+        { nom: d.nomComplet },
+      );
+      return { retiree: true };
+    }
+    if (d.etat !== 'A_CONTROLER')
+      throw new BadRequestException(
+        'Opération déjà revue : elle ne se défait plus.',
+      );
     await this.demandes.delete(id);
     await this.stockage.supprimer('justificatifs', d.photoPresence);
     await this.stockage.supprimer('justificatifs', d.photoPriseService);
@@ -1390,6 +1708,8 @@ export class DemandesBottinService {
     population: Population,
     f: FiltreListe = {},
   ): Promise<ClasseurModele> {
+    // Hors contrôle : seulement ce qui est fait (ni anciennes demandes, ni annulées)
+    if (!f.controle && f.controle !== undefined) f = { ...f, etat: 'VALIDEE' };
     if (nom === 'sortis')
       return this.classeurRetraits(population, f.mois ?? null, f);
     if (nom === 'ajoutes') return this.classeurAjoutes(population, f);
@@ -1654,13 +1974,13 @@ export class DemandesBottinService {
           id: d.volontaireId,
           nom: d.nomComplet,
           depSecours: texte(x.departement),
-          etat: d.etat,
+          etat: etatListe(d.etat),
           motif,
           depuis,
           date: retrait ? dateFr(x.date) : dateFrDe(depuis),
           obs:
-            d.etat === 'REJETEE'
-              ? `REFUSEE${d.note ? ` : ${d.note}` : ''} (${base})`
+            etatListe(d.etat) === 'REJETEE'
+              ? `${d.etat === 'ANNULEE' ? 'ANNULE' : 'REFUSE'}${d.note ? ` : ${d.note}` : ''} (${base})`
               : base,
         };
       }),
@@ -1747,8 +2067,8 @@ export class DemandesBottinService {
     if ((!f.etat && de3('REJETEE').length) || f.etat === 'REJETEE')
       feuilles.push({
         type: 'RETRAITS',
-        nom: 'REFUSEES',
-        titre: `RETRAITS REFUSES PAR LE CONTROLE (${qui} NON RETIRES)`,
+        nom: 'ANNULES',
+        titre: `RETRAITS ANNULES OU REFUSES (${qui} NON RETIRES)`,
         sousTitre: sous,
         lignes: de3('REJETEE').map(ligne),
         pied,
@@ -1786,7 +2106,7 @@ export class DemandesBottinService {
         (!f.departementId ||
           Number(d.donnees.departementId) === f.departementId) &&
         (!f.categorie || texte(d.donnees.categorie) === f.categorie) &&
-        (!f.etat || d.etat === f.etat) &&
+        (!f.etat || etatListe(d.etat) === f.etat) &&
         (!garde || garde(d.nomComplet)),
     );
     const ligne = (d: DemandeBottin, obs: string): LigneListeModele => {
@@ -1805,10 +2125,15 @@ export class DemandesBottinService {
     };
     const blocs = [
       {
-        titre: 'AJOUTS VALIDES',
+        titre: 'AJOUTS',
         lignes: ds
-          .filter((d) => d.etat === 'VALIDEE')
-          .map((d) => ligne(d, `Ajouté le ${quand(d.controleLe)}`)),
+          .filter((d) => etatListe(d.etat) === 'VALIDEE')
+          .map((d) =>
+            ligne(
+              d,
+              `Ajouté le ${quand(d.etat === 'VALIDEE' && !d.donnees.immediat ? (d.controleLe ?? d.faiteLe) : d.faiteLe)}`,
+            ),
+          ),
       },
       {
         titre: 'AJOUTS A VALIDER',
@@ -1817,10 +2142,15 @@ export class DemandesBottinService {
           .map((d) => ligne(d, `Demandé le ${quand(d.faiteLe)}`)),
       },
       {
-        titre: 'AJOUTS REFUSES',
+        titre: 'AJOUTS ANNULES OU REFUSES',
         lignes: ds
-          .filter((d) => d.etat === 'REJETEE')
-          .map((d) => ligne(d, `Refusé${d.note ? ` : ${d.note}` : ''}`)),
+          .filter((d) => etatListe(d.etat) === 'REJETEE')
+          .map((d) =>
+            ligne(
+              d,
+              `${d.etat === 'ANNULEE' ? 'Annulé' : 'Refusé'}${d.note ? ` : ${d.note}` : ''}`,
+            ),
+          ),
       },
     ]
       .filter((b) => b.lignes.length)
@@ -1834,7 +2164,7 @@ export class DemandesBottinService {
           entete: 'CABINET',
           titre: k.titre,
           periode: ` AJOUTES PAR LE POINTAGE DU BOTTIN AU ${k.date.replace(/-/g, '/')} `,
-          sousTitre: `${k.qui} AJOUTES / EFF : ${ds.filter((d) => d.etat === 'VALIDEE').length}`,
+          sousTitre: `${k.qui} AJOUTES / EFF : ${ds.filter((d) => etatListe(d.etat) === 'VALIDEE').length}`,
           blocs: blocs.length ? blocs : [{ titre: null, lignes: [] }],
           signature: false,
           pied: null,

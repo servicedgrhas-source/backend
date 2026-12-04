@@ -145,6 +145,19 @@ export interface PropositionStatut {
   explication: string;
 }
 
+/**
+ * L'état d'une opération tel qu'un compte le voit : le contrôle voit l'état de revue ; le compte
+ * qui pointe voit seulement « faite », « en cours » (ancienne demande) ou « annulée ».
+ */
+export function etatVu(etat: string, controle: boolean) {
+  if (controle) return etat;
+  return ['APPLIQUEE', 'VALIDEE'].includes(etat)
+    ? 'FAITE'
+    : etat === 'A_CONTROLER'
+      ? 'EN_COURS'
+      : 'ANNULEE';
+}
+
 @Injectable()
 export class BottinService {
   constructor(
@@ -235,9 +248,9 @@ export class BottinService {
     >(
       `SELECT l.mois, count(DISTINCT l.id)::int AS n, array_agg(DISTINCT split_part(l.source, ' · ', 1)) AS sources,
               max(l."creeLe") AS le, max(l."importePar") AS par,
-              count(DISTINCT d.id) FILTER (WHERE d.etat = 'A_CONTROLER')::int AS "enAttente",
-              count(DISTINCT d.id) FILTER (WHERE d.etat = 'VALIDEE')::int AS "validees",
-              count(DISTINCT d.id) FILTER (WHERE d.etat = 'REJETEE')::int AS "refusees"
+              count(DISTINCT d.id) FILTER (WHERE d.etat IN ('A_CONTROLER', 'APPLIQUEE'))::int AS "enAttente",
+              count(DISTINCT d.id) FILTER (WHERE d.etat IN ('APPLIQUEE', 'VALIDEE'))::int AS "validees",
+              count(DISTINCT d.id) FILTER (WHERE d.etat IN ('REJETEE', 'ANNULEE'))::int AS "refusees"
          FROM ligne_bottin l
          LEFT JOIN demande_bottin d ON d."ligneId" = l.id AND d.type = 'SORTIE' AND d.population = $1
         WHERE l.population IS NULL OR l.population = $1
@@ -487,7 +500,7 @@ export class BottinService {
    * Un bottin importé revu plus tard (03/12/2026) : les fichiers déposés pour ce mois, chaque
    * personne lue, et la suite donnée (sortie demandée, validée ou refusée, ou écartée).
    */
-  async detailMois(mois: string, population: Population) {
+  async detailMois(mois: string, population: Population, controle = true) {
     if (!MOIS_RE.test(mois)) throw new BadRequestException('Mois invalide.');
     const fichiers = await this.imports.find({
       where: { mois, population },
@@ -532,7 +545,16 @@ export class BottinService {
         importePar: f.importePar,
         importeLe: f.importeLe,
       })),
-      lignes,
+      lignes: lignes.map((l) =>
+        controle || !l.etat
+          ? l
+          : {
+              ...l,
+              etat: etatVu(l.etat, false),
+              controlePar: null,
+              note: null,
+            },
+      ),
     };
   }
 
