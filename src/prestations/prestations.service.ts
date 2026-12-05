@@ -130,8 +130,11 @@ export class PrestationsService {
 
   /* ------------------------------ Catalogue ------------------------------ */
 
-  /** Les prestations du module, avec leur circuit lu dans le catalogue (en clair). */
-  async catalogue() {
+  /**
+   * Les prestations du module, avec leur circuit lu dans le catalogue (en clair). « Ouverte »
+   * (Circuits des prestations) : seules les ouvertes se déposent ; le portail ne voit qu'elles.
+   */
+  async catalogue(ouvertesSeulement = false) {
     const reglages = new Map(
       (
         await this.types.find({
@@ -155,35 +158,39 @@ export class PrestationsService {
         })
       ).map((s) => [s.sigle, s.nom]),
     );
-    return PRESTATIONS.map((p) => ({
-      ...p,
-      // Signé par le responsable du lieu de service : dit en clair avant le dépôt
-      signataire: p.signataire
-        .replace(
-          '{decideur.poste}',
-          // Un chef de service ne délivre pas de certificat (DG, 21/11/2026) : le chef de la
-          // structure signe (DG, 01/12/2026)
-          'chef de la structure (directeur d’école, chef d’établissement, directeur…)',
-        )
-        // Le titre réglé par la DGRHAS (« Le Directeur de cabinet »…), jamais le repère brut
-        .replace(
-          /\{param:([A-Z_]+)\}/g,
-          (_, cle: string) => this.params.get(cle) || 'Le Ministre',
-        ),
-      circuit: [
-        ...this.circuitEnClair(reglages.get(p.code)).map((e) => ({
-          ...e,
-          nom: e.phase === 'INTERNE' ? (noms.get(e.libelle) ?? null) : null,
-        })),
-        // Au-delà de la DGRHAS, l'autorité qui signe (DG, 01/12/2026 : la nomination d'un chef
-        // de service passe par la DGRHAS puis par le Ministre)
-        ...signaturesAuDela(p.niveauDecision).map((libelle) => ({
-          phase: 'SIGNATURE' as const,
-          libelle,
-          nom: null,
-        })),
-      ],
-    }));
+    const ouverte = (code: string) => reglages.get(code)?.actif ?? false;
+    return PRESTATIONS.filter((p) => !ouvertesSeulement || ouverte(p.code)).map(
+      (p) => ({
+        ...p,
+        ouverte: ouverte(p.code),
+        // Signé par le responsable du lieu de service : dit en clair avant le dépôt
+        signataire: p.signataire
+          .replace(
+            '{decideur.poste}',
+            // Un chef de service ne délivre pas de certificat (DG, 21/11/2026) : le chef de la
+            // structure signe (DG, 01/12/2026)
+            'chef de la structure (directeur d’école, chef d’établissement, directeur…)',
+          )
+          // Le titre réglé par la DGRHAS (« Le Directeur de cabinet »…), jamais le repère brut
+          .replace(
+            /\{param:([A-Z_]+)\}/g,
+            (_, cle: string) => this.params.get(cle) || 'Le Ministre',
+          ),
+        circuit: [
+          ...this.circuitEnClair(reglages.get(p.code)).map((e) => ({
+            ...e,
+            nom: e.phase === 'INTERNE' ? (noms.get(e.libelle) ?? null) : null,
+          })),
+          // Au-delà de la DGRHAS, l'autorité qui signe (DG, 01/12/2026 : la nomination d'un chef
+          // de service passe par la DGRHAS puis par le Ministre)
+          ...signaturesAuDela(p.niveauDecision).map((libelle) => ({
+            phase: 'SIGNATURE' as const,
+            libelle,
+            nom: null,
+          })),
+        ],
+      }),
+    );
   }
 
   /** « Lieu de service → Inspection (ou direction centrale) → … → DGRHAS » */
@@ -340,6 +347,10 @@ export class PrestationsService {
     this.verifierAgent(a);
     const def = definition(dto.type);
     if (!def) throw new BadRequestException('Choisissez la démarche.');
+    if (!(await this.types.exist({ where: { code: def.code, actif: true } })))
+      throw new BadRequestException(
+        `« ${def.libelle} » n’est pas encore ouverte aux demandes (DGRHAS › Circuits des prestations).`,
+      );
     const details = await this.details(def, dto.details);
     if (!fichiers.some((x) => x.libelle === def.pieces[0].libelle))
       throw new BadRequestException(

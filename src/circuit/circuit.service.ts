@@ -45,6 +45,7 @@ import {
   estUneFemme,
   titreSelonGenre,
 } from './fonctions-responsables';
+import { PRESTATIONS } from '../prestations/definitions';
 
 /** Qui a modifié la fiche, quand le DG nomme un responsable dans l'organigramme. */
 const SOURCE_RESPONSABLE = 'Organigramme (responsable)';
@@ -204,11 +205,17 @@ export class CircuitService implements OnModuleInit {
           departementId: dep.id,
         });
     }
-    // Catalogue des prestations (les types déjà là gardent les réglages du DG)
+    // Circuits des prestations (les types déjà là gardent les réglages du DG)
     const codes = new Set(
       (await this.types.find({ select: ['code'] })).map((t) => t.code),
     );
-    const manquants = CATALOGUE.filter((t) => !codes.has(t.code));
+    // Une prestation du module (prestations/) arrive ouverte : sans quoi elle ne serait proposée
+    // nulle part (05/12/2026, « Ouverte » respectée par le module)
+    const duModule = new Set(PRESTATIONS.map((p) => p.code));
+    const manquants = CATALOGUE.filter((t) => !codes.has(t.code)).map((t) => ({
+      ...t,
+      actif: t.actif || duModule.has(t.code),
+    }));
     if (manquants.length) await this.types.save(manquants);
     // (04/12/2026) Le certificat des services faits passait par « BF », qui est le bureau du FICHIER :
     // il entre au bureau des finances (SFM-BF), sous le service des finances, s'il n'a pas été changé
@@ -1442,6 +1449,32 @@ export class CircuitService implements OnModuleInit {
     });
   }
 
+  /**
+   * « Circuits des prestations » : pour une prestation du module, le nom et les pièces sont ceux
+   * que le module demande vraiment (definitions.ts), montrés sans être modifiables ici.
+   */
+  async typesPourReglage(actifs = false) {
+    const defs = new Map(PRESTATIONS.map((p) => [p.code, p]));
+    return (await this.listeTypes(actifs)).map((t) => {
+      const d = defs.get(t.code);
+      if (!d) return { ...t, module: false };
+      return {
+        ...t,
+        module: true,
+        numero: d.numero,
+        libelle: d.libelle,
+        acte: d.acte,
+        famille: d.famille,
+        pieces: d.pieces.map((x) => x.libelle),
+        piecesModule: d.pieces.map((x) => ({
+          libelle: x.libelle,
+          obligatoire: !!x.obligatoire,
+        })),
+        niveauDecision: d.niveauDecision,
+      };
+    });
+  }
+
   async modifierType(
     u: UtilisateurConnecte,
     code: string,
@@ -1485,9 +1518,15 @@ export class CircuitService implements OnModuleInit {
           `Sigle(s) absent(s) de l’organigramme : ${inconnues.join(', ')}.`,
         );
     }
+    // Le nom et les pièces d'une prestation du module se règlent dans le module, pas ici
+    const duModule = PRESTATIONS.some((p) => p.code === code);
+    const reglage = duModule
+      ? { ...dto, libelle: undefined, pieces: undefined }
+      : dto;
     Object.assign(t, {
-      ...dto,
-      pieces: dto.pieces?.map((p) => p.trim()).filter(Boolean) ?? t.pieces,
+      ...reglage,
+      libelle: reglage.libelle?.trim() || t.libelle,
+      pieces: reglage.pieces?.map((p) => p.trim()).filter(Boolean) ?? t.pieces,
     });
     await this.types.save(t);
     await this.journal.log(

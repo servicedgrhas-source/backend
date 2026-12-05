@@ -6,7 +6,7 @@
  * Chaque prestation est une DÉFINITION, lue par le moteur (moteur.ts) : l'acte délivré, les pièces
  * jointes, le niveau de décision, les renseignements propres à la demande, et le modèle de l'acte
  * sortant (provisoire, en attendant les modèles officiels). Le circuit (voie hiérarchique, puis
- * étapes à la DGRHAS) est celui du catalogue (Administration › Catalogue des prestations), sous le
+ * étapes à la DGRHAS) est celui du catalogue (Demandes de prestations › Circuits des prestations), sous le
  * même code. Introduire une nouvelle prestation : ajouter sa définition à PRESTATIONS (le test
  * definitions.spec.ts vérifie qu'elle est complète et que son modèle s'écrit).
  */

@@ -1,7 +1,7 @@
 /**
  * Catalogue de départ des types de prestation, repris du document de la DGRHAS
  * « Circuits d'approbation des demandes de prestation » (58 types). Le DG le modifie
- * ensuite dans « Administration › Catalogue des prestations ».
+ * ensuite dans « Demandes de prestations › Circuits des prestations ».
  *
  * - circuitExterne : la demande passe d'abord par la voie hiérarchique (établissement →
  *   inspection → DDEPPSA, ou service → direction centrale → direction générale).

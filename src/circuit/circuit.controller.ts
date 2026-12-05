@@ -307,11 +307,11 @@ export class CircuitController {
     return this.service.supprimerStructure(u, id);
   }
 
-  /* --------------------------- Catalogue des prestations --------------------------- */
+  /* --------------------------- Circuits des prestations --------------------------- */
 
   @Get('prestations')
   prestations(@Query('actifs') actifs?: string) {
-    return this.service.listeTypes(actifs === '1');
+    return this.service.typesPourReglage(actifs === '1');
   }
 
   @Roles('DG')

@@ -308,7 +308,7 @@ export class PortailPrestationsController {
 
   @Get('catalogue')
   catalogue() {
-    return this.service.catalogue();
+    return this.service.catalogue(true);
   }
 
   @Post('identifier')
