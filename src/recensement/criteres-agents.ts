@@ -3,10 +3,7 @@
  * à compter (assistant du DG) et à ouvrir la liste des agents. Un chiffre et sa liste ne peuvent
  * donc pas se contredire. « a » désigne agent_recense.
  */
-import {
-  CODES_TYPES_PERSONNEL,
-  SQL_TYPE_PERSONNEL,
-} from './types-personnel';
+import { CODES_TYPES_PERSONNEL, SQL_TYPE_PERSONNEL } from './types-personnel';
 
 export interface CriteresAgents {
   /** M, F, ou INCONNU (pas écrit). */
@@ -124,6 +121,17 @@ export const SQL_TRANCHE_AGE = `CASE WHEN ${SQL_SANS_AGE} THEN 'INCONNU'
   WHEN ${SQL_AGE} < 30 THEN '0-29' WHEN ${SQL_AGE} < 40 THEN '30-39'
   WHEN ${SQL_AGE} < 50 THEN '40-49' WHEN ${SQL_AGE} < 60 THEN '50-59' ELSE '60-120' END`;
 
+/** Une rubrique écrite librement, en majuscules sans espaces autour ; INCONNU : pas écrite. */
+export const texteEcrit = (champ: 'GRADE' | 'DIPLOME_PRO' | 'SPECIALITE') =>
+  `coalesce(nullif(regexp_replace(upper(trim(a.donnees->>'${champ}')), '\\s+', ' ', 'g'), ''), 'INCONNU')`;
+
+/** Années depuis la prise de service (année seule : une date mal écrite ne casse rien). */
+const SQL_ANNEES_SERVICE = `(extract(year FROM current_date)::int - substr(a.donnees->>'DATE_PRISE_SERVICE', 1, 4)::int)`;
+export const SQL_TRANCHE_ANCIENNETE = `CASE WHEN coalesce(a.donnees->>'DATE_PRISE_SERVICE', '') !~ '^(19|20)\\d{2}-' THEN 'INCONNU'
+  WHEN ${SQL_ANNEES_SERVICE} < 0 THEN 'INCONNU'
+  WHEN ${SQL_ANNEES_SERVICE} < 5 THEN '0-4' WHEN ${SQL_ANNEES_SERVICE} < 10 THEN '5-9'
+  WHEN ${SQL_ANNEES_SERVICE} < 20 THEN '10-19' WHEN ${SQL_ANNEES_SERVICE} < 30 THEN '20-29' ELSE '30-99' END`;
+
 const SQL_SPECIALITE = `(trim(coalesce(a.donnees->>'SPECIALITE', '')) <> '')`;
 const SQL_MATRICULE = `(coalesce(nullif(trim(a.matricule), ''), nullif(trim(a.donnees->>'MATRICULE_SOLDE'), '')) IS NOT NULL)`;
 /** La retraite concerne les fonctionnaires et contractuels en activité (même règle que le contrôle). */
@@ -166,8 +174,7 @@ export function conditionsCriteres(
   if (c.categorie) ajouter(`${SQL_CATEGORIE} = $X`, c.categorie);
   if (c.cycle) ajouter(`${SQL_CYCLE} = $X`, c.cycle);
   if (c.lieu) ajouter(`${SQL_LIEU} = $X`, c.lieu);
-  if (c.typePersonnel)
-    ajouter(`${SQL_TYPE_PERSONNEL} = $X`, c.typePersonnel);
+  if (c.typePersonnel) ajouter(`${SQL_TYPE_PERSONNEL} = $X`, c.typePersonnel);
   if (c.age === 'INCONNU') ajouter(SQL_SANS_AGE);
   if (c.ageMin !== undefined) ajouter(`${SQL_AGE} >= $X`, c.ageMin);
   if (c.ageMax !== undefined) ajouter(`${SQL_AGE} <= $X`, c.ageMax);

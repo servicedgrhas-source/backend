@@ -69,11 +69,17 @@ import {
   SQL_LIEU,
   SQL_RETRAITE_CONCERNE,
   SQL_TRANCHE_AGE,
+  SQL_TRANCHE_ANCIENNETE,
   sqlAnneeRetraite,
+  texteEcrit,
   type AgesRetraite,
   type CriteresAgents,
 } from './criteres-agents';
-import { TYPES_PERSONNEL, typePersonnelDe } from './types-personnel';
+import {
+  SQL_TYPE_PERSONNEL,
+  TYPES_PERSONNEL,
+  typePersonnelDe,
+} from './types-personnel';
 
 /** Périmètre d'un compte : tout (DGRHAS), un département (DDEPPSA), des structures (chef d'établissement, inspection…). */
 export type Perimetre =
@@ -592,7 +598,12 @@ export class RecensementService {
       | 'cycle'
       | 'lieu'
       | 'age'
-      | 'retraite',
+      | 'retraite'
+      | 'typePersonnel'
+      | 'grade'
+      | 'diplome'
+      | 'specialite'
+      | 'anciennete',
   ): Promise<{ total: number; lignes: { cle: string; n: number }[] }> {
     const { where, params } = await this.filtres(u, f);
     const cle = !par
@@ -605,6 +616,12 @@ export class RecensementService {
           cycle: SQL_CYCLE,
           lieu: SQL_LIEU,
           age: SQL_TRANCHE_AGE,
+          // Rubriques écrites librement (assistant, 05/12/2026) : regroupées telles qu'écrites
+          typePersonnel: SQL_TYPE_PERSONNEL,
+          grade: texteEcrit('GRADE'),
+          diplome: texteEcrit('DIPLOME_PRO'),
+          specialite: texteEcrit('SPECIALITE'),
+          anciennete: SQL_TRANCHE_ANCIENNETE,
           retraite:
             par === 'retraite'
               ? sqlAnneeRetraite(await this.agesRetraite())

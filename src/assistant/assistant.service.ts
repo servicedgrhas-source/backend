@@ -4,12 +4,21 @@ import type { UtilisateurConnecte } from '../auth/auth';
 import { JournalService } from '../core/core.service';
 import { ConfigEnrolementService } from '../enrolement/configuration';
 import { CATEGORIE } from '../nominations/categories';
+import {
+  LIBELLE_GROUPE,
+  NOTES_AFFECTATION,
+  type GroupeMutation,
+  type TypeNoteAffectation,
+} from '../common/referentiels';
+import { PRESTATIONS } from '../prestations/definitions';
+import { TYPES_PERSONNEL } from '../recensement/types-personnel';
 import { criteresDe } from '../recensement/criteres-agents';
 import {
   RecensementService,
   type FiltresAgents,
 } from '../recensement/recensement.service';
 import {
+  BOURSES,
   CALCULS,
   CRITERES,
   CYCLES,
@@ -29,6 +38,8 @@ export interface LigneReponse {
   href?: string;
   /** Une autre présentation de la même question, plus précise. */
   detail?: string;
+  /** Somme payée (francs CFA), pour les calculs qui en donnent une. */
+  montant?: number;
 }
 
 export interface Reponse {
@@ -36,6 +47,8 @@ export interface Reponse {
   valeurs: Record<string, string>;
   par: string | null;
   total: number | null;
+  /** Somme d'argent de la réponse (francs CFA) : bourses payées. */
+  montant?: number | null;
   unite: string;
   lignes: LigneReponse[];
   /** Les lignes s'ajoutent-elles (pourcentages et histogramme) ? */
@@ -56,6 +69,10 @@ export interface Reponse {
   calculeLe: string;
 }
 
+/** Catégorie de bourse sans le préfixe des communautaires (« COM_PRIMAIRE » → PRIMAIRE). */
+const SQL_BOURSE = (champ: string) =>
+  `coalesce(nullif(regexp_replace(${champ}, '^COM_', ''), ''), 'INCONNU')`;
+const SQL_GENRE_V = `CASE upper(coalesce(genre, '')) WHEN 'M' THEN 'M' WHEN 'F' THEN 'F' ELSE 'INCONNU' END`;
 const ADMIS = `a.retrait IS NULL AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'`;
 const LISTE_MAX = 300;
 const nf = new Intl.NumberFormat('fr-FR');
@@ -64,6 +81,25 @@ const pourcent = (n: number, total: number) =>
 /** « 2 % », ou « moins de 1 % » quand il en reste quelques-uns. */
 const part = (n: number, total: number) =>
   n && pourcent(n, total) < 1 ? 'moins de 1 %' : `${pourcent(n, total)} %`;
+
+/** Réponses déjà calculées, par compte et par demande, avec l'empreinte des données lues. */
+const memoire = new Map<string, { signature: string; reponse: Reponse }>();
+const TABLES_LUES = [
+  'agent_recense',
+  'structure',
+  'volontaire',
+  'etat_bourse',
+  'ligne_bourse',
+  'enrole',
+  'campagne_enrolement',
+  'demande_mutation',
+  'type_prestation',
+  'nomination',
+  'demande_prestation',
+  'note_service',
+  'parametre',
+  'departement',
+];
 
 /** Dernière écriture au journal par compte et demande (une même demande n'est notée qu'une fois par dix minutes). */
 const notees = new Map<string, number>();
@@ -103,6 +139,9 @@ export class AssistantService {
         ),
         this.sansReponse(),
       ]);
+    const anneesNotes = await this.ds.query<{ annee: string }[]>(
+      `SELECT DISTINCT "anneeScolaire" AS annee FROM note_service WHERE "anneeScolaire" IS NOT NULL ORDER BY 1 DESC`,
+    );
     return {
       questions: questionsPretes(),
       calculs: CALCULS,
@@ -112,6 +151,7 @@ export class AssistantService {
       annees: {
         ENROLEMENT: campagnes.map((x) => String(x.annee)),
         NOMINATIONS: annees.map((x) => x.annee),
+        NOTES: anneesNotes.map((x) => x.annee),
       },
       sansReponse,
     };
@@ -194,6 +234,14 @@ export class AssistantService {
       id === null || id === 'INCONNU'
         ? 'Département pas indiqué'
         : (nomDep.get(Number(id)) ?? 'Département inconnu');
+    // Déjà calculée et rien n'a changé dans les bases lues : rendue tout de suite (05/12/2026)
+    const cle = `${u.role}|${u.departementId ?? ''}|${d.calcul.code}|${d.par}|${JSON.stringify(Object.entries(d.valeurs).sort())}`;
+    const signature = await this.signature();
+    const gardee = memoire.get(cle);
+    if (gardee && gardee.signature === signature) {
+      await this.noter(u, d, gardee.reponse.total);
+      return gardee.reponse;
+    }
     const partie = await this.executer(u, d, dep);
     const rang = new Map(departements.map((x, i) => [String(x.id), i]));
     const reponse: Reponse = {
@@ -208,8 +256,25 @@ export class AssistantService {
       unite: d.calcul.unite,
       calculeLe: new Date().toISOString(),
     };
+    if (memoire.size > 500) memoire.clear();
+    memoire.set(cle, { signature, reponse });
     await this.noter(u, d, reponse.total);
     return reponse;
+  }
+
+  /** Empreinte des écritures sur les tables que lisent les calculs (une requête très légère). */
+  private async signature(): Promise<string> {
+    try {
+      const [r] = await this.ds.query<{ s: string | null }[]>(
+        `SELECT string_agg(relname || ':' || (n_tup_ins + n_tup_upd + n_tup_del), ',' ORDER BY relname) AS s
+           FROM pg_stat_user_tables WHERE relname = ANY($1)`,
+        [TABLES_LUES],
+      );
+      if (r?.s) return r.s;
+    } catch {
+      // Statistiques indisponibles : deux minutes au plus
+    }
+    return `temps:${Math.floor(Date.now() / 120_000)}`;
   }
 
   private async noter(
@@ -245,13 +310,17 @@ export class AssistantService {
       case 'REGISTRE':
         return this.registre(d, dep);
       case 'PAIEMENT':
-        return this.paiement(d);
+        return this.paiement(d, dep);
       case 'ENROLEMENT':
         return this.dossiers(d, dep);
       case 'MUTATIONS':
         return this.mutations(d, dep);
       case 'NOMINATIONS':
         return this.nominations(d, dep);
+      case 'PRESTATIONS':
+        return this.prestations(d, dep);
+      case 'NOTES':
+        return this.notes(d);
       case 'QUALITE':
         return this.qualite(u);
     }
@@ -283,11 +352,13 @@ export class AssistantService {
           ? l.cle === 'INCONNU'
             ? { age: 'INCONNU' }
             : { ageMin: l.cle.split('-')[0], ageMax: l.cle.split('-')[1] }
-          : par === 'departement' && l.cle === 'INCONNU'
+          : (par === 'departement' && l.cle === 'INCONNU') ||
+              (par === 'cycle' && l.cle === 'HORS_ECOLE') ||
+              // Écrits librement : la liste des agents n'a pas ce filtre
+              TEXTES_LIBRES.includes(par ?? '') ||
+              par === 'anciennete'
             ? {}
-            : par === 'cycle' && l.cle === 'HORS_ECOLE'
-              ? {}
-              : { [par as string]: l.cle };
+            : { [par as string]: l.cle };
       const possible = Object.keys(ajout).length > 0;
       // Deux critères d'âge ensemble : la liste garde le plus étroit des deux
       if (par === 'age' && ajout.ageMin) {
@@ -304,6 +375,18 @@ export class AssistantService {
       };
     });
     const reserves: string[] = [];
+    if (TEXTES_LIBRES.includes(par ?? ''))
+      reserves.push(
+        `Regroupé tel qu’écrit sur les fiches : une même chose peut avoir plusieurs écritures (${{ grade: '« INST.C » et « INSTITUTEUR »', diplome: '« LICENCE » et « LICENCE OU ÉQUIV »', specialite: '« MATHS » et « MATHÉMATIQUES »' }[par as string]}).`,
+      );
+    if (v.typePersonnel || par === 'typePersonnel')
+      reserves.push(
+        'Le type de personnel se déduit de la fonction, puis du grade écrits sur la fiche ; « à préciser » quand rien ne le dit.',
+      );
+    if (par === 'anciennete')
+      reserves.push(
+        'Années comptées depuis la date de prise de service écrite sur la fiche.',
+      );
     // Ce qui n'est pas écrit sur les fiches comptées : dit à côté du chiffre
     const sans = async (
       champs: string[],
@@ -341,6 +424,13 @@ export class AssistantService {
           (n, t) =>
             `Catégorie pas écrite pour ${nf.format(n)} agent(s) sur ${nf.format(t)} (${part(n, t)}). Les volontaires et communautaires n’en ont pas.`,
         );
+      if (par === 'specialite' || par === 'grade' || par === 'diplome') {
+        const n = lignes.find((l) => l.cle === 'INCONNU')?.n ?? 0;
+        if (n)
+          reserves.push(
+            `${{ specialite: 'Spécialité pas écrite', grade: 'Grade pas écrit', diplome: 'Diplôme pas écrit' }[par]} pour ${nf.format(n)} agent(s) sur ${nf.format(r.total)} (${part(n, r.total)}).`,
+          );
+      }
       if (v.lieu || v.cycle || par === 'lieu' || par === 'cycle')
         await sans(
           ['lieu', 'cycle'],
@@ -348,6 +438,10 @@ export class AssistantService {
           (n) =>
             `${nf.format(n)} agent(s) sont rattachés à leur direction départementale : certains travaillent peut-être dans une école.`,
         );
+    } else if (v.retraite === 'INCONNU') {
+      reserves.push(
+        'Date de naissance ou catégorie pas écrite : la date de départ ne peut pas être calculée. Compléter ces fiches.',
+      );
     } else {
       await sans(
         ['retraite'],
@@ -372,7 +466,7 @@ export class AssistantService {
     }
     return {
       total: r.total,
-      lignes,
+      lignes: TEXTES_LIBRES.includes(par ?? '') ? replier(lignes) : lignes,
       reserves,
       lien: {
         href: adresse(v),
@@ -401,6 +495,20 @@ export class AssistantService {
         : cle === 'INCONNU'
           ? 'Date inconnue'
           : cle;
+    if (par === 'typePersonnel')
+      return TYPES_PERSONNEL.find((t) => t.code === cle)?.libelle ?? cle;
+    if (TEXTES_LIBRES.includes(par ?? ''))
+      return cle === 'INCONNU' ? 'Pas écrit' : cle;
+    if (par === 'anciennete')
+      return (
+        {
+          '0-4': 'Moins de 5 ans',
+          '5-9': '5 à 9 ans',
+          '10-19': '10 à 19 ans',
+          '20-29': '20 à 29 ans',
+          '30-99': '30 ans et plus',
+        }[cle] ?? 'Date de prise de service pas écrite'
+      );
     if (par === 'cycle' && cle === 'HORS_ECOLE') return 'Pas dans une école';
     if (par === 'cycle' && cle === 'INCONNU') return 'École sans cycle';
     return (
@@ -426,6 +534,10 @@ export class AssistantService {
       SANS_FC: 'coalesce(n.fc, 0) = 0',
       MOINS_3: 'coalesce(n.fc, 0) < 3',
       AU_MOINS_3: 'coalesce(n.fc, 0) >= 3',
+      SEULEMENT_VC: 'coalesce(n.tous, 0) > 0 AND coalesce(n.fc, 0) = 0',
+      MAJORITE_VC:
+        'coalesce(n.tous, 0) - coalesce(n.fc, 0) > coalesce(n.fc, 0)',
+      SANS_DIRECTEUR: 's."responsableId" IS NULL',
     }[v.condition ?? ''];
     if (condition) conds.push(condition);
     const ecoles = await this.ds.query<
@@ -434,11 +546,12 @@ export class AssistantService {
         nom: string;
         cycle: string | null;
         dep: number | null;
+        localite: string | null;
         fc: number;
         tous: number;
       }[]
     >(
-      `SELECT s.id, s.nom, s.cycle, s."departementId" AS dep, coalesce(n.fc, 0)::int AS fc, coalesce(n.tous, 0)::int AS tous
+      `SELECT s.id, s.nom, s.cycle, s."departementId" AS dep, s."typeLocalite" AS localite, coalesce(n.fc, 0)::int AS fc, coalesce(n.tous, 0)::int AS tous
          FROM structure s
          LEFT JOIN (SELECT a."structureId" AS id, count(*) AS tous,
                            count(*) FILTER (WHERE a.statut IN ('FONCTIONNAIRE', 'CONTRACTUEL')) AS fc
@@ -450,9 +563,21 @@ export class AssistantService {
     const cle = (e: (typeof ecoles)[number]) =>
       d.par === 'departement'
         ? String(e.dep ?? 'INCONNU')
-        : (e.cycle ?? 'INCONNU');
+        : d.par === 'typeLocalite'
+          ? (e.localite ?? 'INCONNU')
+          : (e.cycle ?? 'INCONNU');
+    const LOCALITE: Record<string, string> = {
+      ARRONDISSEMENT: 'Arrondissement (ville)',
+      COMMUNE: 'Commune',
+      DISTRICT: 'District',
+      INCONNU: 'Pas écrit',
+    };
     const reserves: string[] = [];
-    if (condition) {
+    if (v.condition === 'SANS_DIRECTEUR')
+      reserves.push(
+        'Directeur pas enregistré comme responsable de l’école dans l’organigramme : le poste peut être tenu sans être saisi.',
+      );
+    else if (condition) {
       const p = v.departement ? [Number(v.departement)] : [];
       const [{ n }] = await this.ds.query<{ n: number }[]>(
         `SELECT count(*)::int AS n FROM agent_recense a JOIN structure s ON s.id = a."structureId"
@@ -471,7 +596,12 @@ export class AssistantService {
       lignes: grouper(ecoles, cle).map(([k, n]) => ({
         cle: k,
         n,
-        libelle: d.par === 'departement' ? dep(k) : libCycle(k),
+        libelle:
+          d.par === 'departement'
+            ? dep(k)
+            : d.par === 'typeLocalite'
+              ? (LOCALITE[k] ?? k)
+              : libCycle(k),
       })),
       reserves,
       ...(condition
@@ -536,11 +666,12 @@ export class AssistantService {
               : dep(k)
             : libType(k),
       })),
-      reserves: v.responsable
-        ? [
-            'Un responsable qui n’est pas renseigné peut être un poste vacant, ou un responsable qu’on n’a pas encore enregistré.',
-          ]
-        : [],
+      reserves:
+        v.responsable === 'SANS'
+          ? [
+              'Un responsable qui n’est pas renseigné peut être un poste vacant, ou un responsable qu’on n’a pas encore enregistré.',
+            ]
+          : [],
       ...(v.responsable
         ? {
             liste: {
@@ -573,18 +704,34 @@ export class AssistantService {
     if (situation) conds.push(`statut = $${params.push(situation)}`);
     if (v.departement)
       conds.push(`"departementId" = $${params.push(Number(v.departement))}`);
+    if (v.bourse)
+      conds.push(`${SQL_BOURSE('categorie')} = $${params.push(v.bourse)}`);
+    if (v.genre) conds.push(`${SQL_GENRE_V} = $${params.push(v.genre)}`);
     const champ = {
       population: 'population',
       departement: `coalesce("departementId"::text, 'INCONNU')`,
       situation: 'statut',
       motif: `coalesce(nullif("motifSortie", ''), 'INCONNU')`,
+      bourse: SQL_BOURSE('categorie'),
+      genre: SQL_GENRE_V,
+      vague: `coalesce("vagueNumero"::text, 'INCONNU')`,
     }[d.par ?? 'population']!;
     const l = await this.ds.query<{ cle: string; n: number }[]>(
       `SELECT ${champ} AS cle, count(*)::int AS n FROM volontaire WHERE ${conds.join(' AND ')} GROUP BY 1`,
       params,
     );
+    const total = l.reduce((s, x) => s + x.n, 0);
+    const reserves =
+      situation || d.par === 'situation'
+        ? []
+        : ['En poste et sortis ensemble : choisissez la situation.'];
+    const inconnus = l.find((x) => x.cle === 'INCONNU')?.n ?? 0;
+    if (inconnus && (d.par === 'genre' || d.par === 'vague'))
+      reserves.push(
+        `${d.par === 'genre' ? 'Genre pas écrit' : 'Vague pas écrite'} pour ${nf.format(inconnus)} personne(s) sur ${nf.format(total)} (${part(inconnus, total)}).`,
+      );
     return {
-      total: l.reduce((s, x) => s + x.n, 0),
+      total,
       lignes: l.map((x) => ({
         ...x,
         libelle:
@@ -594,79 +741,145 @@ export class AssistantService {
               ? x.cle === 'INCONNU'
                 ? 'Motif pas écrit'
                 : (this.enrolement.motif(x.cle)?.libelle ?? x.cle)
-              : (CRITERES.find((c) => c.code === d.par)?.choix?.find(
-                  (c) => c.code === x.cle,
-                )?.libelle ?? x.cle),
+              : d.par === 'vague'
+                ? x.cle === 'INCONNU'
+                  ? 'Vague pas écrite'
+                  : x.cle === '0'
+                    ? 'Vague 0 (avant la 1re)'
+                    : `${x.cle === '1' ? '1re' : `${x.cle}e`} vague`
+                : (CRITERES.find((c) => c.code === d.par)?.choix?.find(
+                    (c) => c.code === x.cle,
+                  )?.libelle ?? x.cle),
       })),
-      reserves:
-        situation || d.par === 'situation'
-          ? []
-          : ['En poste et sortis ensemble : choisissez la situation.'],
+      reserves,
     };
   }
 
-  private async paiement(d: Demande) {
+  /**
+   * Payés sur les états de paiement, et ce qu'ils coûtent (05/12/2026 : « les communautaires payés au
+   * primaire, combien sont-ils et quel est leur budget ? »). Lu ligne par ligne dans l'état du mois :
+   * le cycle est la catégorie de bourse, qui fixe le montant.
+   */
+  private async paiement(
+    d: Demande,
+    dep: (id: number | string | null) => string,
+  ) {
     const v = d.valeurs;
+    const conds: string[] = ['TRUE'];
+    const params: unknown[] = [];
+    if (v.population)
+      conds.push(`e.population = $${params.push(v.population)}`);
+    if (v.bourse)
+      conds.push(`${SQL_BOURSE('l.categorie')} = $${params.push(v.bourse)}`);
+    if (v.departement)
+      conds.push(`l."departementId" = $${params.push(Number(v.departement))}`);
     const etats = await this.ds.query<
-      { mois: string; population: string; effectif: number; statut: string }[]
+      { mois: string; population: string; statut: string }[]
     >(
-      `SELECT mois, population, effectif::int AS effectif, statut FROM etat_bourse
+      `SELECT mois, population, statut FROM etat_bourse
         ${v.population ? 'WHERE population = $1' : ''} ORDER BY mois DESC, population`,
       v.population ? [v.population] : [],
     );
     const libPop = (p: string) =>
       p === 'VOLONTAIRE' ? 'Volontaires' : 'Communautaires';
-    const brouillons = (l: typeof etats) =>
-      l.filter((x) => x.statut === 'BROUILLON');
-    if (d.par === 'mois') {
-      const mois = (
-        v.mois ? [v.mois] : [...new Set(etats.map((x) => x.mois))].slice(0, 12)
-      ).filter((m) => etats.some((x) => x.mois === m));
+    const tousMois = [...new Set(etats.map((x) => x.mois))];
+    const moisVus =
+      d.par === 'mois'
+        ? v.mois
+          ? [v.mois]
+          : tousMois.slice(0, 12)
+        : [v.mois ?? tousMois[0]];
+    const brouillon = etats.some(
+      (x) => moisVus.includes(x.mois) && x.statut === 'BROUILLON',
+    );
+    if (!moisVus[0] || !etats.some((x) => moisVus.includes(x.mois)))
       return {
         total: null,
-        sommable: false,
-        lignes: mois.map((m) => {
-          const l = etats.filter((x) => x.mois === m);
-          return {
-            cle: m,
-            libelle: libelleMois(m),
-            n: l.reduce((s, x) => s + x.effectif, 0),
-            detail: l
-              .map(
-                (x) =>
-                  `${libPop(x.population).toLowerCase()} ${nf.format(x.effectif)}${x.statut === 'BROUILLON' ? ' (brouillon)' : ''}`,
-              )
-              .join(', '),
-          };
-        }),
-        reserves: brouillons(etats.filter((x) => mois.includes(x.mois))).length
-          ? ['Les états en brouillon peuvent encore changer.']
-          : [],
+        montant: null,
+        lignes: [],
+        reserves: [
+          !etats.length
+            ? `Aucun état de paiement ${v.population ? `des ${libPop(v.population).toLowerCase()} ` : ''}n’est encore préparé dans le système (Paiement mensuel).`
+            : `Aucun état de paiement pour ${libelleMois(moisVus[0])}.`,
+        ],
       };
+    const champ = {
+      population: 'e.population',
+      bourse: SQL_BOURSE('l.categorie'),
+      departement: `coalesce(l."departementId"::text, 'INCONNU')`,
+      mois: 'e.mois',
+    }[d.par ?? 'population']!;
+    const l = await this.ds.query<
+      {
+        cle: string;
+        n: number;
+        montant: string;
+        mois: number;
+        min: number;
+        max: number;
+      }[]
+    >(
+      `SELECT ${champ} AS cle, count(*)::int AS n, sum(l.total)::bigint AS montant,
+              sum(l.mois)::int AS mois, min(l.montant)::int AS min, max(l.montant)::int AS max
+         FROM ligne_bourse l JOIN etat_bourse e ON e.id = l."etatId"
+        WHERE e.mois = ANY($${params.push(moisVus)}) AND ${conds.join(' AND ')}
+        GROUP BY 1`,
+      params,
+    );
+    const fcfa = (n: number) => `${nf.format(n)} FCFA`;
+    const lignes = l.map((x) => {
+      const montant = Number(x.montant);
+      const libelle =
+        d.par === 'mois'
+          ? libelleMois(x.cle)
+          : d.par === 'departement'
+            ? dep(x.cle)
+            : d.par === 'bourse'
+              ? (BOURSES.find((b) => b.code === x.cle)?.libelle ?? x.cle)
+              : libPop(x.cle);
+      const bourse =
+        x.min === x.max
+          ? `bourse de ${fcfa(x.min)}`
+          : `bourses de ${fcfa(x.min)} à ${fcfa(x.max)}`;
+      return {
+        cle: x.cle,
+        libelle,
+        n: x.n,
+        montant,
+        detail:
+          d.par === 'bourse' || d.par === 'population' ? bourse : undefined,
+      };
+    });
+    const reserves: string[] = [];
+    if (d.par === 'mois') {
+      reserves.push(
+        'Chaque ligne est un mois : les effectifs ne s’additionnent pas d’un mois à l’autre.',
+      );
+      if (brouillon)
+        reserves.push('Les états en brouillon peuvent encore changer.');
+      return { total: null, montant: null, sommable: false, lignes, reserves };
     }
-    const mois = v.mois ?? etats[0]?.mois;
-    const l = etats.filter((x) => x.mois === mois);
-    return {
-      total: l.reduce((s, x) => s + x.effectif, 0),
-      lignes: l.map((x) => ({
-        cle: x.population,
-        libelle: libPop(x.population),
-        n: x.effectif,
-      })),
-      reserves: !l.length
-        ? ['Aucun état de paiement pour ce mois.']
-        : [
-            `État de ${libelleMois(mois)}${v.mois ? '' : ', le dernier préparé'}${brouillons(l).length ? ' : encore en brouillon, il peut changer' : ''}.`,
-            ...(v.population
-              ? []
-              : ['VOLONTAIRE', 'COMMUNAUTAIRE']
-                  .filter((p) => !l.some((x) => x.population === p))
-                  .map(
-                    (p) =>
-                      `Pas d’état des ${libPop(p).toLowerCase()} pour ce mois.`,
-                  )),
-          ],
-    };
+    const total = lignes.reduce((s, x) => s + x.n, 0);
+    const montant = lignes.reduce((s, x) => s + x.montant, 0);
+    const moisPayes = l.reduce((s, x) => s + x.mois, 0);
+    reserves.push(
+      `État de ${libelleMois(moisVus[0])}${v.mois ? '' : ', le dernier préparé'}${brouillon ? ' : encore en brouillon, il peut changer' : ''}.`,
+    );
+    if (moisPayes > total)
+      reserves.push(
+        `Le montant comprend ${nf.format(moisPayes - total)} mois de rappel (des personnes payées pour plusieurs mois).`,
+      );
+    else if (total)
+      reserves.push(
+        `Au même niveau pendant 12 mois : ${fcfa(montant * 12)} sur l’année.`,
+      );
+    if (!v.population)
+      for (const p of ['VOLONTAIRE', 'COMMUNAUTAIRE'])
+        if (!etats.some((x) => x.mois === moisVus[0] && x.population === p))
+          reserves.push(
+            `Pas d’état des ${libPop(p).toLowerCase()} pour ce mois.`,
+          );
+    return { total, montant, lignes, reserves };
   }
 
   private async dossiers(
@@ -702,29 +915,43 @@ export class AssistantService {
       etatDossier: 'etat',
       departement: `coalesce("departementRetenuId"::text, 'INCONNU')`,
       cycle: `coalesce(nullif(cycle, ''), 'INCONNU')`,
+      diplome: `coalesce(nullif(upper(trim(diplome)), ''), 'INCONNU')`,
+      specialite: `coalesce(nullif(upper(trim(specialite)), ''), 'INCONNU')`,
     }[d.par ?? 'etatDossier']!;
     const l = await this.ds.query<{ cle: string; n: number }[]>(
       `SELECT ${champ} AS cle, count(*)::int AS n FROM enrole WHERE ${conds.join(' AND ')} GROUP BY 1`,
       params,
     );
+    const libres = d.par === 'diplome' || d.par === 'specialite';
+    const lignes = l.map((x) => ({
+      ...x,
+      libelle: libres
+        ? x.cle === 'INCONNU'
+          ? 'Pas écrit'
+          : x.cle
+        : d.par === 'departement'
+          ? x.cle === 'INCONNU'
+            ? 'Département pas encore retenu'
+            : dep(x.cle)
+          : d.par === 'cycle'
+            ? x.cle === 'INCONNU'
+              ? 'Cycle pas écrit'
+              : x.cle
+            : (CRITERES.find((c) => c.code === 'etatDossier')!.choix!.find(
+                (c) => c.code === x.cle,
+              )?.libelle ?? x.cle),
+    }));
     return {
       total: l.reduce((s, x) => s + x.n, 0),
-      lignes: l.map((x) => ({
-        ...x,
-        libelle:
-          d.par === 'departement'
-            ? x.cle === 'INCONNU'
-              ? 'Département pas encore retenu'
-              : dep(x.cle)
-            : d.par === 'cycle'
-              ? x.cle === 'INCONNU'
-                ? 'Cycle pas écrit'
-                : x.cle
-              : (CRITERES.find((c) => c.code === 'etatDossier')!.choix!.find(
-                  (c) => c.code === x.cle,
-                )?.libelle ?? x.cle),
-      })),
-      reserves: [`Campagne ${campagne.annee}.`],
+      lignes: libres ? replier(lignes) : lignes,
+      reserves: [
+        `Campagne ${campagne.annee}.`,
+        ...(libres
+          ? [
+              'Regroupé tel qu’écrit dans les dossiers : une même chose peut avoir plusieurs écritures.',
+            ]
+          : []),
+      ],
     };
   }
 
@@ -738,13 +965,19 @@ export class AssistantService {
     // Les mutations seulement (ni congés ni attestations), avec la même décision que le tableau de bord
     const l = (
       await this.ds.query<
-        { decision: string; origine: number | null; sollicite: number | null }[]
+        {
+          decision: string;
+          origine: number | null;
+          sollicite: number | null;
+          type: string;
+        }[]
       >(
         `SELECT CASE
              WHEN m.decision IS NOT DISTINCT FROM 'ACCORDEE' OR (m.decision IS NULL AND m."instructionMinistre" IS NOT DISTINCT FROM 'ACCORDEE') THEN 'ACCORDEE'
              WHEN m.decision IS NOT DISTINCT FROM 'REJETEE' OR (m.decision IS NULL AND m."instructionMinistre" IS NOT DISTINCT FROM 'REFUSEE') THEN 'REJETEE'
              WHEN m.decision = 'EN_INSTANCE' THEN 'EN_INSTANCE' ELSE 'EN_COURS' END AS decision,
-             m."departementOrigineId" AS origine, m."departementSolliciteId" AS sollicite
+             m."departementOrigineId" AS origine, m."departementSolliciteId" AS sollicite,
+             coalesce(t.libelle, 'Motif pas écrit') AS type
            FROM demande_mutation m LEFT JOIN type_prestation t ON t.code = m."typePrestation"
           WHERE NOT m.retiree
             AND (m."typePrestation" IS NULL OR m."typePrestation" ~ '^(MUTATION|PERMUTATION)' OR t."motifMutation" IS NOT NULL)`,
@@ -798,7 +1031,9 @@ export class AssistantService {
         ? String(x.origine ?? 'INCONNU')
         : d.par === 'sollicite'
           ? String(x.sollicite ?? 'INCONNU')
-          : x.decision;
+          : d.par === 'type'
+            ? x.type
+            : x.decision;
     const choix = CRITERES.find((c) => c.code === 'decision')!.choix!;
     return {
       total: l.length,
@@ -809,7 +1044,9 @@ export class AssistantService {
         libelle:
           d.par === 'decision' || !d.par
             ? (choix.find((c) => c.code === k)?.libelle ?? k)
-            : dep(k),
+            : d.par === 'type'
+              ? k
+              : dep(k),
       })),
     };
   }
@@ -862,6 +1099,118 @@ export class AssistantService {
     };
   }
 
+  /* ------------------------------ Demandes de prestations et notes ------------------------------ */
+
+  private async prestations(
+    d: Demande,
+    dep: (id: number | string | null) => string,
+  ) {
+    const v = d.valeurs;
+    const etat = `CASE WHEN d.retiree THEN 'RETIREE' WHEN d.decision IS NULL THEN 'EN_COURS' ELSE d.decision END`;
+    const conds: string[] = ['TRUE'];
+    const params: unknown[] = [];
+    if (v.etatPrestation)
+      conds.push(`${etat} = $${params.push(v.etatPrestation)}`);
+    if (v.departement)
+      conds.push(
+        `(d.agent->>'departementId')::int = $${params.push(Number(v.departement))}`,
+      );
+    if (v.attente)
+      conds.push(
+        `${etat} IN ('EN_COURS', 'EN_INSTANCE') AND d."creeLe" < now() - interval '${v.attente === 'PLUS_90' ? 90 : 30} days'`,
+      );
+    const champ = {
+      type: 'd.type',
+      famille: 'd.type',
+      etatPrestation: etat,
+      departement: `coalesce(d.agent->>'departementId', 'INCONNU')`,
+      canal: `coalesce(d.canal, 'INCONNU')`,
+    }[d.par ?? 'etatPrestation']!;
+    const brut = await this.ds.query<{ cle: string; n: number }[]>(
+      `SELECT ${champ} AS cle, count(*)::int AS n FROM demande_prestation d WHERE ${conds.join(' AND ')} GROUP BY 1`,
+      params,
+    );
+    const defs = new Map(PRESTATIONS.map((p) => [p.code, p]));
+    const lignes =
+      d.par === 'famille'
+        ? grouperSomme(brut, (x) => defs.get(x.cle)?.famille ?? 'INCONNU')
+        : brut;
+    const choix = CRITERES.find((c) => c.code === 'etatPrestation')!.choix!;
+    return {
+      total: brut.reduce((s, x) => s + x.n, 0),
+      lignes: lignes.map((x) => ({
+        ...x,
+        libelle:
+          d.par === 'type'
+            ? (defs.get(x.cle)?.libelle ?? x.cle)
+            : d.par === 'famille'
+              ? (FAMILLES_PRESTATION[x.cle] ?? 'Autre')
+              : d.par === 'departement'
+                ? dep(x.cle)
+                : d.par === 'canal'
+                  ? x.cle === 'PORTAIL'
+                    ? 'Sur le portail, par l’agent'
+                    : 'Au bureau, par sa structure'
+                  : (choix.find((c) => c.code === x.cle)?.libelle ?? x.cle),
+      })),
+      reserves: [
+        'Démarches du module des demandes de prestations ; les mutations ont leur propre calcul.',
+        ...(v.attente
+          ? ['Attente comptée depuis le dépôt de la demande.']
+          : []),
+      ],
+    };
+  }
+
+  private async notes(d: Demande) {
+    const v = d.valeurs;
+    const conds: string[] = ['TRUE'];
+    const params: unknown[] = [];
+    if (v.module) conds.push(`module = $${params.push(v.module)}`);
+    if (v.statutNote) conds.push(`statut = $${params.push(v.statutNote)}`);
+    if (v.annee) conds.push(`"anneeScolaire" = $${params.push(v.annee)}`);
+    const champ = {
+      module: 'module',
+      statutNote: 'statut',
+      typeNote: `module || '|' || coalesce("typeNote", '')`,
+      annee: `coalesce("anneeScolaire", 'INCONNU')`,
+    }[d.par ?? 'statutNote']!;
+    const l = await this.ds.query<{ cle: string; n: number }[]>(
+      `SELECT ${champ} AS cle, count(*)::int AS n FROM note_service WHERE ${conds.join(' AND ')} GROUP BY 1`,
+      params,
+    );
+    const libelle = (k: string) => {
+      if (d.par === 'typeNote') {
+        const [module, type] = k.split('|');
+        const nom =
+          module === 'AFFECTATION'
+            ? NOTES_AFFECTATION[type as TypeNoteAffectation]?.libelle
+            : module === 'MUTATION'
+              ? LIBELLE_GROUPE[type as GroupeMutation]
+              : module === 'NOMINATION'
+                ? CATEGORIE.get(type)?.libelle
+                : undefined;
+        const lisible =
+          nom ?? (type ? type.replace(/_/g, ' ').toLowerCase() : 'sans type');
+        return v.module
+          ? lisible
+          : `${module.charAt(0)}${module.slice(1).toLowerCase()} · ${lisible}`;
+      }
+      if (d.par === 'annee') return k === 'INCONNU' ? 'Année pas écrite' : k;
+      return (
+        CRITERES.find((c) => c.code === d.par)?.choix?.find((c) => c.code === k)
+          ?.libelle ?? k
+      );
+    };
+    return {
+      total: l.reduce((s, x) => s + x.n, 0),
+      lignes: l.map((x) => ({ ...x, libelle: libelle(x.cle) })),
+      reserves: [
+        'Toutes les notes enregistrées, additifs et rectificatifs compris.',
+      ],
+    };
+  }
+
   /* ------------------------------ Qualité ------------------------------ */
 
   private async qualite(u: UtilisateurConnecte) {
@@ -891,6 +1240,56 @@ export class AssistantService {
   }
 }
 
+/** Familles des démarches (comme le formulaire de dépôt). */
+const FAMILLES_PRESTATION: Record<string, string> = {
+  AFFECTATION: 'Affectations',
+  NOMINATION: 'Nominations',
+  CERTIFICAT: 'Certificats de prise et de reprise de service',
+  ATTESTATION: 'Attestations',
+  AUTORISATION: 'Autorisations d’absence',
+  CONGE: 'Congés',
+  CESSATION: 'Cessations de service',
+  POSITION: 'Détachement et réutilisation',
+  CARRIERE: 'Carrière : statut, avancement, promotion',
+  SOLDE: 'Solde et salaire',
+  PRIME: 'Primes et indemnités',
+  RAPPEL: 'Rappels (sommes dues)',
+  SOCIAL: 'Allocations familiales et capital décès',
+  RECTIFICATIF: 'Rectificatifs',
+};
+
+/** Additionne des comptes regroupés sous une autre clé. */
+function grouperSomme<T extends { cle: string; n: number }>(
+  l: T[],
+  cle: (x: T) => string,
+): { cle: string; n: number }[] {
+  const m = new Map<string, number>();
+  for (const x of l) m.set(cle(x), (m.get(cle(x)) ?? 0) + x.n);
+  return [...m].map(([k, n]) => ({ cle: k, n }));
+}
+
+/** Rubriques écrites librement, regroupées telles qu'écrites. */
+const TEXTES_LIBRES = ['grade', 'diplome', 'specialite'];
+const GARDEES = 25;
+
+/** Les 25 écritures les plus nombreuses ; les autres réunies sur une ligne (« Pas écrit » gardé à part). */
+export function replier(lignes: LigneReponse[]): LigneReponse[] {
+  const ecrites = lignes
+    .filter((l) => l.cle !== 'INCONNU')
+    .sort((a, b) => b.n - a.n);
+  if (ecrites.length <= GARDEES + 1) return lignes;
+  const reste = ecrites.slice(GARDEES);
+  return [
+    ...ecrites.slice(0, GARDEES),
+    {
+      cle: 'AUTRES',
+      libelle: `Autres écritures (${nf.format(reste.length)} différentes)`,
+      n: reste.reduce((s, l) => s + l.n, 0),
+    },
+    ...lignes.filter((l) => l.cle === 'INCONNU'),
+  ];
+}
+
 /** Nombre d'éléments par clé. */
 export function grouper<T>(l: T[], cle: (x: T) => string): [string, number][] {
   const m = new Map<string, number>();
@@ -910,7 +1309,10 @@ export function trier(
   );
   const rang = (l: LigneReponse): number => {
     if (l.cle === 'INCONNU') return 1e9;
-    if (l.cle === 'HORS_ECOLE') return 1e8;
+    if (l.cle === 'HORS_ECOLE' || l.cle === 'AUTRES') return 1e8;
+    if (d.par === 'anciennete') return Number(l.cle.split('-')[0]);
+    if (d.par === 'vague') return Number(l.cle);
+    if (TEXTES_LIBRES.includes(d.par ?? '')) return -l.n;
     if (parDepartement) return rangDepartement.get(l.cle) ?? 1e7;
     if (choix) {
       const i = choix.findIndex((c) => c.code === l.cle);

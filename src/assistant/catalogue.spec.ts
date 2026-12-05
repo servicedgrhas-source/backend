@@ -1,5 +1,5 @@
 import { criteresDe, retraiteValide } from '../recensement/criteres-agents';
-import { grouper, trier } from './assistant.service';
+import { grouper, replier, trier } from './assistant.service';
 import {
   CALCULS,
   CRITERES,
@@ -105,5 +105,52 @@ describe('Ordre des lignes', () => {
       ['a', 2],
       ['b', 1],
     ]);
+  });
+});
+
+describe('SIRHAS, questions du 05/12/2026', () => {
+  it('plus de 150 questions, toutes différentes', () => {
+    const l = questionsPretes();
+    expect(l.length).toBeGreaterThan(150);
+    expect(new Set(l.map((q) => q.texte)).size).toBe(l.length);
+  });
+
+  it('la paie : cycle et département permis, le reste refusé', () => {
+    const d = lireDemande(
+      'PAIEMENT',
+      { population: 'COMMUNAUTAIRE', bourse: 'PRIMAIRE', par: 'departement' },
+      DEPS,
+    );
+    expect(d.valeurs).toEqual({
+      population: 'COMMUNAUTAIRE',
+      bourse: 'PRIMAIRE',
+    });
+    for (const q of [
+      { bourse: 'UNIVERSITE' },
+      { par: 'nomComplet' },
+      { typePersonnel: 'ENSEIGNANT' },
+    ])
+      expect(() => lireDemande('PAIEMENT', q, DEPS)).toThrow(DemandeRefusee);
+    expect(() =>
+      lireDemande('AGENTS', { typePersonnel: 'MINISTRE' }, DEPS),
+    ).toThrow(DemandeRefusee);
+  });
+
+  it('les écritures libres : 25 gardées, les autres réunies, « pas écrit » à part', () => {
+    const lignes = Array.from({ length: 40 }, (_, i) => ({
+      cle: `G${i}`,
+      libelle: `G${i}`,
+      n: 100 - i,
+    }));
+    const r = replier([
+      ...lignes,
+      { cle: 'INCONNU', libelle: 'Pas écrit', n: 7 },
+    ]);
+    expect(r).toHaveLength(27);
+    expect(r[25]).toMatchObject({
+      cle: 'AUTRES',
+      n: lignes.slice(25).reduce((s, l) => s + l.n, 0),
+    });
+    expect(r[26].cle).toBe('INCONNU');
   });
 });
