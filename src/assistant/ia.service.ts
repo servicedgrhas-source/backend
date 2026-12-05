@@ -13,11 +13,12 @@ import type { UtilisateurConnecte } from '../auth/auth';
 import { normaliser } from '../common/texte';
 import { JournalService } from '../core/core.service';
 import { AssistantService } from './assistant.service';
-import { questionsPretes } from './catalogue';
+import { questionsPretes, type QuestionPrete } from './catalogue';
 import {
   consigne,
   lireReponse,
   parleDeMatiere,
+  politesse,
   SCHEMA,
   type Interpretation,
 } from './interprete';
@@ -25,12 +26,18 @@ import { masquer } from './masque';
 
 /** Modèle choisi le 01/12/2026 (le moins cher) ; IA_MODELE permet d'en changer sans rien réécrire. */
 const MODELE = () => process.env.IA_MODELE?.trim() || 'claude-haiku-5-5';
-/** Questions envoyées à l'IA par jour, tous comptes ensemble. */
-const LIMITE_JOUR = () => {
+/**
+ * Questions envoyées à l'IA par jour, tous comptes ensemble : 10 (décision de l'utilisateur,
+ * 05/12/2026). Le DG et le compte créateur la changent dans SIRHAS (paramètre ASSISTANT_IA_LIMITE) ;
+ * à défaut, IA_LIMITE_JOUR sur Render. Atteinte : l'IA est en pause jusqu'au lendemain.
+ */
+const LIMITE_PAR_DEFAUT = () => {
   const n = Number(process.env.IA_LIMITE_JOUR);
-  return Number.isInteger(n) && n > 0 ? n : 100;
+  return Number.isInteger(n) && n > 0 ? n : 10;
 };
+export const LIMITE_MAX = 500;
 const CLE_ACTIVE = 'ASSISTANT_IA';
+const CLE_LIMITE = 'ASSISTANT_IA_LIMITE';
 const LONGUEUR_MAX = 300;
 
 export interface ReponseQuestion {
@@ -76,6 +83,17 @@ export class IaService {
     return p?.valeur === 'OUI';
   }
 
+  private async limiteJour(): Promise<number> {
+    const [p] = await this.ds.query<{ valeur: string }[]>(
+      `SELECT valeur FROM parametre WHERE cle = $1`,
+      [CLE_LIMITE],
+    );
+    const n = Number(p?.valeur);
+    return Number.isInteger(n) && n > 0 && n <= LIMITE_MAX
+      ? n
+      : LIMITE_PAR_DEFAUT();
+  }
+
   private async envoyeesAujourdhui(): Promise<number> {
     const [{ n }] = await this.ds.query<{ n: number }[]>(
       `SELECT count(*)::int AS n FROM journal
@@ -87,14 +105,19 @@ export class IaService {
   async etat(u: UtilisateurConnecte) {
     const active = await this.activee();
     const peut = await this.peutActiver(u);
+    const limite = await this.limiteJour();
+    const envoyees = await this.envoyeesAujourdhui();
+    // Les questions du jour sont toutes utilisées : en pause jusqu'à demain
+    const enPause = active && !!this.cle() && envoyees >= limite;
     return {
       /** Une clé est enregistrée sur le serveur (jamais montrée). */
       cle: !!this.cle(),
       active,
-      prete: active && !!this.cle(),
+      prete: active && !!this.cle() && !enPause,
+      enPause,
       modele: MODELE(),
-      limite: LIMITE_JOUR(),
-      envoyees: await this.envoyeesAujourdhui(),
+      limite,
+      envoyees,
       peutActiver: peut,
       visibleEteint: peut,
     };
@@ -139,6 +162,34 @@ export class IaService {
     return this.etat(u);
   }
 
+  /** Nombre de questions envoyées à l'IA par jour : réglé par les deux mêmes comptes, noté au journal. */
+  async changerLimite(u: UtilisateurConnecte, valeur: unknown) {
+    if (!(await this.peutActiver(u)))
+      throw new ForbiddenException(
+        'Seuls le DG et le compte créateur du système règlent la limite de SIRHAS.',
+      );
+    const n = Number(valeur);
+    if (!Number.isInteger(n) || n < 1 || n > LIMITE_MAX)
+      throw new BadRequestException(
+        `Limite : un nombre entier de 1 à ${LIMITE_MAX} questions par jour.`,
+      );
+    const avant = await this.limiteJour();
+    await this.ds.query(
+      `INSERT INTO parametre (cle, valeur, description) VALUES ($1, $2, $3)
+       ON CONFLICT (cle) DO UPDATE SET valeur = excluded.valeur`,
+      [
+        CLE_LIMITE,
+        String(n),
+        'SIRHAS : questions envoyées à l’IA par jour, tous comptes ensemble',
+      ],
+    );
+    await this.journal.log(u, 'ASSISTANT_IA_LIMITE', 'assistant', null, {
+      avant,
+      apres: n,
+    });
+    return this.etat(u);
+  }
+
   async poser(
     u: UtilisateurConnecte,
     texte: unknown,
@@ -152,6 +203,30 @@ export class IaService {
       throw new BadRequestException(
         `Question trop longue : ${LONGUEUR_MAX} caractères au plus.`,
       );
+    // Une salutation ou un merci : SIRHAS répond lui-même, rien ne part, rien ne compte
+    const poli = politesse(question);
+    if (poli) {
+      const pretes = questionsPretes();
+      const exemples = ['Paie et budget', 'Effectifs', 'Retraites']
+        .map((t) => pretes.find((x) => x.theme === t))
+        .filter((x): x is QuestionPrete => !!x);
+      return {
+        statut: 'PAS_COMPRISE',
+        envoye: null,
+        message:
+          poli === 'MERCI'
+            ? 'Avec plaisir. Une autre question ?'
+            : 'Bonjour ! Je suis SIRHAS. Posez-moi une question avec vos mots sur le personnel, la paie, les écoles, les retraites… Par exemple :',
+        proches:
+          poli === 'MERCI'
+            ? []
+            : exemples.map((x) => ({
+                texte: x.texte,
+                calcul: x.calcul,
+                valeurs: x.valeurs ?? {},
+              })),
+      };
+    }
     if (!this.cle() || !(await this.activee()))
       throw new ServiceUnavailableException(
         'SIRHAS n’est pas allumé. Choisissez une question dans la liste.',
@@ -186,9 +261,10 @@ export class IaService {
     let usage: { entree: number; sortie: number } | null = null;
     if (lue?.jour === jour) i = lue.i;
     else {
-      if ((await this.envoyeesAujourdhui()) >= LIMITE_JOUR())
+      const limite = await this.limiteJour();
+      if ((await this.envoyeesAujourdhui()) >= limite)
         throw new HttpException(
-          `La limite de ${LIMITE_JOUR()} questions par jour est atteinte. Choisissez une question dans la liste.`,
+          `${limite === 1 ? 'La question du jour est utilisée' : `Les ${limite} questions du jour sont utilisées`} : SIRHAS reprend demain. D’ici là, choisissez une question dans la liste.`,
           HttpStatus.TOO_MANY_REQUESTS,
         );
       const r = await this.interpreter(masquee.texte, catalogue.departements);

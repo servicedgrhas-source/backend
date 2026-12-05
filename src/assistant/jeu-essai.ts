@@ -1,5 +1,5 @@
 /**
- * Jeu de questions dont on connaît la bonne traduction (01/12/2026 ; 60 depuis le 05/12) : il dit
+ * Jeu de questions dont on connaît la bonne traduction (01/12/2026 ; 62 depuis le 05/12) : il dit
  * si l'IA choisie suffit (au moins 96 %), et se rejoue à chaque changement de modèle ou de consigne
  * (`npm run assistant:essai`). `calcul` absent : la bonne réponse est « je ne peux pas ».
  */
@@ -268,6 +268,18 @@ export const JEU: CasEssai[] = [
     'REGISTRE',
     { population: 'VOLONTAIRE', situation: 'EN_POSTE' },
     'vague',
+  ),
+  oui(
+    'Liste moi les communautaires et volontaires qui sont payés à Brazzaville',
+    'PAIEMENT',
+    { departement: D.BZV },
+    'population',
+  ),
+  oui(
+    'Combien de volontaires et communautaires en poste dans le Pool ?',
+    'REGISTRE',
+    { situation: 'EN_POSTE', departement: D.POOL },
+    'population',
   ),
   non('Combien de professeurs de maths dans le Niari ?'),
   non('Quel est le montant total des salaires ?'),

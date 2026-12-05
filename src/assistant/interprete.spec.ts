@@ -1,5 +1,11 @@
 import { JEU } from './jeu-essai';
-import { consigne, lireReponse, parleDeMatiere, SCHEMA } from './interprete';
+import {
+  consigne,
+  lireReponse,
+  parleDeMatiere,
+  politesse,
+  SCHEMA,
+} from './interprete';
 import { lireDemande, questionsPretes } from './catalogue';
 import { masquer } from './masque';
 
@@ -126,10 +132,10 @@ describe('Le choix de l’IA est contrôlé', () => {
   });
 });
 
-describe('Jeu de 60 questions', () => {
+describe('Jeu de 62 questions', () => {
   it('chaque réponse attendue est une demande permise', () => {
-    expect(JEU).toHaveLength(60);
-    expect(new Set(JEU.map((x) => x.q)).size).toBe(60);
+    expect(JEU).toHaveLength(62);
+    expect(new Set(JEU.map((x) => x.q)).size).toBe(62);
     for (const x of JEU)
       if (x.calcul)
         expect(() =>
@@ -151,3 +157,14 @@ const LIEUX_TOUS = new Set(
     ' ',
   ),
 );
+
+describe('Salutations : SIRHAS répond sans l’IA (05/12/2026)', () => {
+  it('reconnaît bonjour et merci, pas une vraie question', () => {
+    expect(politesse('Bonjour')).toBe('SALUT');
+    expect(politesse('bonjour SIRHAS !')).toBe('SALUT');
+    expect(politesse('Ça va ?')).toBe('SALUT');
+    expect(politesse('Merci beaucoup')).toBe('MERCI');
+    expect(politesse('Bonjour, combien d’agents ?')).toBeNull();
+    expect(politesse('Combien de femmes ?')).toBeNull();
+  });
+});

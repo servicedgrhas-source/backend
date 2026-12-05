@@ -53,6 +53,16 @@ export class AssistantController {
     return this.ia.activer(u, b?.active === true);
   }
 
+  /** Questions envoyées à l'IA par jour : les deux mêmes comptes. */
+  @Post('ia/limite')
+  @HttpCode(200)
+  changerLimite(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Body() b: { limite?: unknown },
+  ) {
+    return this.ia.changerLimite(u, b?.limite);
+  }
+
   /** Une question en français : traduite en un calcul du catalogue, jamais répondue par l'IA. */
   @Post('question')
   @HttpCode(200)
