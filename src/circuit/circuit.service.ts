@@ -14,6 +14,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { chiffrerCode, nouveauCode } from '../common/code-personnel';
 import { ecarts, JournalService } from '../core/core.service';
 import {
+  AgentRecense,
   Alerte,
   AlerteLue,
   DemandeMutation,
@@ -39,6 +40,14 @@ import {
   nomPropreInspection,
 } from './catalogue';
 import { joursDepuis, SQL_AUJOURDHUI, sqlJourLocal } from '../common/jours';
+import {
+  estLaFonctionDuChef,
+  estUneFemme,
+  titreSelonGenre,
+} from './fonctions-responsables';
+
+/** Qui a modifié la fiche, quand le DG nomme un responsable dans l'organigramme. */
+const SOURCE_RESPONSABLE = 'Organigramme (responsable)';
 
 /* --------- Requêtes du travail de chacun ($1 : structures du compte) --------- */
 
@@ -328,11 +337,14 @@ export class CircuitService implements OnModuleInit {
   async listeStructures() {
     const [liste, responsables] = await Promise.all([
       this.structures.find(),
-      this.structures.query<{ id: number; nom: string }[]>(
-        `SELECT a.id, a."nomComplet" AS nom FROM agent_recense a WHERE a.id IN (SELECT "responsableId" FROM structure WHERE "responsableId" IS NOT NULL)`,
+      this.structures.query<
+        { id: number; nom: string; genre: string | null }[]
+      >(
+        `SELECT a.id, a."nomComplet" AS nom, coalesce(a.donnees->>'GENRE', a.donnees->>'SEXE') AS genre
+           FROM agent_recense a WHERE a.id IN (SELECT "responsableId" FROM structure WHERE "responsableId" IS NOT NULL)`,
       ),
     ]);
-    const noms = new Map(responsables.map((r) => [r.id, r.nom]));
+    const noms = new Map(responsables.map((r) => [r.id, r]));
     liste.sort(parPreseance);
     // Seulement ce que lisent l'organigramme et les listes de choix (3 000 structures et plus)
     return liste.map((s) => ({
@@ -348,9 +360,17 @@ export class CircuitService implements OnModuleInit {
       actif: s.actif,
       responsableInterim: s.responsableInterim,
       niveau: TYPES_STRUCTURE[s.type]?.niveau ?? null,
-      posteResponsable: posteResponsable(s),
+      // « Directrice de cabinet » quand le poste est tenu par une femme
+      posteResponsable: titreSelonGenre(
+        posteResponsable(s),
+        s.responsableId ? noms.get(s.responsableId)?.genre : null,
+      ),
       responsable: s.responsableId
-        ? { id: s.responsableId, nom: noms.get(s.responsableId) ?? '?' }
+        ? {
+            id: s.responsableId,
+            nom: noms.get(s.responsableId)?.nom ?? '?',
+            femme: estUneFemme(noms.get(s.responsableId)?.genre),
+          }
         : null,
     }));
   }
@@ -428,43 +448,215 @@ export class CircuitService implements OnModuleInit {
     return { email, nom: a.nom, motDePasse, code, structure: s.nom };
   }
 
-  /** Responsable en poste (ou intérim) ; vide : poste vacant. */
+  /**
+   * Postes vacants dont une fiche rattachée à la structure porte déjà la fonction du chef : par
+   * structure, le poste et les fiches proposées (une seule : on peut nommer sans hésiter ; plusieurs :
+   * le DG choisit). Une personne déjà responsable ailleurs, ou sortie de la base, n'est pas proposée.
+   */
+  async responsablesProposes() {
+    const lignes = await this.structures.query<
+      {
+        id: number;
+        type: string;
+        sigle: string;
+        nom: string;
+        cycle: string | null;
+        departementId: number | null;
+        agentId: number;
+        agent: string;
+        matricule: string | null;
+        fonction: string;
+      }[]
+    >(
+      `SELECT s.id, s.type, s.sigle, s.nom, s.cycle, s."departementId",
+              a.id AS "agentId", a."nomComplet" AS agent, a.matricule,
+              a.donnees->>'FONCTION_STRUCTURE' AS fonction
+         FROM structure s
+         JOIN agent_recense a ON a."structureId" = s.id
+        WHERE s.actif AND s."responsableId" IS NULL AND a.retrait IS NULL
+          AND coalesce(trim(a.donnees->>'FONCTION_STRUCTURE'), '') <> ''
+          AND NOT EXISTS (SELECT 1 FROM structure x WHERE x."responsableId" = a.id)`,
+    );
+    const parStructure = new Map<
+      number,
+      {
+        structureId: number;
+        type: string;
+        sigle: string;
+        nom: string;
+        departementId: number | null;
+        poste: string;
+        candidats: {
+          agentId: number;
+          nom: string;
+          matricule: string | null;
+          fonction: string;
+        }[];
+      }
+    >();
+    for (const l of lignes) {
+      if (!estLaFonctionDuChef(l.fonction, l)) continue;
+      const e = parStructure.get(l.id) ?? {
+        structureId: l.id,
+        type: l.type,
+        sigle: l.sigle,
+        nom: l.nom,
+        departementId: l.departementId,
+        poste: posteResponsable(l),
+        candidats: [],
+      };
+      e.candidats.push({
+        agentId: l.agentId,
+        nom: l.agent,
+        matricule: l.matricule,
+        fonction: l.fonction,
+      });
+      parStructure.set(l.id, e);
+    }
+    const ordre = new Map(
+      (await this.structures.find())
+        .sort(parPreseance)
+        .map((s, i) => [s.id, i]),
+    );
+    return [...parStructure.values()].sort(
+      (a, b) =>
+        (ordre.get(a.structureId) ?? 0) - (ordre.get(b.structureId) ?? 0),
+    );
+  }
+
+  /**
+   * Nomme les proposés sans hésitation (une seule fiche pour le poste), sur les structures données
+   * (toutes s'il n'y en a pas). Chaque nomination passe par `nommerResponsable` : la fiche suit.
+   */
+  async nommerProposes(u: UtilisateurConnecte, structures: number[] | null) {
+    const proposes = await this.responsablesProposes();
+    const choisis = proposes.filter(
+      (p) =>
+        p.candidats.length === 1 &&
+        (!structures || structures.includes(p.structureId)),
+    );
+    for (const p of choisis)
+      await this.nommerResponsable(
+        u,
+        p.structureId,
+        p.candidats[0].agentId,
+        false,
+      );
+    return {
+      nommes: choisis.length,
+      aChoisir: proposes.filter(
+        (p) =>
+          p.candidats.length > 1 &&
+          (!structures || structures.includes(p.structureId)),
+      ).length,
+    };
+  }
+
+  /**
+   * Responsable en poste (ou intérim) ; vide : poste vacant. La fiche du personnel suit
+   * (05/12/2026) : le titulaire reçoit la fonction du poste (« Directrice de cabinet ») dans
+   * « Fonction dans la structure », et sa fiche est rattachée à la structure ; l'ancien titulaire
+   * perd cette fonction. Un intérim garde sa fiche telle quelle (il a son propre poste).
+   */
   async nommerResponsable(
     u: UtilisateurConnecte,
     id: number,
     agentId: number | null,
     interim: boolean,
   ) {
-    const s = await this.structures.findOne({ where: { id } });
-    if (!s) throw new NotFoundException('Structure introuvable');
-    let nom: string | null = null;
-    if (agentId) {
-      const [a] = await this.structures.query<{ nom: string }[]>(
-        `SELECT "nomComplet" AS nom FROM agent_recense WHERE id = $1`,
-        [agentId],
-      );
-      if (!a)
+    const r = await this.structures.manager.transaction(async (m) => {
+      const s = await m.findOne(Structure, { where: { id } });
+      if (!s) throw new NotFoundException('Structure introuvable');
+      const titre = posteResponsable(s);
+      const a = agentId
+        ? await m.findOne(AgentRecense, { where: { id: agentId } })
+        : null;
+      if (agentId && !a)
         throw new BadRequestException(
           'Agent introuvable dans la base du personnel.',
         );
-      nom = a.nom;
-    }
-    s.responsableId = agentId || null;
-    s.responsableInterim = !!agentId && interim;
-    await this.structures.save(s);
+      if (a?.retrait)
+        throw new BadRequestException(
+          `La fiche de ${a.nomComplet} est sortie de la base (${a.retrait.motif}) : choisissez une autre personne.`,
+        );
+      const ancienId = s.responsableId;
+      const ancienInterim = s.responsableInterim;
+      s.responsableId = agentId || null;
+      s.responsableInterim = !!agentId && interim;
+      await m.save(Structure, s);
+
+      const fiche: {
+        fonction?: string;
+        rattachee?: boolean;
+        retiree?: string;
+      } = {};
+      // L'ancien titulaire n'occupe plus le poste : sa fiche ne le dit plus
+      if (ancienId && ancienId !== agentId && !ancienInterim) {
+        const ancien = await m.findOne(AgentRecense, {
+          where: { id: ancienId },
+        });
+        if (
+          ancien &&
+          estLaFonctionDuChef(ancien.donnees?.FONCTION_STRUCTURE, s)
+        ) {
+          const donnees = { ...ancien.donnees };
+          delete donnees.FONCTION_STRUCTURE;
+          ancien.donnees = donnees;
+          ancien.modifiePar = SOURCE_RESPONSABLE;
+          await m.save(AgentRecense, ancien);
+          fiche.retiree = ancien.nomComplet;
+        }
+      }
+      // Le titulaire : la fonction du poste (au féminin pour une femme), la structure, le lieu
+      if (a && !interim) {
+        const donnees = { ...a.donnees };
+        // Ce qui est déjà écrit et dit la même chose est gardé (« DIRCAB », « Directrice »…)
+        if (!estLaFonctionDuChef(donnees.FONCTION_STRUCTURE, s)) {
+          donnees.FONCTION_STRUCTURE = titreSelonGenre(
+            titre,
+            donnees.GENRE ?? donnees.SEXE,
+          );
+          fiche.fonction = donnees.FONCTION_STRUCTURE as string;
+        }
+        if (a.structureId !== s.id) {
+          a.structureId = s.id;
+          donnees.LIEU_SERVICE = s.nom;
+          if (s.departementId && a.departementId !== s.departementId) {
+            const dep = await m.findOne(Departement, {
+              where: { id: s.departementId },
+            });
+            if (dep) {
+              a.departementId = dep.id;
+              donnees.DEPARTEMENT = dep.code;
+            }
+          }
+          fiche.rattachee = true;
+        }
+        if (fiche.fonction || fiche.rattachee) {
+          a.donnees = donnees;
+          a.modifiePar = SOURCE_RESPONSABLE;
+          await m.save(AgentRecense, a);
+        }
+      }
+      const poste = a
+        ? titreSelonGenre(titre, a.donnees?.GENRE ?? a.donnees?.SEXE)
+        : titre;
+      return { s, titre, poste, nom: a?.nomComplet ?? null, fiche };
+    });
     await this.journal.log(
       u,
       'STRUCTURE_RESPONSABLE',
       'structure',
       String(id),
       {
-        sigle: s.sigle,
-        poste: posteResponsable(s),
-        responsable: nom,
-        interim: s.responsableInterim,
+        sigle: r.s.sigle,
+        poste: r.titre,
+        responsable: r.nom,
+        interim: r.s.responsableInterim,
+        fiche: r.fiche,
       },
     );
-    return { ok: true };
+    return { ok: true, poste: r.poste, fiche: r.fiche };
   }
 
   /** Structures du même niveau : même structure supérieure (ou, à la racine, même type et département). */

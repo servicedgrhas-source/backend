@@ -1452,7 +1452,23 @@ const RESPONSABLE_INSPECTION: Record<string, string> = {
     'Coordonnateur d’alphabétisation et de l’éducation non formelle',
 };
 
-export function posteResponsable(s: { type: string; cycle?: string | null }) {
+/**
+ * Services du Cabinet (vocal du DG du 04/12/2026) : leur chef porte le nom du service, pas
+ * « chef de service ».
+ */
+const RESPONSABLE_SIGLE: Record<string, string> = {
+  'SEC-CENTRAL': 'Chef du secrétariat central',
+  PROTOCOLE: 'Chef du protocole',
+  SECURITE: 'Chef de la sécurité',
+};
+
+export function posteResponsable(s: {
+  type: string;
+  cycle?: string | null;
+  sigle?: string | null;
+}) {
+  if (s.sigle && RESPONSABLE_SIGLE[s.sigle.toUpperCase()])
+    return RESPONSABLE_SIGLE[s.sigle.toUpperCase()];
   if (s.type === 'ETABLISSEMENT' && s.cycle && RESPONSABLE_CYCLE[s.cycle])
     return RESPONSABLE_CYCLE[s.cycle];
   if (s.type === 'INSPECTION')

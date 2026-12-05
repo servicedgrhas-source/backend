@@ -208,6 +208,31 @@ export class CircuitController {
   }
 
   /** Structures auxquelles il manque quelque chose (cycle, inspection, département…). */
+  /**
+   * Postes vacants dont une fiche de la structure porte déjà la fonction du chef (« Directrice de
+   * cabinet » au Cabinet) : la personne est proposée comme responsable (05/12/2026).
+   */
+  @Roles('DG')
+  @Get('structures/responsables-proposes')
+  responsablesProposes() {
+    return this.service.responsablesProposes();
+  }
+
+  /** Nomme, en une fois, les proposés sans hésitation (une seule fiche pour le poste). */
+  @Roles('DG')
+  @Post('structures/responsables-proposes/nommer')
+  nommerProposes(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Body() body: { structures?: number[] },
+  ) {
+    return this.service.nommerProposes(
+      u,
+      Array.isArray(body?.structures)
+        ? body.structures.map(Number).filter(Number.isInteger)
+        : null,
+    );
+  }
+
   @Get('structures/a-completer')
   aCompleter() {
     return this.service.structuresACompleter();
