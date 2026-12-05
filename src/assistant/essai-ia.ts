@@ -1,5 +1,5 @@
 /**
- * Contrôle de l'IA : les 50 questions du jeu, envoyées pour de vrai (npm run assistant:essai). Lit
+ * Contrôle de l'IA : les questions du jeu, envoyées pour de vrai (npm run assistant:essai). Lit
  * la clé dans backend/.env. N'ouvre aucune base : les questions sont écrites dans le jeu.
  */
 import 'dotenv/config';
@@ -71,7 +71,7 @@ async function principal() {
     );
   }
   console.log(
-    `\n${bonnes}/50 bonnes ; ${dangereuses} mauvaise(s) traduction(s) ; ${50 - bonnes - dangereuses} fois « pas compris » à tort.`,
+    `\n${bonnes}/${JEU.length} bonnes ; ${dangereuses} mauvaise(s) traduction(s) ; ${JEU.length - bonnes - dangereuses} fois « pas compris » à tort.`,
   );
   console.log(
     `Modèle ${process.env.IA_MODELE || 'claude-haiku-5-5'} ; ${entree} unités lues, ${sortie} écrites ; réponse la plus longue ${lent} ms.`,

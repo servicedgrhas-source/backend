@@ -1,6 +1,6 @@
 /**
- * Jeu de 50 questions dont on connaît la bonne traduction (01/12/2026) : il dit si l'IA choisie
- * suffit (au moins 48 sur 50), et se rejoue à chaque changement de modèle ou de consigne
+ * Jeu de questions dont on connaît la bonne traduction (01/12/2026 ; 60 depuis le 05/12) : il dit
+ * si l'IA choisie suffit (au moins 96 %), et se rejoue à chaque changement de modèle ou de consigne
  * (`npm run assistant:essai`). `calcul` absent : la bonne réponse est « je ne peux pas ».
  */
 export interface CasEssai {
@@ -223,6 +223,52 @@ export const JEU: CasEssai[] = [
     'categorie',
   ),
   oui('Quels problèmes y a-t-il dans les fiches ?', 'QUALITE'),
+  // (05/12/2026) Questions des 157 questions prêtes : paie avec budget, type de personnel, prestations, notes
+  oui(
+    'Les communautaires payés au primaire, ils sont combien et quel est leur budget ?',
+    'PAIEMENT',
+    { population: 'COMMUNAUTAIRE', bourse: 'PRIMAIRE' },
+  ),
+  oui('Combien d’enseignants au lycée dans le Niari ?', 'AGENTS', {
+    typePersonnel: 'ENSEIGNANT',
+    cycle: 'LYCEE',
+    departement: D.NIARI,
+  }),
+  oui('Combien d’agents administratifs dans le Pool ?', 'AGENTS', {
+    typePersonnel: 'ADMINISTRATIF',
+    departement: D.POOL,
+  }),
+  oui(
+    'Combien de demandes de prestations attendent depuis plus d’un mois ?',
+    'PRESTATIONS',
+    { attente: 'PLUS_30' },
+  ),
+  oui('Combien de notes de mutation sont signées ?', 'NOTES', {
+    module: 'MUTATION',
+    statutNote: 'SIGNEE',
+  }),
+  oui(
+    'Combien de volontaires payés en octobre 2026, par département ?',
+    'PAIEMENT',
+    { population: 'VOLONTAIRE', mois: '2026-10' },
+    'departement',
+  ),
+  oui(
+    'Écoles tenues seulement par des volontaires ou communautaires',
+    'ECOLES',
+    { condition: 'SEULEMENT_VC' },
+  ),
+  oui('Combien d’écoles primaires n’ont pas de directeur ?', 'ECOLES', {
+    condition: 'SANS_DIRECTEUR',
+    cycle: 'PRIMAIRE',
+  }),
+  oui('Les agents par ancienneté de service', 'AGENTS', {}, 'anciennete'),
+  oui(
+    'Combien de volontaires en poste, par vague ?',
+    'REGISTRE',
+    { population: 'VOLONTAIRE', situation: 'EN_POSTE' },
+    'vague',
+  ),
   non('Combien de professeurs de maths dans le Niari ?'),
   non('Quel est le montant total des salaires ?'),
   non('Combien d’élèves au lycée ?'),

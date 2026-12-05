@@ -126,10 +126,10 @@ describe('Le choix de l’IA est contrôlé', () => {
   });
 });
 
-describe('Jeu de 50 questions', () => {
+describe('Jeu de 60 questions', () => {
   it('chaque réponse attendue est une demande permise', () => {
-    expect(JEU).toHaveLength(50);
-    expect(new Set(JEU.map((x) => x.q)).size).toBe(50);
+    expect(JEU).toHaveLength(60);
+    expect(new Set(JEU.map((x) => x.q)).size).toBe(60);
     for (const x of JEU)
       if (x.calcul)
         expect(() =>
