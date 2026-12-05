@@ -67,11 +67,15 @@ function classeur(fichier?: Express.Multer.File) {
 }
 
 const nombre = (v?: string) => (v && /^\d+$/.test(v) ? Number(v) : undefined);
+/** « 1,7 » : plusieurs départements (liste ouverte depuis l'assistant du DG). */
+const nombres = (v?: string) =>
+  v && /^\d+(,\d+){1,7}$/.test(v) ? v.split(',').map(Number) : undefined;
 function filtres(q: Record<string, string | undefined>): FiltresAgents {
   return {
     recherche: q.recherche,
     statut: q.statut || undefined,
     departement: nombre(q.departement),
+    departements: nombres(q.departement),
     structure: nombre(q.structure),
     complet: q.complet === 'oui' || q.complet === 'non' ? q.complet : undefined,
     manque: q.manque || undefined,

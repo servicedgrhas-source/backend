@@ -56,7 +56,7 @@ async function principal() {
       i = { compris: false, motif: 'SPECIALITE', proches: [] };
     else {
       const t = Date.now();
-      const r = await ia.interpreter(c.q, DEPARTEMENTS);
+      const r = await ia.interpreter(c.q, DEPARTEMENTS, c.suite);
       lent = Math.max(lent, Date.now() - t);
       i = r.i;
       entree += r.usage.entree;
@@ -67,7 +67,7 @@ async function principal() {
     // Le seul cas grave : un chiffre donné pour autre chose que la question
     else if (i.compris) dangereuses++;
     console.log(
-      `${ok ? 'BON ' : i.compris ? 'FAUX' : 'NON '} ${n + 1}. ${c.q}${ok ? '' : `\n       attendu ${c.calcul ?? 'pas de réponse'} ${JSON.stringify(c.valeurs ?? {})} ${c.par ?? ''}\n       obtenu  ${JSON.stringify(i)}`}`,
+      `${ok ? 'BON ' : i.compris ? 'FAUX' : 'NON '} ${n + 1}. ${c.suite ? '(suite) ' : ''}${c.q}${ok ? '' : `\n       attendu ${c.calcul ?? 'pas de réponse'} ${JSON.stringify(c.valeurs ?? {})} ${c.par ?? ''}\n       obtenu  ${JSON.stringify(i)}`}`,
     );
   }
   console.log(

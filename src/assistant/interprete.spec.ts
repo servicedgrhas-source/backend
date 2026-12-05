@@ -96,9 +96,14 @@ describe('Le choix de l’IA est contrôlé', () => {
       { ...bon, elements: undefined },
       { ...bon, criteres: [{ code: 'statut', valeur: 'MINISTRE' }] },
       { ...bon, criteres: [{ code: 'departement', valeur: '99' }] },
+      // Deux valeurs pour un critère qui n'en prend qu'une
       {
         ...bon,
-        criteres: [...bon.criteres, { code: 'statut', valeur: 'VOLONTAIRE' }],
+        criteres: [
+          ...bon.criteres,
+          { code: 'genre', valeur: 'F' },
+          { code: 'genre', valeur: 'M' },
+        ],
       },
       { ...bon, criteres: [{ code: 'nom', valeur: 'X' }] },
       { ...bon, criteres: 'statut' },
@@ -106,6 +111,28 @@ describe('Le choix de l’IA est contrôlé', () => {
       { ...bon, motif: 'INCONNU' },
     ];
     for (const e of ecarts) expect(lireReponse(e, DEPS).compris).toBe(false);
+  });
+  it('plusieurs valeurs : l’une ou l’autre, une ligne pour chacune (05/12/2026)', () => {
+    expect(
+      lireReponse(
+        {
+          ...bon,
+          criteres: [
+            { code: 'statut', valeur: 'COMMUNAUTAIRE' },
+            { code: 'statut', valeur: 'CONTRACTUEL' },
+            { code: 'departement', valeur: '1' },
+            { code: 'departement', valeur: '7' },
+          ],
+          par: '',
+        },
+        DEPS,
+      ),
+    ).toEqual({
+      compris: true,
+      calcul: 'AGENTS',
+      valeurs: { statut: 'COMMUNAUTAIRE,CONTRACTUEL', departement: '1,7' },
+      par: 'statut',
+    });
   });
   it('les questions proches sont bornées', () => {
     expect(
@@ -132,10 +159,10 @@ describe('Le choix de l’IA est contrôlé', () => {
   });
 });
 
-describe('Jeu de 62 questions', () => {
+describe('Jeu de 66 questions', () => {
   it('chaque réponse attendue est une demande permise', () => {
-    expect(JEU).toHaveLength(62);
-    expect(new Set(JEU.map((x) => x.q)).size).toBe(62);
+    expect(JEU).toHaveLength(66);
+    expect(new Set(JEU.map((x) => x.q)).size).toBe(66);
     for (const x of JEU)
       if (x.calcul)
         expect(() =>
@@ -166,5 +193,23 @@ describe('Salutations : SIRHAS répond sans l’IA (05/12/2026)', () => {
     expect(politesse('Merci beaucoup')).toBe('MERCI');
     expect(politesse('Bonjour, combien d’agents ?')).toBeNull();
     expect(politesse('Combien de femmes ?')).toBeNull();
+  });
+});
+
+describe('Fautes de frappe (05/12/2026)', () => {
+  const noms = new Set(['DEE', 'ELLA', 'MOUANDA', 'JEAN', 'NGOMA']);
+  it('un mot de nom tapé à la place d’un mot courant est remplacé par ce mot', () => {
+    const m = masquer('Essaie dee faire ça par département', noms, new Set());
+    expect(m.texte).toBe('Essaie de faire ça par département');
+    expect(m.personne).toBe(false);
+    expect(masquer('comme ella ?', noms, new Set()).texte).toBe('comme elle ?');
+  });
+  it('un vrai nom reste caché', () => {
+    expect(masquer('Où travaille Jean MOUANDA ?', noms, new Set()).texte).toBe(
+      'Où travaille [nom] ?',
+    );
+    expect(masquer('combien de ngoma ici', noms, new Set()).texte).toBe(
+      'combien de [nom] ici',
+    );
   });
 });

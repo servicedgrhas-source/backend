@@ -13,7 +13,7 @@ import type { UtilisateurConnecte } from '../auth/auth';
 import { normaliser } from '../common/texte';
 import { JournalService } from '../core/core.service';
 import { AssistantService } from './assistant.service';
-import { questionsPretes, type QuestionPrete } from './catalogue';
+import { lireDemande, questionsPretes, type QuestionPrete } from './catalogue';
 import {
   consigne,
   lireReponse,
@@ -54,6 +54,40 @@ export interface ReponseQuestion {
   lien?: { href: string; libelle: string };
   /** Exactement ce qui est parti vers l'IA ; null : rien n'est parti. */
   envoye: string | null;
+}
+
+/**
+ * La question d'avant, renvoyée par la page : contrôlée comme toute demande (calcul et valeurs du
+ * catalogue seulement), puis écrite en codes pour l'IA. Rien de valable : pas de suite.
+ */
+export function lireSuite(
+  suite: unknown,
+  departements: ReadonlySet<number>,
+): string | null {
+  if (!suite || typeof suite !== 'object') return null;
+  const x = suite as {
+    calcul?: unknown;
+    valeurs?: unknown;
+    par?: unknown;
+  };
+  if (typeof x.calcul !== 'string') return null;
+  const valeurs =
+    x.valeurs && typeof x.valeurs === 'object'
+      ? (x.valeurs as Record<string, unknown>)
+      : {};
+  try {
+    const d = lireDemande(
+      x.calcul,
+      { ...valeurs, ...(typeof x.par === 'string' ? { par: x.par } : {}) },
+      departements,
+    );
+    const criteres = Object.entries(d.valeurs)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(' ; ');
+    return `calcul ${d.calcul.code}${criteres ? ` ; critères : ${criteres}` : ''}${d.par ? ` ; par ${d.par}` : ''}`;
+  } catch {
+    return null;
+  }
 }
 
 /** Noms de nos bases (mots à plat), gardés 30 minutes ; hors de l'instance, refaite à chaque demande. */
@@ -193,6 +227,7 @@ export class IaService {
   async poser(
     u: UtilisateurConnecte,
     texte: unknown,
+    suite?: unknown,
   ): Promise<ReponseQuestion> {
     if (u.informatique)
       throw new ForbiddenException('SIRHAS est ouvert au DG.');
@@ -254,8 +289,14 @@ export class IaService {
     if (masquee.personne)
       return this.pasComprise(u, 'PERSONNE', [], null, catalogue.sansReponse);
 
+    // La question d'avant, déjà comprise (des codes du catalogue, aucun nom) : « fais ça par
+    // département » en est la suite (05/12/2026)
+    const precedente = lireSuite(
+      suite,
+      new Set(catalogue.departements.map((d) => d.id)),
+    );
     const jour = new Date().toISOString().slice(0, 10);
-    const cle = normaliser(masquee.texte);
+    const cle = `${normaliser(masquee.texte)}|${precedente ?? ''}`;
     const lue = dejaLues.get(cle);
     let i: Interpretation;
     let usage: { entree: number; sortie: number } | null = null;
@@ -267,7 +308,11 @@ export class IaService {
           `${limite === 1 ? 'La question du jour est utilisée' : `Les ${limite} questions du jour sont utilisées`} : SIRHAS reprend demain. D’ici là, choisissez une question dans la liste.`,
           HttpStatus.TOO_MANY_REQUESTS,
         );
-      const r = await this.interpreter(masquee.texte, catalogue.departements);
+      const r = await this.interpreter(
+        masquee.texte,
+        catalogue.departements,
+        precedente,
+      );
       i = r.i;
       usage = r.usage;
       if (dejaLues.size > 500) dejaLues.clear();
@@ -276,6 +321,7 @@ export class IaService {
     await this.journal.log(u, 'ASSISTANT_QUESTION', 'assistant', null, {
       envoye: masquee.texte,
       envoyee: !!usage,
+      ...(precedente ? { suite: precedente } : {}),
       ...(i.compris
         ? { calcul: i.calcul, criteres: i.valeurs, par: i.par }
         : { motif: i.motif }),
@@ -303,6 +349,7 @@ export class IaService {
   async interpreter(
     texte: string,
     departements: { id: number; nom: string }[],
+    precedente?: string | null,
   ): Promise<{ i: Interpretation; usage: { entree: number; sortie: number } }> {
     const client = new Anthropic({
       apiKey: this.cle()!,
@@ -331,7 +378,7 @@ export class IaService {
         messages: [
           {
             role: 'user',
-            content: `Nous sommes en ${new Date().toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}.\nQuestion : ${texte}`,
+            content: `Nous sommes en ${new Date().toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}.\n${precedente ? `Question précédente, déjà traduite : ${precedente}\n` : ''}Question : ${texte}`,
           },
         ],
       });

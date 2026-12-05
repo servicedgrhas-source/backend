@@ -62,11 +62,16 @@ export function retraiteValide(v: string): boolean {
   return !!m && (!m[2] || Number(m[2]) >= Number(m[1]));
 }
 
-const choix = (
-  champ: keyof typeof CRITERES_CHOIX,
-  v: string | undefined,
-): string | undefined =>
-  v && CRITERES_CHOIX[champ].includes(v) ? v : undefined;
+/**
+ * Une valeur, ou plusieurs séparées par des virgules (« II,III » : l'une ou l'autre, assistant du
+ * DG, 05/12/2026). Une seule valeur inconnue : tout le critère est ignoré.
+ */
+const dansListe = (permises: string[], v: string | undefined) =>
+  v && v.split(',').every((x) => permises.includes(x)) ? v : undefined;
+const choix = (champ: keyof typeof CRITERES_CHOIX, v: string | undefined) =>
+  dansListe(CRITERES_CHOIX[champ], v);
+/** Condition « l'une des valeurs » ($X reçoit « A » ou « A,B »). */
+const UNE_DE = `= ANY(string_to_array($X, ','))`;
 const ageLu = (v: string | undefined) =>
   v && /^\d{1,3}$/.test(v) && Number(v) <= 120 ? Number(v) : undefined;
 
@@ -85,10 +90,7 @@ export function criteresDe(
     ageMax: ageLu(q.ageMax),
     age: q.age === 'INCONNU' ? 'INCONNU' : undefined,
     retraite: q.retraite && retraiteValide(q.retraite) ? q.retraite : undefined,
-    typePersonnel:
-      q.typePersonnel && CODES_TYPES_PERSONNEL.includes(q.typePersonnel)
-        ? q.typePersonnel
-        : undefined,
+    typePersonnel: dansListe(CODES_TYPES_PERSONNEL, q.typePersonnel),
     admis: q.admis === '1' || undefined,
   };
 }
@@ -170,11 +172,12 @@ export function conditionsCriteres(
 ) {
   if (c.admis)
     ajouter(`coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'`);
-  if (c.genre) ajouter(`${SQL_GENRE} = $X`, c.genre);
-  if (c.categorie) ajouter(`${SQL_CATEGORIE} = $X`, c.categorie);
-  if (c.cycle) ajouter(`${SQL_CYCLE} = $X`, c.cycle);
-  if (c.lieu) ajouter(`${SQL_LIEU} = $X`, c.lieu);
-  if (c.typePersonnel) ajouter(`${SQL_TYPE_PERSONNEL} = $X`, c.typePersonnel);
+  if (c.genre) ajouter(`${SQL_GENRE} ${UNE_DE}`, c.genre);
+  if (c.categorie) ajouter(`${SQL_CATEGORIE} ${UNE_DE}`, c.categorie);
+  if (c.cycle) ajouter(`${SQL_CYCLE} ${UNE_DE}`, c.cycle);
+  if (c.lieu) ajouter(`${SQL_LIEU} ${UNE_DE}`, c.lieu);
+  if (c.typePersonnel)
+    ajouter(`${SQL_TYPE_PERSONNEL} ${UNE_DE}`, c.typePersonnel);
   if (c.age === 'INCONNU') ajouter(SQL_SANS_AGE);
   if (c.ageMin !== undefined) ajouter(`${SQL_AGE} >= $X`, c.ageMin);
   if (c.ageMax !== undefined) ajouter(`${SQL_AGE} <= $X`, c.ageMax);

@@ -89,8 +89,11 @@ export type Perimetre =
 
 export interface FiltresAgents extends CriteresAgents {
   recherche?: string;
+  /** Un statut, ou plusieurs séparés par des virgules (l'un ou l'autre). */
   statut?: string;
   departement?: number;
+  /** Plusieurs départements à la fois (assistant du DG, 05/12/2026). */
+  departements?: number[];
   structure?: number;
   complet?: 'oui' | 'non';
   manque?: string;
@@ -510,8 +513,10 @@ export class RecensementService {
     if (f.ajout && etatAjout[f.ajout])
       ajouter(`a.contentieux->>'etat' = $X`, etatAjout[f.ajout]);
     if (f.campagne) ajouter('a."campagneRecensementId" = $X', f.campagne);
-    if (f.statut) ajouter('a.statut = $X', f.statut);
+    if (f.statut) ajouter(`a.statut = ANY(string_to_array($X, ','))`, f.statut);
     if (f.departement) ajouter('a."departementId" = $X', f.departement);
+    if (f.departements?.length)
+      ajouter('a."departementId" = ANY($X::int[])', f.departements);
     if (f.structure) ajouter('a."structureId" = $X', f.structure);
     // Payé en bourse : lié à une inscription en poste du registre des volontaires et communautaires
     const enBourse = `EXISTS (SELECT 1 FROM volontaire vb WHERE vb.id = a."volontaireId" AND vb.statut = 'EN_POSTE'`;

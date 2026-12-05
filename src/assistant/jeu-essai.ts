@@ -1,5 +1,5 @@
 /**
- * Jeu de questions dont on connaît la bonne traduction (01/12/2026 ; 62 depuis le 05/12) : il dit
+ * Jeu de questions dont on connaît la bonne traduction (01/12/2026 ; 66 depuis le 05/12) : il dit
  * si l'IA choisie suffit (au moins 96 %), et se rejoue à chaque changement de modèle ou de consigne
  * (`npm run assistant:essai`). `calcul` absent : la bonne réponse est « je ne peux pas ».
  */
@@ -9,6 +9,8 @@ export interface CasEssai {
   valeurs?: Record<string, string>;
   /** Présentation attendue ; plusieurs : l'une d'elles ; absente : peu importe. */
   par?: string;
+  /** Question d'avant, déjà traduite (codes) : la question du cas en est la suite. */
+  suite?: string;
 }
 
 // Numéros des départements de la base
@@ -281,6 +283,44 @@ export const JEU: CasEssai[] = [
     { situation: 'EN_POSTE', departement: D.POOL },
     'population',
   ),
+  // (05/12/2026) Plusieurs valeurs pour un critère, et suites de questions
+  oui(
+    'Les ensiegnants communautaires et contratuels de la Bouenza et le kouilou',
+    'AGENTS',
+    {
+      typePersonnel: 'ENSEIGNANT',
+      statut: 'COMMUNAUTAIRE,CONTRACTUEL',
+      departement: `${D.BOUENZA},${D.KOUILOU}`,
+    },
+  ),
+  {
+    q: 'Essaie de faire ça par département',
+    suite:
+      'calcul AGENTS ; critères : typePersonnel=ENSEIGNANT ; statut=COMMUNAUTAIRE,CONTRACTUEL ; departement=1,7 ; par statut',
+    calcul: 'AGENTS',
+    valeurs: {
+      typePersonnel: 'ENSEIGNANT',
+      statut: 'COMMUNAUTAIRE,CONTRACTUEL',
+      departement: `${D.BOUENZA},${D.KOUILOU}`,
+    },
+    par: 'departement',
+  },
+  {
+    q: 'Et pour les femmes ?',
+    suite: 'calcul AGENTS ; critères : statut=FONCTIONNAIRE ; departement=14',
+    calcul: 'AGENTS',
+    valeurs: { statut: 'FONCTIONNAIRE', departement: D.POOL, genre: 'F' },
+  },
+  {
+    q: 'Combien de volontaires en poste dans la Sangha ?',
+    suite: 'calcul AGENTS ; critères : genre=F',
+    calcul: 'REGISTRE',
+    valeurs: {
+      population: 'VOLONTAIRE',
+      situation: 'EN_POSTE',
+      departement: D.SANGHA,
+    },
+  },
   non('Combien de professeurs de maths dans le Niari ?'),
   non('Quel est le montant total des salaires ?'),
   non('Combien d’élèves au lycée ?'),

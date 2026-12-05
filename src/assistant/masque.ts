@@ -62,6 +62,10 @@ inferieur plein partiel proche proches bientot prevu prevus prevision previsions
 mathematiques maths math francais anglais espagnol philosophie philo physique chimie svt histoire geographie eps
 sport musique dessin informatique biologie sciences lettres matiere matieres allemand
 bzv pn ok svp stp info infos rh
+essaie essaye essayer essayez refais refaire refaites recommence recommencer affiche afficher affichez calcule calculer
+calculez classe classer regroupe regrouper separe separer detaille detailler ventile ventiler presente presenter
+presentez pareil idem egalement precedent precedente precedentes ensuite puis compare comparer comparaison
+difference differences version autrement plutot
 `;
 
 const VOCABULAIRE = new Set(
@@ -70,6 +74,36 @@ const VOCABULAIRE = new Set(
     .filter(Boolean)
     .map((m) => m.toUpperCase()),
 );
+
+/**
+ * Une faute de frappe sur un mot courant (05/12/2026, « Essaie dee faire ça » : « DEE » est aussi un
+ * nom de nos bases) : le mot du vocabulaire à une lettre près (ajoutée, retirée, changée ou deux
+ * lettres inversées). C'est ce mot-là qui part, jamais celui qui a été tapé.
+ */
+function motCorrige(p: string): string | null {
+  if (p.length < 3) return null;
+  for (const w of VOCABULAIRE)
+    if (w.length >= 2 && Math.abs(w.length - p.length) <= 1 && unePres(p, w))
+      return w;
+  return null;
+}
+
+/** Les deux mots ne diffèrent que d'une lettre, ou de deux lettres voisines inversées. */
+function unePres(a: string, b: string): boolean {
+  if (a === b) return false;
+  if (a.length === b.length) {
+    const ecarts: number[] = [];
+    for (let i = 0; i < a.length && ecarts.length <= 2; i++)
+      if (a[i] !== b[i]) ecarts.push(i);
+    if (ecarts.length === 1) return true;
+    const [i, j] = ecarts;
+    return ecarts.length === 2 && j === i + 1 && a[i] === b[j] && a[j] === b[i];
+  }
+  const [long, court] = a.length > b.length ? [a, b] : [b, a];
+  for (let i = 0; i < long.length; i++)
+    if (long.slice(0, i) + long.slice(i + 1) === court) return true;
+  return false;
+}
 
 /** Un mot à plat : majuscules sans accents, lettres seulement. */
 const aPlat = (m: string) => normaliser(m).replace(/[^A-Z]/g, '');
@@ -129,6 +163,15 @@ export function masquer(
       premier = false;
       const connu = VOCABULAIRE.has(p) || lieux.has(p) || p.length < 2;
       const propre = /^\p{Lu}/u.test(m) && !debutPhrase;
+      // Un mot de nom, écrit en minuscules, à une lettre d'un mot courant : une faute de frappe,
+      // remplacée par le mot courant (le mot tapé ne part pas)
+      if (!connu && !propre && noms.has(p)) {
+        const corrige = motCorrige(p);
+        if (corrige) {
+          suite = 0;
+          return corrige.toLowerCase();
+        }
+      }
       if (!connu && (noms.has(p) || propre)) {
         masques++;
         suite++;

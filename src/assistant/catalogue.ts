@@ -30,6 +30,32 @@ export interface Critere {
   type: 'choix' | 'departement' | 'age' | 'retraite' | 'annee' | 'mois';
   choix?: Choix[];
 }
+
+/**
+ * Critères qui acceptent plusieurs valeurs à la fois, « A,B » = A ou B (05/12/2026 : « les
+ * communautaires et contractuels de la Bouenza et du Kouilou »). Seulement des valeurs qui ne se
+ * recouvrent pas : chaque fiche n'en a qu'une, le total reste juste.
+ */
+export const CRITERES_PLUSIEURS = new Set([
+  'statut',
+  'departement',
+  'categorie',
+  'cycle',
+  'lieu',
+  'typePersonnel',
+  'typeStructure',
+  'population',
+  'bourse',
+  'etatDossier',
+  'etatPrestation',
+  'module',
+  'statutNote',
+]);
+/** Calculs qui ne savent pas encore prendre plusieurs valeurs (filtrés hors de la base). */
+const CALCULS_UNE_VALEUR = new Set(['MUTATIONS', 'QUALITE']);
+export const PLUSIEURS_MAX = 8;
+/** « A,B » → [A, B] */
+export const valeursDe = (v: string) => v.split(',');
 export interface Calcul {
   code: CodeCalcul;
   libelle: string;
@@ -1270,6 +1296,7 @@ export function lireDemande(
   if (!calcul) throw new DemandeRefusee('Ce calcul n’existe pas.');
   const valeurs: Record<string, string> = {};
   let par: string | null = calcul.parDefaut ?? null;
+  let parDemande = false;
   for (const [k, brut] of Object.entries(q)) {
     if (brut === undefined || brut === null || brut === '') continue;
     if (typeof brut !== 'string')
@@ -1280,6 +1307,7 @@ export function lireDemande(
           `« ${calcul.libelle} » ne se présente pas par « ${brut} ».`,
         );
       par = brut;
+      parDemande = true;
       continue;
     }
     const critere = CRITERES.find((x) => x.code === k);
@@ -1287,22 +1315,22 @@ export function lireDemande(
       throw new DemandeRefusee(
         `« ${calcul.libelle} » n’a pas de critère « ${critere?.libelle ?? k} ».`,
       );
-    const bonne =
-      critere.type === 'choix'
-        ? critere.choix!.some((x) => x.code === brut)
-        : critere.type === 'departement'
-          ? /^\d{1,6}$/.test(brut) && departements.has(Number(brut))
-          : critere.type === 'age'
-            ? /^\d{1,3}$/.test(brut) && Number(brut) <= 120
-            : critere.type === 'retraite'
-              ? brut === 'DEPASSE' || brut === 'INCONNU' || anneesRetraite(brut)
-              : critere.type === 'mois'
-                ? /^20\d{2}-(0[1-9]|1[0-2])$/.test(brut)
-                : /^20\d{2}(-20\d{2})?$/.test(brut);
-    if (!bonne)
-      throw new DemandeRefusee(
-        `« ${critere.libelle} » : la valeur « ${brut.slice(0, 40)} » n’est pas permise.`,
-      );
+    // Plusieurs valeurs : chacune contrôlée, sans doublon
+    const parts = [...new Set(brut.split(',').map((x) => x.trim()))];
+    if (parts.length > 1) {
+      if (!CRITERES_PLUSIEURS.has(k) || CALCULS_UNE_VALEUR.has(calcul.code))
+        throw new DemandeRefusee(
+          `« ${critere.libelle} » : une seule valeur à la fois pour ce calcul.`,
+        );
+      if (parts.length > PLUSIEURS_MAX)
+        throw new DemandeRefusee(
+          `« ${critere.libelle} » : ${PLUSIEURS_MAX} valeurs au plus.`,
+        );
+      for (const x of parts) controler(critere, x, departements);
+      valeurs[k] = parts.join(',');
+      continue;
+    }
+    controler(critere, brut, departements);
     valeurs[k] = brut;
   }
   if (
@@ -1311,7 +1339,38 @@ export function lireDemande(
     Number(valeurs.ageMin) > Number(valeurs.ageMax)
   )
     throw new DemandeRefusee('L’âge de départ dépasse l’âge de fin.');
+  // Plusieurs valeurs et aucune présentation demandée : une ligne pour chacune
+  if (!parDemande && !(par && valeurs[par]?.includes(','))) {
+    const plusieurs = Object.keys(valeurs).find(
+      (k) => valeurs[k].includes(',') && calcul.par.some((p) => p.code === k),
+    );
+    if (plusieurs) par = plusieurs;
+  }
   return { calcul, par, valeurs };
+}
+
+/** Une valeur permise pour ce critère, sinon la demande est refusée. */
+function controler(
+  critere: Critere,
+  brut: string,
+  departements: ReadonlySet<number>,
+) {
+  const bonne =
+    critere.type === 'choix'
+      ? critere.choix!.some((x) => x.code === brut)
+      : critere.type === 'departement'
+        ? /^\d{1,6}$/.test(brut) && departements.has(Number(brut))
+        : critere.type === 'age'
+          ? /^\d{1,3}$/.test(brut) && Number(brut) <= 120
+          : critere.type === 'retraite'
+            ? brut === 'DEPASSE' || brut === 'INCONNU' || anneesRetraite(brut)
+            : critere.type === 'mois'
+              ? /^20\d{2}-(0[1-9]|1[0-2])$/.test(brut)
+              : /^20\d{2}(-20\d{2})?$/.test(brut);
+  if (!bonne)
+    throw new DemandeRefusee(
+      `« ${critere.libelle} » : la valeur « ${brut.slice(0, 40)} » n’est pas permise.`,
+    );
 }
 
 function anneesRetraite(v: string) {
@@ -1349,20 +1408,12 @@ export function phraseComprise(
   d: Demande,
   nomDepartement: (id: number) => string,
 ): string {
-  const details = Object.entries(d.valeurs).map(([k, v]) => {
+  const details = Object.entries(d.valeurs).map(([k, tout]) => {
     const critere = CRITERES.find((x) => x.code === k)!;
-    const valeur =
-      critere.type === 'choix'
-        ? critere.choix!.find((x) => x.code === v)!.libelle
-        : critere.type === 'departement'
-          ? nomDepartement(Number(v))
-          : critere.type === 'age'
-            ? `${v} ans`
-            : critere.type === 'retraite'
-              ? libelleRetraite(v)
-              : critere.type === 'mois'
-                ? libelleMois(v)
-                : v;
+    // Plusieurs valeurs : « Bouenza ou Kouilou »
+    const valeur = valeursDe(tout)
+      .map((v) => libelleValeur(critere, v, nomDepartement))
+      .join(' ou ');
     return `${critere.libelle} : ${valeur}`;
   });
   const par = d.calcul.par.find((p) => p.code === d.par);
@@ -1371,4 +1422,23 @@ export function phraseComprise(
     ...details,
     ...(par ? [`présenté par : ${par.libelle.toLowerCase()}`] : []),
   ].join(' · ');
+}
+
+/** Le libellé d'une valeur d'un critère. */
+function libelleValeur(
+  critere: Critere,
+  v: string,
+  nomDepartement: (id: number) => string,
+): string {
+  return critere.type === 'choix'
+    ? critere.choix!.find((x) => x.code === v)!.libelle
+    : critere.type === 'departement'
+      ? nomDepartement(Number(v))
+      : critere.type === 'age'
+        ? `${v} ans`
+        : critere.type === 'retraite'
+          ? libelleRetraite(v)
+          : critere.type === 'mois'
+            ? libelleMois(v)
+            : v;
 }

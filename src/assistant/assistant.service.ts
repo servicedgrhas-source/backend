@@ -25,6 +25,7 @@ import {
   DemandeRefusee,
   libelleMois,
   lireDemande,
+  valeursDe,
   phraseComprise,
   questionsPretes,
   type Demande,
@@ -69,6 +70,8 @@ export interface Reponse {
   calculeLe: string;
 }
 
+/** « 1,7 » → [1, 7] : un ou plusieurs départements (05/12/2026). */
+const entiers = (v: string) => valeursDe(v).map(Number);
 /** Catégorie de bourse sans le préfixe des communautaires (« COM_PRIMAIRE » → PRIMAIRE). */
 const SQL_BOURSE = (champ: string) =>
   `coalesce(nullif(regexp_replace(${champ}, '^COM_', ''), ''), 'INCONNU')`;
@@ -337,7 +340,14 @@ export class AssistantService {
     const retraites = d.calcul.code === 'RETRAITES';
     const filtres = (x: Record<string, string>): FiltresAgents => ({
       statut: x.statut,
-      departement: x.departement ? Number(x.departement) : undefined,
+      // Un département, ou plusieurs (« 1,7 »)
+      departement:
+        x.departement && !x.departement.includes(',')
+          ? Number(x.departement)
+          : undefined,
+      departements: x.departement?.includes(',')
+        ? entiers(x.departement)
+        : undefined,
       ...criteresDe(x),
       admis: true,
     });
@@ -527,8 +537,11 @@ export class AssistantService {
     const conds: string[] = [];
     const params: unknown[] = [];
     if (v.departement)
-      conds.push(`s."departementId" = $${params.push(Number(v.departement))}`);
-    if (v.cycle) conds.push(`s.cycle = $${params.push(v.cycle)}`);
+      conds.push(
+        `s."departementId" = ANY($${params.push(entiers(v.departement))}::int[])`,
+      );
+    if (v.cycle)
+      conds.push(`s.cycle = ANY($${params.push(valeursDe(v.cycle))}::text[])`);
     const condition = {
       SANS_AGENT: 'coalesce(n.tous, 0) = 0',
       SANS_FC: 'coalesce(n.fc, 0) = 0',
@@ -578,10 +591,10 @@ export class AssistantService {
         'Directeur pas enregistré comme responsable de l’école dans l’organigramme : le poste peut être tenu sans être saisi.',
       );
     else if (condition) {
-      const p = v.departement ? [Number(v.departement)] : [];
+      const p = v.departement ? [entiers(v.departement)] : [];
       const [{ n }] = await this.ds.query<{ n: number }[]>(
         `SELECT count(*)::int AS n FROM agent_recense a JOIN structure s ON s.id = a."structureId"
-          WHERE s.type = 'DDEPPSA' AND ${ADMIS}${p.length ? ' AND a."departementId" = $1' : ''}`,
+          WHERE s.type = 'DDEPPSA' AND ${ADMIS}${p.length ? ' AND a."departementId" = ANY($1::int[])' : ''}`,
         p,
       );
       if (n)
@@ -633,9 +646,13 @@ export class AssistantService {
     const conds: string[] = [];
     const params: unknown[] = [];
     if (v.departement)
-      conds.push(`s."departementId" = $${params.push(Number(v.departement))}`);
+      conds.push(
+        `s."departementId" = ANY($${params.push(entiers(v.departement))}::int[])`,
+      );
     if (v.typeStructure)
-      conds.push(`${type} = $${params.push(v.typeStructure)}`);
+      conds.push(
+        `${type} = ANY($${params.push(valeursDe(v.typeStructure))}::text[])`,
+      );
     if (v.responsable)
       conds.push(
         `s."responsableId" IS ${v.responsable === 'SANS' ? '' : 'NOT '}NULL`,
@@ -698,14 +715,21 @@ export class AssistantService {
     const v = d.valeurs;
     const conds: string[] = ['TRUE'];
     const params: unknown[] = [];
-    if (v.population) conds.push(`population = $${params.push(v.population)}`);
+    if (v.population)
+      conds.push(
+        `population = ANY($${params.push(valeursDe(v.population))}::text[])`,
+      );
     // Les motifs ne concernent que les sortis
     const situation = v.situation ?? (d.par === 'motif' ? 'SORTI' : undefined);
     if (situation) conds.push(`statut = $${params.push(situation)}`);
     if (v.departement)
-      conds.push(`"departementId" = $${params.push(Number(v.departement))}`);
+      conds.push(
+        `"departementId" = ANY($${params.push(entiers(v.departement))}::int[])`,
+      );
     if (v.bourse)
-      conds.push(`${SQL_BOURSE('categorie')} = $${params.push(v.bourse)}`);
+      conds.push(
+        `${SQL_BOURSE('categorie')} = ANY($${params.push(valeursDe(v.bourse))}::text[])`,
+      );
     if (v.genre) conds.push(`${SQL_GENRE_V} = $${params.push(v.genre)}`);
     const champ = {
       population: 'population',
@@ -768,17 +792,23 @@ export class AssistantService {
     const conds: string[] = ['TRUE'];
     const params: unknown[] = [];
     if (v.population)
-      conds.push(`e.population = $${params.push(v.population)}`);
+      conds.push(
+        `e.population = ANY($${params.push(valeursDe(v.population))}::text[])`,
+      );
     if (v.bourse)
-      conds.push(`${SQL_BOURSE('l.categorie')} = $${params.push(v.bourse)}`);
+      conds.push(
+        `${SQL_BOURSE('l.categorie')} = ANY($${params.push(valeursDe(v.bourse))}::text[])`,
+      );
     if (v.departement)
-      conds.push(`l."departementId" = $${params.push(Number(v.departement))}`);
+      conds.push(
+        `l."departementId" = ANY($${params.push(entiers(v.departement))}::int[])`,
+      );
     const etats = await this.ds.query<
       { mois: string; population: string; statut: string }[]
     >(
       `SELECT mois, population, statut FROM etat_bourse
-        ${v.population ? 'WHERE population = $1' : ''} ORDER BY mois DESC, population`,
-      v.population ? [v.population] : [],
+        ${v.population ? 'WHERE population = ANY($1::text[])' : ''} ORDER BY mois DESC, population`,
+      v.population ? [valeursDe(v.population)] : [],
     );
     const libPop = (p: string) =>
       p === 'VOLONTAIRE' ? 'Volontaires' : 'Communautaires';
@@ -799,7 +829,7 @@ export class AssistantService {
         lignes: [],
         reserves: [
           !etats.length
-            ? `Aucun état de paiement ${v.population ? `des ${libPop(v.population).toLowerCase()} ` : ''}n’est encore préparé dans le système (Paiement mensuel).`
+            ? `Aucun état de paiement ${v.population && !v.population.includes(',') ? `des ${libPop(v.population).toLowerCase()} ` : ''}n’est encore préparé dans le système (Paiement mensuel).`
             : `Aucun état de paiement pour ${libelleMois(moisVus[0])}.`,
         ],
       };
@@ -873,7 +903,7 @@ export class AssistantService {
       reserves.push(
         `Au même niveau pendant 12 mois : ${fcfa(montant * 12)} sur l’année.`,
       );
-    if (!v.population)
+    if (!v.population || v.population.includes(','))
       for (const p of ['VOLONTAIRE', 'COMMUNAUTAIRE'])
         if (!etats.some((x) => x.mois === moisVus[0] && x.population === p))
           reserves.push(
@@ -901,15 +931,18 @@ export class AssistantService {
       };
     const conds = ['"campagneId" = $1'];
     const params: unknown[] = [campagne.id];
-    if (v.etatDossier) conds.push(`etat = $${params.push(v.etatDossier)}`);
+    if (v.etatDossier)
+      conds.push(
+        `etat = ANY($${params.push(valeursDe(v.etatDossier))}::text[])`,
+      );
     if (v.departement)
       conds.push(
-        `"departementRetenuId" = $${params.push(Number(v.departement))}`,
+        `"departementRetenuId" = ANY($${params.push(entiers(v.departement))}::int[])`,
       );
     // Le cycle des dossiers est écrit en toutes lettres (« Collège »)
     if (v.cycle)
       conds.push(
-        `cycle = $${params.push(CYCLES.find((x) => x.code === v.cycle)!.libelle)}`,
+        `cycle = ANY($${params.push(valeursDe(v.cycle).map((c) => CYCLES.find((x) => x.code === c)!.libelle))}::text[])`,
       );
     const champ = {
       etatDossier: 'etat',
@@ -1063,7 +1096,9 @@ export class AssistantService {
     const params: unknown[] = [annee ?? ''];
     const conds = ['annee = $1'];
     if (v.departement)
-      conds.push(`"departementId" = $${params.push(Number(v.departement))}`);
+      conds.push(
+        `"departementId" = ANY($${params.push(entiers(v.departement))}::int[])`,
+      );
     const champ = {
       categorie: 'categorie',
       departement: `coalesce("departementId"::text, 'INCONNU')`,
@@ -1110,10 +1145,12 @@ export class AssistantService {
     const conds: string[] = ['TRUE'];
     const params: unknown[] = [];
     if (v.etatPrestation)
-      conds.push(`${etat} = $${params.push(v.etatPrestation)}`);
+      conds.push(
+        `${etat} = ANY($${params.push(valeursDe(v.etatPrestation))}::text[])`,
+      );
     if (v.departement)
       conds.push(
-        `(d.agent->>'departementId')::int = $${params.push(Number(v.departement))}`,
+        `(d.agent->>'departementId')::int = ANY($${params.push(entiers(v.departement))}::int[])`,
       );
     if (v.attente)
       conds.push(
@@ -1166,8 +1203,12 @@ export class AssistantService {
     const v = d.valeurs;
     const conds: string[] = ['TRUE'];
     const params: unknown[] = [];
-    if (v.module) conds.push(`module = $${params.push(v.module)}`);
-    if (v.statutNote) conds.push(`statut = $${params.push(v.statutNote)}`);
+    if (v.module)
+      conds.push(`module = ANY($${params.push(valeursDe(v.module))}::text[])`);
+    if (v.statutNote)
+      conds.push(
+        `statut = ANY($${params.push(valeursDe(v.statutNote))}::text[])`,
+      );
     if (v.annee) conds.push(`"anneeScolaire" = $${params.push(v.annee)}`);
     const champ = {
       module: 'module',
@@ -1192,7 +1233,7 @@ export class AssistantService {
                 : undefined;
         const lisible =
           nom ?? (type ? type.replace(/_/g, ' ').toLowerCase() : 'sans type');
-        return v.module
+        return v.module && !v.module.includes(',')
           ? lisible
           : `${module.charAt(0)}${module.slice(1).toLowerCase()} · ${lisible}`;
       }

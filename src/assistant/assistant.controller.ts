@@ -66,7 +66,10 @@ export class AssistantController {
   /** Une question en français : traduite en un calcul du catalogue, jamais répondue par l'IA. */
   @Post('question')
   @HttpCode(200)
-  poser(@Utilisateur() u: UtilisateurConnecte, @Body() b: { texte?: unknown }) {
-    return this.ia.poser(u, b?.texte);
+  poser(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Body() b: { texte?: unknown; suite?: unknown },
+  ) {
+    return this.ia.poser(u, b?.texte, b?.suite);
   }
 }
