@@ -405,7 +405,7 @@ export class CircuitService implements OnModuleInit {
       ].includes(s.type)
     )
       throw new BadRequestException(
-        'Poste de la DGRHAS : créez son compte dans Administration › Droits par rubrique › « Les postes de la DGRHAS » (il y reçoit le rôle de son poste).',
+        'Poste de la DGRHAS : créez son compte dans Administration › Droits par rubrique › « Un poste de la DGRHAS » (il y reçoit le rôle de son poste).',
       );
     if (!s.responsableId)
       throw new BadRequestException(
