@@ -1371,7 +1371,7 @@ export const TYPES_STRUCTURE: Record<
     libelle: 'Inspection (circonscription scolaire)',
     externe: true,
     niveau: 5,
-    responsable: 'Inspecteur coordonnateur',
+    responsable: 'Chef de l’inspection (ICS ou inspecteur coordonnateur)',
     perimetre: 'DEPARTEMENTAL',
   },
   ETABLISSEMENT: {
@@ -1438,9 +1438,27 @@ export function parPreseance(
 }
 
 /** Poste du responsable d'une structure (le proviseur d'un lycée, le chef d'un service…). */
+/**
+ * Chef d'une inspection selon son cycle (arrêté n° 15351 du 11/07/2024, art. 5 ; DGRHAS, 05/12/2026) :
+ * l'inspecteur chef de circonscription scolaire (ICS) pour le préscolaire et le primaire,
+ * l'inspecteur coordonnateur pour le secondaire (collèges et lycées).
+ */
+const RESPONSABLE_INSPECTION: Record<string, string> = {
+  PRESCOLAIRE: 'Inspecteur chef de circonscription scolaire (ICS)',
+  PRIMAIRE: 'Inspecteur chef de circonscription scolaire (ICS)',
+  COLLEGE: 'Inspecteur coordonnateur',
+  LYCEE: 'Inspecteur coordonnateur',
+  ALPHABETISATION:
+    'Coordonnateur d’alphabétisation et de l’éducation non formelle',
+};
+
 export function posteResponsable(s: { type: string; cycle?: string | null }) {
   if (s.type === 'ETABLISSEMENT' && s.cycle && RESPONSABLE_CYCLE[s.cycle])
     return RESPONSABLE_CYCLE[s.cycle];
+  if (s.type === 'INSPECTION')
+    return (
+      (s.cycle && RESPONSABLE_INSPECTION[s.cycle]) || 'Chef de l’inspection'
+    );
   return TYPES_STRUCTURE[s.type]?.responsable ?? 'Responsable';
 }
 

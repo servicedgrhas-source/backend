@@ -622,6 +622,32 @@ export class CircuitService implements OnModuleInit {
       localite: dto.localite?.replace(/\s+/g, ' ').trim() || null,
       actif: dto.actif ?? true,
     };
+    // Inspection : le préfixe de son cycle se met tout seul (abonné). Si l'inspection préfixée existe
+    // déjà dans le département, c'est la même : on le dit au lieu d'en faire un doublon (DG, 04/12/2026).
+    if (
+      valeurs.type === 'INSPECTION' &&
+      valeurs.cycle &&
+      (!ancienne ||
+        ancienne.cycle !== valeurs.cycle ||
+        ancienne.sigle !== valeurs.sigle)
+    ) {
+      const r = prefixerInspection(valeurs.sigle, valeurs.cycle, nom);
+      if (r && 'conflit' in r)
+        throw new BadRequestException(
+          `« ${valeurs.sigle} » : ${r.conflit}. Corrigez le cycle ou le nom.`,
+        );
+      if (r) {
+        const [{ n }] = await this.structures.query<{ n: number }[]>(
+          `SELECT count(*)::int AS n FROM structure WHERE type = 'INSPECTION' AND id <> $1
+             AND "departementId" IS NOT DISTINCT FROM $2 AND upper(sigle) = upper($3)`,
+          [id ?? 0, valeurs.departementId, r.sigle],
+        );
+        if (n)
+          throw new BadRequestException(
+            `${r.sigle} existe déjà dans ce département : c’est la même inspection. Fondez-la dedans avec « Inspections à fondre ».`,
+          );
+      }
+    }
     // Rattachée ailleurs : à la fin des structures de son nouveau supérieur
     const nouveauRang =
       ancienne && ancienne.parentId !== valeurs.parentId
