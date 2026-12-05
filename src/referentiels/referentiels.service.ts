@@ -503,6 +503,7 @@ export class ReferentielsService implements OnApplicationBootstrap {
             : [
                 'DDEPPSA',
                 'INSPECTION',
+                'SERVICE_DEPARTEMENTAL',
                 'SERVICE',
                 'DIRECTION_CENTRALE',
                 'DIRECTION_GENERALE',

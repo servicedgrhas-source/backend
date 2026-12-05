@@ -122,7 +122,8 @@ export const CRITERES: Critere[] = [
     choix: [
       c('INSPECTIONS', 'Inspections'),
       c('DDEPPSA', 'Directions départementales (DDEPPSA)'),
-      c('SERVICES', 'Services'),
+      c('SERVICES', 'Services centraux'),
+      c('SERVICES_DEPARTEMENTAUX', 'Services départementaux'),
       c('BUREAUX', 'Bureaux'),
       c('DIRECTIONS', 'Directions, cabinet, organismes'),
     ],

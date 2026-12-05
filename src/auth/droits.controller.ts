@@ -415,7 +415,10 @@ export class DroitsController {
     // Inspections scolaires (rangées sous leur DDEPPSA)
     if (s.type === 'INSPECTION') return forme(ATTRIBUTIONS_INSPECTION, null);
     // Secrétariat et services d'une DDEPPSA (pas ses inspections, traitées plus haut)
-    if (s.parentType === 'DDEPPSA' && ['SERVICE', 'BUREAU'].includes(s.type)) {
+    if (
+      s.parentType === 'DDEPPSA' &&
+      ['SERVICE_DEPARTEMENTAL', 'SERVICE', 'BUREAU'].includes(s.type)
+    ) {
       const a = ATTRIBUTIONS_DDEPPSA.find((x) => x.nom.test(s.nom));
       return a ? forme(a, null) : null;
     }

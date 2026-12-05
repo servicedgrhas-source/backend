@@ -35,6 +35,8 @@ import {
   posteResponsable,
   prefixerInspection,
   TYPES_STRUCTURE,
+  cycleDuPrefixe,
+  nomPropreInspection,
 } from './catalogue';
 import { joursDepuis, SQL_AUJOURDHUI, sqlJourLocal } from '../common/jours';
 
@@ -526,6 +528,7 @@ export class CircuitService implements OnModuleInit {
           'ETABLISSEMENT',
           'INSPECTION',
           'DDEPPSA',
+          'SERVICE_DEPARTEMENTAL',
           'SERVICE',
           'BUREAU',
           'DIRECTION_CENTRALE',
@@ -683,7 +686,7 @@ export class CircuitService implements OnModuleInit {
   /**
    * Préfixe du cycle devant le nom de chaque inspection (IEPA, ICEG, ILZ, IP). `essai` : la liste
    * « avant → après », sans rien enregistrer. Ni le rattachement ni le personnel ne changent.
-   * L'alphabétisation et les inspections sans cycle attendent la décision du DG.
+   * L'alphabétisation et les inspections sans cycle se fondent dans leur IEPA (inspectionsAFondre).
    */
   async prefixerInspections(u: UtilisateurConnecte, essai: boolean) {
     const [inspections, departements] = await Promise.all([
@@ -787,7 +790,7 @@ export class CircuitService implements OnModuleInit {
       {
         code: 'INSPECTION_SANS_CYCLE',
         libelle: 'Inspections sans cycle',
-        aide: 'Sans cycle, pas de préfixe (IEPA, ICEG, ILZ, IP) et les écoles ne savent pas à quel cycle elles appartiennent.',
+        aide: 'C’est la même que l’inspection du même nom (« Abala » = « IEPA Abala », DG, 04/12/2026) : fondez-la avec « Inspections à fondre ».',
         test: (s) => s.type === 'INSPECTION' && !s.cycle,
       },
       {
@@ -813,8 +816,12 @@ export class CircuitService implements OnModuleInit {
         libelle: 'Structures départementales sans département',
         aide: 'Elles n’apparaissent dans aucun département (listes, statistiques, besoins).',
         test: (s) =>
-          ['DDEPPSA', 'INSPECTION', 'ETABLISSEMENT'].includes(s.type) &&
-          !s.departementId,
+          [
+            'DDEPPSA',
+            'SERVICE_DEPARTEMENTAL',
+            'INSPECTION',
+            'ETABLISSEMENT',
+          ].includes(s.type) && !s.departementId,
       },
       {
         code: 'SANS_SUPERIEURE',
@@ -824,6 +831,7 @@ export class CircuitService implements OnModuleInit {
           [
             'DIRECTION_CENTRALE',
             'SERVICE',
+            'SERVICE_DEPARTEMENTAL',
             'BUREAU',
             'DIRECTION_DGRHAS',
             'SERVICE_DGRHAS',
@@ -892,6 +900,319 @@ export class CircuitService implements OnModuleInit {
       sigle: s.sigle,
     });
     return { ok: true };
+  }
+
+  /* ------------------------- Inspections à fondre ------------------------- */
+
+  /**
+   * Inspections sans cycle et inspections de l'alphabétisation (DG, 04/12/2026) : « Abala doit se
+   * fondre avec IEPA Abala, parce que c'est forcément la même chose ». Pour chacune, les inspections
+   * du même département, la jumelle proposée d'abord (même nom propre, cycle de son préfixe, sinon
+   * le primaire).
+   */
+  async inspectionsAFondre() {
+    const [inspections, departements] = await Promise.all([
+      this.structures.find({ where: { type: 'INSPECTION' } }),
+      this.deps.find(),
+    ]);
+    const dep = new Map(departements.map((d) => [d.id, d.nom]));
+    const ids = inspections.map((s) => s.id);
+    const compter = async (sql: string) =>
+      new Map(
+        (
+          await this.structures.query<{ id: number; n: number }[]>(sql, [ids])
+        ).map((r) => [r.id, r.n]),
+      );
+    const [ecoles, agents, comptes] = await Promise.all([
+      compter(
+        `SELECT "parentId" AS id, count(*)::int AS n FROM structure WHERE "parentId" = ANY($1) GROUP BY 1`,
+      ),
+      compter(
+        `SELECT "structureId" AS id, count(*)::int AS n FROM agent_recense WHERE "structureId" = ANY($1) GROUP BY 1`,
+      ),
+      compter(
+        `SELECT "structureId" AS id, count(*)::int AS n FROM utilisateur WHERE "structureId" = ANY($1) GROUP BY 1`,
+      ),
+    ]);
+    const compact = (t: string) =>
+      t
+        .normalize('NFD')
+        .replace(/[̀-ͯ]/g, '')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '');
+    // Nom propre, avec et sans la précision entre parenthèses (« Bouenza 1 (Madingou) »)
+    const cles = (s: Structure) => {
+      const k = new Set<string>();
+      for (const t of [s.sigle, s.nom]) {
+        const p = nomPropreInspection(t ?? '');
+        if (!p) continue;
+        k.add(compact(p));
+        k.add(compact(p.replace(/\(.*?\)/g, '')));
+      }
+      k.delete('');
+      return [...k];
+    };
+    const decrire = (s: Structure) => ({
+      id: s.id,
+      sigle: s.sigle,
+      nom: s.nom,
+      cycle: s.cycle,
+      ecoles: ecoles.get(s.id) ?? 0,
+      agents: agents.get(s.id) ?? 0,
+      comptes: comptes.get(s.id) ?? 0,
+    });
+    const aFondre = inspections
+      .filter((s) => !s.cycle || s.cycle === 'ALPHABETISATION')
+      .sort(parPreseance);
+    return aFondre.map((a) => {
+      const vise = cycleDuPrefixe(a.sigle) ?? 'PRIMAIRE';
+      const ka = cles(a);
+      const candidates = inspections
+        .filter(
+          (b) =>
+            b.id !== a.id &&
+            b.departementId === a.departementId &&
+            b.cycle &&
+            b.cycle !== 'ALPHABETISATION',
+        )
+        .map((b) => {
+          const kb = cles(b);
+          const meme = ka.some((x) => kb.includes(x));
+          const proche =
+            !meme &&
+            ka.some((x) =>
+              kb.some(
+                (y) =>
+                  Math.min(x.length, y.length) >= 3 &&
+                  (x.startsWith(y) || y.startsWith(x)),
+              ),
+            );
+          return { b, meme, proche, bonCycle: b.cycle === vise };
+        })
+        .sort(
+          (x, y) =>
+            Number(y.meme) - Number(x.meme) ||
+            Number(y.proche) - Number(x.proche) ||
+            Number(y.bonCycle) - Number(x.bonCycle) ||
+            x.b.sigle.localeCompare(y.b.sigle, 'fr'),
+        );
+      const memes = candidates.filter((c) => c.meme);
+      const proposee =
+        memes.filter((c) => c.bonCycle).length === 1
+          ? memes.find((c) => c.bonCycle)!.b.id
+          : memes.length === 1
+            ? memes[0].b.id
+            : null;
+      return {
+        ...decrire(a),
+        departement: a.departementId
+          ? (dep.get(a.departementId) ?? null)
+          : null,
+        cycleVise: vise,
+        proposee,
+        candidates: candidates.map((c) => ({
+          ...decrire(c.b),
+          ressemblance: c.meme ? 'MEME_NOM' : c.proche ? 'PROCHE' : null,
+        })),
+      };
+    });
+  }
+
+  /**
+   * Fond l'inspection `id` dans `dansId` (même département) : ses écoles, ses agents, ses comptes,
+   * ses demandes (circuit compris) et tout ce qui la désigne passent à l'autre ; son nom reste
+   * reconnu (anciens noms) ; elle disparaît. `essai` : tout est fait puis annulé, pour les chiffres.
+   */
+  async fondreStructure(
+    u: UtilisateurConnecte,
+    id: number,
+    dansId: number,
+    essai: boolean,
+  ) {
+    if (id === dansId)
+      throw new BadRequestException('Choisissez une autre inspection.');
+    const [a, b] = await Promise.all([
+      this.structures.findOne({ where: { id } }),
+      this.structures.findOne({ where: { id: dansId } }),
+    ]);
+    if (!a || !b) throw new NotFoundException('Structure introuvable');
+    if (a.type !== 'INSPECTION' || b.type !== 'INSPECTION')
+      throw new BadRequestException(
+        'Seules deux inspections peuvent être fondues.',
+      );
+    if (a.departementId !== b.departementId)
+      throw new BadRequestException(
+        'Les deux inspections ne sont pas du même département.',
+      );
+    const LIBELLES: Record<string, string> = {
+      agent_recense: 'fiches du personnel',
+      structure: 'écoles et structures rattachées',
+      utilisateur: 'comptes',
+      demande_mutation: 'demandes de mutation',
+      demande_prestation: 'demandes de prestation',
+      alerte: 'alertes',
+      cadre_organique: 'postes du cadre organique',
+      emploi_du_temps: 'emplois du temps',
+      semaine_presence: 'semaines de présence',
+      constat_agent: 'constats du recensement (agents)',
+      constat_ecole: 'constats du recensement (écoles)',
+    };
+    const libelle = (t: string) => LIBELLES[t] ?? t.replace(/_/g, ' ');
+    const qr = this.structures.manager.connection.createQueryRunner();
+    await qr.connect();
+    await qr.startTransaction();
+    const compte = new Map<string, number>();
+    const ajouter = (t: string, n: number) =>
+      n && compte.set(t, (compte.get(t) ?? 0) + n);
+    const maj = async (sql: string, p: unknown[]) =>
+      ((await qr.query(sql, p)) as [unknown, number])[1] ?? 0;
+    try {
+      // Colonnes entières qui désignent une structure (structureId, structureOrigineId…)
+      const colonnes = (await qr.query(
+        `SELECT table_name, column_name, data_type FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND (column_name ~ '^structure[A-Za-z]*Id$' AND data_type = 'integer' AND table_name <> 'structure'
+              OR column_name = 'circuit' AND data_type = 'jsonb'
+              OR column_name = 'structures' AND data_type = 'jsonb'
+              OR column_name = 'agent' AND data_type = 'jsonb')`,
+      )) as { table_name: string; column_name: string; data_type: string }[];
+      ajouter(
+        'structure',
+        await maj(
+          `UPDATE structure SET "parentId" = $2 WHERE "parentId" = $1`,
+          [a.id, b.id],
+        ),
+      );
+      for (const c of colonnes) {
+        const t = `"${c.table_name}"`;
+        const k = `"${c.column_name}"`;
+        if (c.data_type === 'integer')
+          ajouter(
+            c.table_name,
+            await maj(`UPDATE ${t} SET ${k} = $2 WHERE ${k} = $1`, [
+              a.id,
+              b.id,
+            ]),
+          );
+        else if (c.column_name === 'circuit')
+          // Étapes du circuit : l'inspection fondue devient l'autre (visas et dates gardés)
+          ajouter(
+            c.table_name,
+            await maj(
+              `UPDATE ${t} SET ${k} = (
+                 SELECT jsonb_agg(CASE WHEN e->>'structureId' = $1::text
+                   THEN e || jsonb_build_object('structureId', $2::int, 'sigle', $3::text, 'nom', $4::text)
+                   ELSE e END ORDER BY o)
+                 FROM jsonb_array_elements(${k}) WITH ORDINALITY AS x(e, o))
+               WHERE jsonb_typeof(${k}) = 'array' AND ${k} @> jsonb_build_array(jsonb_build_object('structureId', $1::int))`,
+              [a.id, b.id, b.sigle, b.nom],
+            ),
+          );
+        else if (c.column_name === 'structures')
+          ajouter(
+            c.table_name,
+            await maj(
+              `UPDATE ${t} SET ${k} = (
+                 SELECT coalesce(jsonb_agg(DISTINCT CASE WHEN v = $1::text THEN $2::int ELSE v::int END), '[]'::jsonb)
+                 FROM jsonb_array_elements_text(${k}) AS v)
+               WHERE jsonb_typeof(${k}) = 'array' AND ${k} @> jsonb_build_array($1::int)`,
+              [a.id, b.id],
+            ),
+          );
+        else
+          // Fiche de l'agent recopiée dans la demande
+          ajouter(
+            c.table_name,
+            await maj(
+              `UPDATE ${t} SET ${k} = jsonb_set(${k}, '{structureId}', to_jsonb($2::int))
+               WHERE jsonb_typeof(${k}) = 'object' AND ${k}->>'structureId' = $1::text`,
+              [a.id, b.id],
+            ),
+          );
+      }
+      // L'autre garde le nom d'avant (fichiers, lieux de service écrits) et, s'il n'en a pas, le responsable
+      await qr.query(
+        `UPDATE structure SET
+           "anciensNoms" = (SELECT coalesce(jsonb_agg(DISTINCT n), '[]'::jsonb) FROM (
+               SELECT jsonb_array_elements_text(coalesce("anciensNoms", '[]'::jsonb)) AS n
+               UNION SELECT unnest(ARRAY[$2::text, $3::text])
+               UNION SELECT jsonb_array_elements_text($4::jsonb)) x
+             WHERE n IS NOT NULL AND n <> '' AND n <> structure.nom AND n <> structure.sigle),
+           "responsableId" = coalesce("responsableId", $5::int),
+           "responsableInterim" = CASE WHEN "responsableId" IS NULL AND $5::int IS NOT NULL THEN $6::boolean ELSE "responsableInterim" END
+         WHERE id = $1`,
+        [
+          b.id,
+          a.nom,
+          a.sigle,
+          JSON.stringify(a.anciensNoms ?? []),
+          a.responsableId,
+          a.responsableInterim,
+        ],
+      );
+      await qr.query(`DELETE FROM structure WHERE id = $1`, [a.id]);
+      if (essai) await qr.rollbackTransaction();
+      else await qr.commitTransaction();
+    } catch (e) {
+      await qr.rollbackTransaction();
+      const err = e as { code?: string; table?: string };
+      if (err.code === '23505')
+        throw new BadRequestException(
+          `Fusion impossible : les deux inspections ont chacune une ligne pour la même chose dans « ${libelle(err.table ?? '')} ». Supprimez celle de ${a.sigle}, puis recommencez.`,
+        );
+      throw e;
+    } finally {
+      await qr.release();
+    }
+    const deplaces = [...compte.entries()]
+      .map(([table, n]) => ({ table, libelle: libelle(table), n }))
+      .sort((x, y) => y.n - x.n);
+    if (!essai)
+      await this.journal.log(u, 'STRUCTURE_FONDUE', 'structure', String(b.id), {
+        fondue: { id: a.id, sigle: a.sigle, nom: a.nom },
+        dans: b.sigle,
+        deplaces: Object.fromEntries(compte),
+      });
+    return {
+      essai,
+      de: { id: a.id, sigle: a.sigle },
+      dans: { id: b.id, sigle: b.sigle },
+      deplaces,
+    };
+  }
+
+  /** Inspection sans jumelle : elle devient l'IEPA de son nom (cycle primaire, préfixe). */
+  async enIepa(u: UtilisateurConnecte, id: number) {
+    const a = await this.structures.findOne({ where: { id } });
+    if (!a || a.type !== 'INSPECTION')
+      throw new NotFoundException('Inspection introuvable');
+    if (a.cycle && a.cycle !== 'ALPHABETISATION')
+      throw new BadRequestException('Cette inspection a déjà un cycle.');
+    const r = prefixerInspection(a.sigle, 'PRIMAIRE', a.nom);
+    if (!r || 'conflit' in r)
+      throw new BadRequestException(
+        `${a.sigle} porte le préfixe d’un autre cycle : fondez-la dans l’inspection de ce cycle.`,
+      );
+    const [{ n }] = await this.structures.query<{ n: number }[]>(
+      `SELECT count(*)::int AS n FROM structure WHERE type = 'INSPECTION' AND id <> $1
+         AND "departementId" IS NOT DISTINCT FROM $2 AND upper(sigle) = upper($3)`,
+      [a.id, a.departementId, r.sigle],
+    );
+    if (n)
+      throw new BadRequestException(
+        `${r.sigle} existe déjà dans ce département : fondez plutôt ${a.sigle} dedans.`,
+      );
+    await this.structures.update(a.id, {
+      cycle: 'PRIMAIRE',
+      sigle: r.sigle,
+      nom: r.nom,
+    });
+    await this.journal.log(u, 'INSPECTION_EN_IEPA', 'structure', String(a.id), {
+      avant: a.sigle,
+      apres: r.sigle,
+      cycleAvant: a.cycle,
+    });
+    return { id: a.id, sigle: r.sigle, nom: r.nom };
   }
 
   /* ------------------------------- Catalogue ------------------------------- */
@@ -1009,9 +1330,13 @@ export class CircuitService implements OnModuleInit {
         // seulement (DG, 01/12/2026). Un agent d'un service ou d'un bureau monte donc à sa direction.
         if (
           decideur === 'LIEU_SERVICE' &&
-          !['SERVICE', 'SERVICE_DGRHAS', 'BUREAU', 'BUREAU_DGRHAS'].includes(
-            s.type,
-          )
+          ![
+            'SERVICE',
+            'SERVICE_DGRHAS',
+            'SERVICE_DEPARTEMENTAL',
+            'BUREAU',
+            'BUREAU_DGRHAS',
+          ].includes(s.type)
         )
           break;
         s = s.parentId

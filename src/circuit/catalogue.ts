@@ -1341,6 +1341,18 @@ export const TYPES_STRUCTURE: Record<
     responsable: 'Directeur départemental',
     perimetre: 'DEPARTEMENTAL',
   },
+  /**
+   * Service d'une DDEPPSA (DG, 04/12/2026) : ce n'est pas un service central. Son chef s'appelle
+   * chef de service, mais le directeur départemental n'a que rang de chef de service au niveau
+   * national ; il n'y a pas de vrai chef de bureau sous lui (ses agents sont des collaborateurs).
+   */
+  SERVICE_DEPARTEMENTAL: {
+    libelle: 'Service départemental',
+    externe: true,
+    niveau: 5,
+    responsable: 'Chef de service départemental',
+    perimetre: 'DEPARTEMENTAL',
+  },
   BUREAU: {
     libelle: 'Bureau',
     externe: true,
@@ -1401,6 +1413,7 @@ const PRESEANCE: Record<string, number> = {
   INSPECTION: 4.6,
   SERVICE: 5,
   SERVICE_DGRHAS: 5,
+  SERVICE_DEPARTEMENTAL: 5,
   BUREAU: 6,
   BUREAU_DGRHAS: 6,
   ETABLISSEMENT: 9,
@@ -1451,6 +1464,15 @@ export const PREFIXES_INSPECTION: Record<
 const TOUTES_VARIANTES = Object.values(PREFIXES_INSPECTION).flatMap(
   (p) => p.variantes,
 );
+
+/** Cycle dont le nom porte le préfixe (« ICEG Bouenza 1 » → COLLEGE) ; null sans préfixe connu. */
+export function cycleDuPrefixe(t: string) {
+  const mot = /^([A-Za-z]+)\b/.exec(sansMotInspection(t))?.[1].toUpperCase();
+  const trouve = Object.entries(PREFIXES_INSPECTION).find(
+    ([, r]) => !!mot && r.variantes.includes(mot),
+  );
+  return trouve?.[0] ?? null;
+}
 
 /** « INSPECTION DE NGOYO » → « NGOYO » ; « Inspection Ewo » → « Ewo ». */
 const sansMotInspection = (t: string) =>

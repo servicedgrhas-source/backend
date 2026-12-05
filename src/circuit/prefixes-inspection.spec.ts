@@ -1,4 +1,8 @@
-import { nomPropreInspection, prefixerInspection } from './catalogue';
+import {
+  cycleDuPrefixe,
+  nomPropreInspection,
+  prefixerInspection,
+} from './catalogue';
 
 describe('Préfixe du cycle devant le nom des inspections (DG, 26/10/2026)', () => {
   it('primaire : IEPA, et l’ancien « IEP » est remplacé', () => {
@@ -101,5 +105,13 @@ describe('Préfixe du cycle devant le nom des inspections (DG, 26/10/2026)', () 
       'Boko-Songho 10',
     );
     expect(nomPropreInspection('ILZ 8')).toBeNull();
+  });
+
+  it('reconnaît le cycle d’après le préfixe', () => {
+    expect(cycleDuPrefixe('ICEG Bouenza 1')).toBe('COLLEGE');
+    expect(cycleDuPrefixe('Inspection IEP Ouenzé')).toBe('PRIMAIRE');
+    expect(cycleDuPrefixe('IDP Nkéni-Alima')).toBe('PRESCOLAIRE');
+    expect(cycleDuPrefixe('Abala')).toBeNull();
+    expect(cycleDuPrefixe('IPENDJA')).toBeNull();
   });
 });

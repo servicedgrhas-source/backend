@@ -177,7 +177,7 @@ export class DashboardController {
              'sansCycle', count(*) FILTER (WHERE type IN ('INSPECTION', 'ETABLISSEMENT') AND cycle IS NULL),
              'ecolesSansInspection', count(*) FILTER (WHERE type = 'ETABLISSEMENT' AND "parentId" IS NULL),
              'sansSuperieure', count(*) FILTER (WHERE "parentId" IS NULL AND type IN
-               ('INSPECTION', 'DIRECTION_CENTRALE', 'SERVICE', 'BUREAU', 'DIRECTION_DGRHAS', 'SERVICE_DGRHAS', 'BUREAU_DGRHAS')))
+               ('INSPECTION', 'DIRECTION_CENTRALE', 'SERVICE', 'SERVICE_DEPARTEMENTAL', 'BUREAU', 'DIRECTION_DGRHAS', 'SERVICE_DGRHAS', 'BUREAU_DGRHAS')))
              FROM structure WHERE actif) AS structures,
           -- Tableau de bord du DG (01/12/2026) : établissements par cycle, structures par type
           (SELECT coalesce(json_object_agg(c, n), '{}') FROM (
@@ -190,6 +190,8 @@ export class DashboardController {
                       WHEN type = 'ETABLISSEMENT' THEN 'ECOLES'
                       WHEN type = 'INSPECTION' THEN 'INSPECTIONS'
                       WHEN type = 'DDEPPSA' THEN 'DDEPPSA'
+                      -- (DG, 04/12/2026 : services centraux, puis services départementaux)
+                      WHEN type = 'SERVICE_DEPARTEMENTAL' THEN 'SERVICES_DEPARTEMENTAUX'
                       WHEN type IN ('SERVICE', 'SERVICE_DGRHAS') THEN 'SERVICES'
                       WHEN type IN ('BUREAU', 'BUREAU_DGRHAS') THEN 'BUREAUX'
                       -- (DG, 02/12/2026 : directions générales, centrales et cabinet chacun sur sa ligne)

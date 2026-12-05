@@ -497,6 +497,7 @@ export class AssistantService {
   ) {
     const v = d.valeurs;
     const type = `CASE WHEN s.type = 'INSPECTION' THEN 'INSPECTIONS' WHEN s.type = 'DDEPPSA' THEN 'DDEPPSA'
+      WHEN s.type = 'SERVICE_DEPARTEMENTAL' THEN 'SERVICES_DEPARTEMENTAUX'
       WHEN s.type IN ('SERVICE', 'SERVICE_DGRHAS') THEN 'SERVICES'
       WHEN s.type IN ('BUREAU', 'BUREAU_DGRHAS') THEN 'BUREAUX' ELSE 'DIRECTIONS' END`;
     const conds: string[] = [];

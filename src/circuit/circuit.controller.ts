@@ -223,6 +223,41 @@ export class CircuitController {
     return this.service.prefixerInspections(u, essai !== '0');
   }
 
+  /** Inspections sans cycle ou de l'alphabétisation, avec l'inspection où les fondre (DG, 04/12/2026). */
+  @Roles('DG')
+  @Get('structures/inspections/a-fondre')
+  inspectionsAFondre() {
+    return this.service.inspectionsAFondre();
+  }
+
+  /** Fond une inspection dans une autre du même département : essai d'abord (chiffres seulement). */
+  @Roles('DG')
+  @Post('structures/:id/fondre')
+  fondre(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { dansId?: number; essai?: boolean },
+  ) {
+    if (!Number.isInteger(body?.dansId))
+      throw new BadRequestException('Inspection de destination attendue.');
+    return this.service.fondreStructure(
+      u,
+      id,
+      body.dansId!,
+      body.essai !== false,
+    );
+  }
+
+  /** Inspection sans jumelle : elle devient l'IEPA de son nom. */
+  @Roles('DG')
+  @Post('structures/:id/en-iepa')
+  enIepa(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.service.enIepa(u, id);
+  }
+
   @Roles('DG')
   @Post('structures/:id/deplacer')
   deplacer(
