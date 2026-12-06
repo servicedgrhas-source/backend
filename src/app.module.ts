@@ -143,6 +143,7 @@ import { RecommandationsController } from './recommandations/recommandations.con
 import { RecommandationsService } from './recommandations/recommandations.service';
 import { ReferentielsController } from './referentiels/referentiels.controller';
 import { ReferentielsService } from './referentiels/referentiels.service';
+import { FonctionsDesactiveesController } from './fonctions-desactivees.controller';
 
 @Module({
   imports: [
@@ -164,6 +165,7 @@ import { ReferentielsService } from './referentiels/referentiels.service';
     }),
   ],
   controllers: [
+    FonctionsDesactiveesController,
     SecuriteController,
     SauvegardeController,
     DemandesController,

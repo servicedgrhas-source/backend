@@ -29,6 +29,7 @@ import {
 import { parametresDeLaRoute } from '../securite/route';
 import { compteSignale, SecuriteService } from '../securite/securite.service';
 import { effacerAppareil, SessionService } from './session.service';
+import { fonctionDesactiveeDe } from '../fonctions-desactivees';
 
 /** Paramètre où le DG range les droits par rubrique (Administration › Droits). */
 export const CLE_DROITS = 'DROITS_RUBRIQUES';
@@ -283,6 +284,12 @@ export class AuthGuard implements CanActivate {
       )
     )
       throw compteSignale();
+    // Fonctions désactivées (DG, 05/12/2026) : gardées dans le code, fermées pour tout le monde
+    const desactivee = fonctionDesactiveeDe(adresse);
+    if (desactivee)
+      throw new ForbiddenException(
+        `« ${desactivee.libelle} » est désactivé (Administration › Fonctions désactivées).`,
+      );
     // La page des comptes signalés n'existe pas pour les autres comptes : « introuvable » ordinaire,
     // et des points (l'interface ne la leur montre jamais)
     if (

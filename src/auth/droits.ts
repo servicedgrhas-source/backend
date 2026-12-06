@@ -204,6 +204,8 @@ export const RUBRIQUES_API: Record<string, string[]> = {
   '/administration/menu': ['menu/configuration'],
   '/journal': ['journal'],
   '/administration/securite': ['securite'],
+  // Écrans désactivés, gardés dans le code (DG, 05/12/2026)
+  '/administration/fonctions-desactivees': ['fonctions-desactivees'],
 };
 
 /** Ce que l'on ne peut jamais fermer : la page des droits elle-même. */
