@@ -144,6 +144,11 @@ import { RecommandationsService } from './recommandations/recommandations.servic
 import { ReferentielsController } from './referentiels/referentiels.controller';
 import { ReferentielsService } from './referentiels/referentiels.service';
 import { FonctionsDesactiveesController } from './fonctions-desactivees.controller';
+import {
+  PortailContenuController,
+  PortailContenuPublicController,
+  PortailContenuService,
+} from './portail-contenu/portail-contenu.controller';
 
 @Module({
   imports: [
@@ -166,6 +171,8 @@ import { FonctionsDesactiveesController } from './fonctions-desactivees.controll
   ],
   controllers: [
     FonctionsDesactiveesController,
+    PortailContenuPublicController,
+    PortailContenuController,
     SecuriteController,
     SauvegardeController,
     DemandesController,
@@ -218,6 +225,7 @@ import { FonctionsDesactiveesController } from './fonctions-desactivees.controll
     ReferentielsController,
   ],
   providers: [
+    PortailContenuService,
     { provide: APP_GUARD, useClass: AuthGuard },
     SecuriteService,
     SessionService,
