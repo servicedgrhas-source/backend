@@ -146,6 +146,10 @@ import { ReferentielsController } from './referentiels/referentiels.controller';
 import { ReferentielsService } from './referentiels/referentiels.service';
 import { FonctionsDesactiveesController } from './fonctions-desactivees.controller';
 import {
+  ComptesEssaiController,
+  ComptesEssaiService,
+} from './auth/comptes-essai';
+import {
   PortailContenuController,
   PortailContenuPublicController,
   PortailContenuService,
@@ -172,6 +176,7 @@ import {
   ],
   controllers: [
     FonctionsDesactiveesController,
+    ComptesEssaiController,
     PortailContenuPublicController,
     PortailContenuController,
     SecuriteController,
@@ -227,6 +232,7 @@ import {
   ],
   providers: [
     PortailContenuService,
+    ComptesEssaiService,
     ListeOfficielleService,
     { provide: APP_GUARD, useClass: AuthGuard },
     SecuriteService,

@@ -1236,9 +1236,15 @@ export class RepartitionEnrolement {
   @Index('IDX_repartition_enrolement_campagne', { unique: true })
   @Column({ type: 'int' })
   campagneId: number;
-  /** Critère croisé avec le département : CYCLE, DIPLOME, SPECIALITE ou AUCUN. */
+  /**
+   * Critère croisé avec le département : CYCLE (et la matière au collège et au lycée, 07/12/2026),
+   * DIPLOME ou AUCUN. SPECIALITE n'est plus proposé (il mêlait collège et lycée) : lu comme CYCLE.
+   */
   @Column({ default: 'CYCLE' }) critere: string;
-  /** Places : « CYCLE|3|Primaire » → 10 (une grille par critère, gardée quand on change). */
+  /**
+   * Places : « CYCLE|3|Primaire » → 10, « CYCLE|2|Collège · Français » → 9 (une grille par critère,
+   * gardée quand on change).
+   */
   @Column({ type: 'jsonb', default: () => "'{}'" }) quotas: Record<
     string,
     number
@@ -1252,6 +1258,12 @@ export class RepartitionEnrolement {
   @UpdateDateColumn() modifieLe: Date;
   @Column({ type: 'varchar', nullable: true }) valideePar: string | null;
   @Column({ type: 'timestamptz', nullable: true }) valideeLe: Date | null;
+  /**
+   * Origines privilégiées (07/12/2026) : les groupes d'origines (clé de regroupement) dont les
+   * candidats passent en tête dans les cases et sont proposés en premier.
+   */
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  originesPrivilegiees: string[];
 }
 
 /** Membre de la commission d'une campagne d'enrôlement, avec ses places. */

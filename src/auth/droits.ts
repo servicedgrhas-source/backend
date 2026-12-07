@@ -206,6 +206,7 @@ export const RUBRIQUES_API: Record<string, string[]> = {
   '/administration/securite': ['securite'],
   // Écrans désactivés, gardés dans le code (DG, 05/12/2026)
   '/administration/fonctions-desactivees': ['fonctions-desactivees'],
+  '/administration/comptes-essai': ['comptes-essai'],
   // Contenu du site public (DG, 05/12/2026)
   '/administration/portail': ['portail-contenu'],
 };

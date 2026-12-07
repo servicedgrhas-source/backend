@@ -2,8 +2,10 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   NotFoundException,
+  Param,
   ParseIntPipe,
   Post,
   Put,
@@ -21,6 +23,7 @@ import {
 } from '../auth/auth';
 import { JournalService } from '../core/core.service';
 import { CampagneEnrolement, Enrole } from '../entities';
+import { voitOrigine } from './origines-enrolement.service';
 import { RepartitionService } from './repartition.service';
 
 /**
@@ -100,25 +103,76 @@ export class RepartitionController {
   @Roles(...ROLES_TRAITEMENT)
   @Get('repartition')
   grille(
+    @Utilisateur() u: UtilisateurConnecte,
     @Query('campagne', ParseIntPipe) campagne: number,
     @Query('critere') critere?: string,
   ) {
-    return this.service.grille(campagne, critere);
+    return this.service.grille(campagne, critere, u);
   }
 
   @Roles(...ROLES_TRAITEMENT)
   @Get('repartition/case')
   candidatsCase(
+    @Utilisateur() u: UtilisateurConnecte,
     @Query('campagne', ParseIntPipe) campagne: number,
     @Query('departement', ParseIntPipe) departement: number,
     @Query('valeur') valeur: string,
-    @Query('tous') tous?: string,
   ) {
-    return this.service.candidatsCase(
-      campagne,
-      departement,
-      valeur ?? '',
-      tous === '1',
+    return this.service.candidatsCase(campagne, departement, valeur ?? '', u);
+  }
+
+  /** Les origines des candidats et celles que la commission privilégie (DGRHAS seulement). */
+  @Roles(...ROLES_TRAITEMENT)
+  @Get('repartition/origines')
+  origines(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Query('campagne', ParseIntPipe) campagne: number,
+  ) {
+    if (!voitOrigine(u))
+      throw new ForbiddenException(
+        'L’origine des dossiers est réservée à la DGRHAS.',
+      );
+    return this.service.origines(campagne);
+  }
+
+  @Roles(...ROLES_TRAITEMENT)
+  @Put('repartition/origines')
+  privilegier(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Body() corps: { campagne: number; origines: string[] },
+  ) {
+    if (!voitOrigine(u))
+      throw new ForbiddenException(
+        'L’origine des dossiers est réservée à la DGRHAS.',
+      );
+    return this.service.privilegier(
+      u,
+      Number(corps?.campagne),
+      corps?.origines ?? [],
+    );
+  }
+
+  /* ------------- La fiche de répartition, depuis la fenêtre de la campagne ------------- */
+
+  @Roles(...ROLES_TRAITEMENT)
+  @Get('campagnes/:id/fiche-repartition')
+  ficheCampagne(@Param('id', ParseIntPipe) id: number) {
+    return this.service.ficheCampagne(id);
+  }
+
+  @Roles('DG')
+  @Put('campagnes/:id/fiche-repartition')
+  fixerPlacesFiche(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() corps: { departement: number; valeur: string; places: number },
+  ) {
+    return this.service.fixerPlacesFiche(
+      u,
+      id,
+      Number(corps?.departement),
+      String(corps?.valeur ?? ''),
+      Number(corps?.places),
     );
   }
 
@@ -190,10 +244,11 @@ export class RepartitionController {
   @Roles(...ROLES_TRAITEMENT)
   @Get('repartition/excel')
   async excel(
+    @Utilisateur() u: UtilisateurConnecte,
     @Query('campagne', ParseIntPipe) campagne: number,
     @Res() res: Response,
   ) {
-    const { nom, contenu } = await this.service.excel(campagne);
+    const { nom, contenu } = await this.service.excel(campagne, u);
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

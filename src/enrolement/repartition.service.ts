@@ -7,7 +7,6 @@ import { InjectRepository } from '@nestjs/typeorm';
 import ExcelJS from 'exceljs';
 import { In, IsNull, Repository } from 'typeorm';
 import type { UtilisateurConnecte } from '../auth/auth';
-import { specialiteStat } from '../common/referentiels';
 import { JournalService } from '../core/core.service';
 import {
   CampagneEnrolement,
@@ -16,18 +15,40 @@ import {
   RepartitionEnrolement,
 } from '../entities';
 import { CYCLES_ENROLEMENT } from './enrolement.service';
+import {
+  OriginesEnrolementService,
+  voitOrigine,
+} from './origines-enrolement.service';
+import { ConfigEnrolementService } from './configuration';
+import { feuilleFiche } from './fiche-repartition-excel';
+import {
+  AUTRES_MATIERES,
+  FICHE_REPARTITION,
+  type GroupeFicheModele,
+  type LigneFicheModele,
+  PASSES_PROPOSITION,
+  aMatiere,
+  comparerCandidats,
+  decouperValeur,
+  groupeDeValeur,
+  nomCourtDepartement,
+  ordrePromotion,
+  rangDuChoix,
+  valeurCycleMatiere,
+} from './repartition-regles';
 
 /**
  * Répartition des retenus par département (commission, réunion DG du 06/11/2026). « On fixe les
  * quotas par département, puis on dit quel nom dans quel département, sur un brouillon. » Le critère
- * croisé avec le département est libre : cycle, diplôme, spécialité, ou aucun. Les candidats sont les
- * retenus qui ne sont pas encore dans une note. Rien ne change dans la base avant la validation du DG.
+ * croisé avec le département : le cycle (et, au collège et au lycée, la matière enseignée, DG
+ * 07/12/2026), le diplôme, ou aucun. Les candidats sont les retenus qui ne sont pas encore dans une
+ * note ; leur origine (qui a transmis le dossier) se voit, et la commission peut privilégier des
+ * origines. Rien ne change dans la base avant la validation du DG.
  */
 
 export const CRITERES_REPARTITION: Record<string, string> = {
-  CYCLE: 'Cycle',
+  CYCLE: 'Cycle et spécialité',
   DIPLOME: 'Diplôme',
-  SPECIALITE: 'Spécialité',
   AUCUN: 'Sans autre critère',
 };
 
@@ -41,6 +62,20 @@ const DIPLOMES: Record<string, string> = {
   AUTRE: 'Autre',
 };
 
+/** Une case de la grille : places fixées, placés dans le brouillon, ceux qui ont demandé. */
+export interface Case {
+  valeur: string;
+  quota: number;
+  places: number;
+  demandeurs: number;
+  premierChoix: number;
+}
+
+const ordreCycle = (v: string) => {
+  const i = (CYCLES_ENROLEMENT as readonly string[]).indexOf(v);
+  return i < 0 ? 99 : i;
+};
+
 @Injectable()
 export class RepartitionService {
   constructor(
@@ -52,6 +87,8 @@ export class RepartitionService {
     @InjectRepository(Departement)
     private readonly deps: Repository<Departement>,
     private readonly journal: JournalService,
+    private readonly originesService: OriginesEnrolementService,
+    private readonly config: ConfigEnrolementService,
   ) {}
 
   private async charger(campagneId: number) {
@@ -62,6 +99,9 @@ export class RepartitionService {
       r = await this.repartitions.save(
         this.repartitions.create({ campagneId, critere: 'CYCLE' }),
       );
+    // « Spécialité » n'est plus proposé (07/12/2026) : il mêlait collège et lycée
+    if (!CRITERES_REPARTITION[r.critere]) r.critere = 'CYCLE';
+    r.originesPrivilegiees ??= [];
     return { c, r };
   }
 
@@ -73,11 +113,10 @@ export class RepartitionService {
     });
   }
 
-  /** La valeur d'un candidat pour le critère (la colonne de la grille). */
+  /** La valeur d'un candidat pour le critère (la case de la grille). */
   private valeur(critere: string, e: Enrole) {
-    if (critere === 'CYCLE') return e.cycle ?? 'Sans cycle';
+    if (critere === 'CYCLE') return valeurCycleMatiere(e.cycle, e.specialite);
     if (critere === 'DIPLOME') return DIPLOMES[e.diplome] ?? e.diplome;
-    if (critere === 'SPECIALITE') return specialiteStat(e.specialite);
     return 'Tous';
   }
 
@@ -85,36 +124,45 @@ export class RepartitionService {
     return `${critere}|${depId}|${valeur}`;
   }
 
-  /**
-   * La grille : départements × valeurs du critère ; chaque case dit les places fixées, les candidats
-   * placés dans le brouillon, et ceux qui ont demandé ce département (1er, 2e ou 3e choix).
-   */
-  async grille(campagneId: number, critere?: string) {
-    const { c, r } = await this.charger(campagneId);
-    const crit = critere && CRITERES_REPARTITION[critere] ? critere : r.critere;
-    if (crit !== r.critere) {
-      r.critere = crit;
-      await this.repartitions.update(r.id, { critere: crit });
+  /** Les places d'un critère : « dép|valeur » → nombre (les places d'un cycle entier au collège ou au lycée, d'avant les matières, sont ignorées). */
+  private quotasDe(critere: string, r: RepartitionEnrolement) {
+    const quotas = new Map<string, number>();
+    for (const [k, n] of Object.entries(r.quotas ?? {})) {
+      const [crit, dep, ...reste] = k.split('|');
+      if (crit !== critere || !n) continue;
+      const v = reste.join('|');
+      if (critere === 'CYCLE') {
+        const { cycle, matiere } = decouperValeur(v);
+        if (aMatiere(cycle) && !matiere) continue;
+      }
+      quotas.set(`${dep}|${v}`, n);
     }
-    const liste = await this.candidats(campagneId);
-    const deps = await this.deps.find({ order: { ordre: 'ASC' } });
-    // Un seul passage sur les candidats : la valeur du critère de chacun est calculée une fois
-    // (la spécialité demande un travail sur le texte), puis les compteurs de chaque case
+    return quotas;
+  }
+
+  /** Origine regroupée de chaque candidat, et ceux des origines privilégiées. */
+  private async originesDe(campagneId: number, r: RepartitionEnrolement) {
+    const parEnrole = await this.originesService.libellesParEnrole(campagneId);
+    const privilegiees = new Set(r.originesPrivilegiees ?? []);
+    const privilegie = (id: string) => {
+      const o = parEnrole.get(id);
+      return !!o && privilegiees.has(o.cle);
+    };
+    return { parEnrole, privilegie };
+  }
+
+  /**
+   * Les compteurs d'un critère, en un seul passage sur les candidats : pour chaque département et
+   * chaque valeur, les places fixées, les placés, ceux qui ont demandé (et en 1er choix).
+   */
+  private compter(critere: string, liste: Enrole[], r: RepartitionEnrolement) {
     const valeurDe = new Map(
-      liste.map((e) => [e.id, this.valeur(crit, e)] as const),
+      liste.map((e) => [e.id, this.valeur(critere, e)] as const),
     );
-    const ordre =
-      crit === 'CYCLE'
-        ? (v: string) => {
-            const i = (CYCLES_ENROLEMENT as readonly string[]).indexOf(v);
-            return i < 0 ? 99 : i;
-          }
-        : () => 0;
-    const colonnes = [...new Set(valeurDe.values())].sort(
-      (a, b) => ordre(a) - ordre(b) || a.localeCompare(b, 'fr'),
-    );
-    type Compte = { places: number; demandeurs: number; premierChoix: number };
-    const compte = new Map<string, Compte>();
+    const compte = new Map<
+      string,
+      { places: number; demandeurs: number; premierChoix: number }
+    >();
     const parValeur = new Map<string, { candidats: number; places: number }>();
     const plus = (k: string) => {
       let x = compte.get(k);
@@ -140,28 +188,185 @@ export class RepartitionService {
         if (i === 0 && e.departementsSouhaites?.[0] === d) x.premierChoix++;
       }
     }
+    const quotas = this.quotasDe(critere, r);
+    const valeurs = new Set<string>([
+      ...valeurDe.values(),
+      ...[...quotas.keys()].map((k) => k.slice(k.indexOf('|') + 1)),
+    ]);
+    /** La case d'un département pour une ou plusieurs valeurs (un cycle = la somme de ses matières). */
+    const caseDe = (depId: number, vs: string[], affichee: string): Case => {
+      const c: Case = {
+        valeur: affichee,
+        quota: 0,
+        places: 0,
+        demandeurs: 0,
+        premierChoix: 0,
+      };
+      for (const v of vs) {
+        c.quota += quotas.get(`${depId}|${v}`) ?? 0;
+        const x = compte.get(`${depId}|${v}`);
+        if (!x) continue;
+        c.places += x.places;
+        c.demandeurs += x.demandeurs;
+        c.premierChoix += x.premierChoix;
+      }
+      return c;
+    };
+    const totalDe = (vs: string[], deps: Departement[]) => ({
+      candidats: vs.reduce((t, v) => t + (parValeur.get(v)?.candidats ?? 0), 0),
+      places: vs.reduce((t, v) => t + (parValeur.get(v)?.places ?? 0), 0),
+      quota: vs.reduce(
+        (t, v) =>
+          t + deps.reduce((s, d) => s + (quotas.get(`${d.id}|${v}`) ?? 0), 0),
+        0,
+      ),
+    });
+    return { valeurDe, valeurs, caseDe, totalDe, parValeur };
+  }
+
+  /** La bourse mensuelle d'une ligne de la fiche (DEMA : sa catégorie, sinon celle du collège). */
+  private taux(c: CampagneEnrolement, cycle: string) {
+    const parCycle = (cy: string) =>
+      c.montantsParCycle?.[cy] ||
+      this.config.categorieDepuisTexte(cy)?.bourse ||
+      0;
+    if (cycle === 'DEMA')
+      return (
+        this.config.categorieDepuisTexte('DEMA')?.bourse || parCycle('Collège')
+      );
+    return parCycle(cycle);
+  }
+
+  /**
+   * La fiche de répartition, comme celle du chef (« Fiche relative à la répartition des volontaires
+   * de l'enseignement à recruter et incidence mensuelle », 07/12/2026) : une ligne par cycle et
+   * spécialité, une colonne par département, puis l'effectif total, le taux de bourse, les montants
+   * mensuel et annuel, et les reçus (dossiers retenus à répartir). Un total par groupe et en bas.
+   */
+  private construireFiche(
+    c: CampagneEnrolement,
+    calcul: ReturnType<RepartitionService['compter']>,
+    deps: Departement[],
+  ) {
+    const prevues = new Set(
+      FICHE_REPARTITION.flatMap((g) => g.lignes.map((l) => l.valeur)),
+    );
+    const extras = [...calcul.valeurs].filter((v) => !prevues.has(v));
+    const modeles: GroupeFicheModele[] = [
+      ...FICHE_REPARTITION,
+      { code: 'AUTRES', total: 'Total des autres', lignes: [] },
+    ];
+    type Ligne = ReturnType<typeof ligneDe>;
+    const ligneDe = (m: LigneFicheModele) => {
+      const t = calcul.totalDe([m.valeur], deps);
+      const taux = this.taux(
+        c,
+        m.cycle === 'DEMA' ? 'DEMA' : decouperValeur(m.valeur).cycle,
+      );
+      return {
+        ...m,
+        taux,
+        recus: t.candidats,
+        effectif: t.quota,
+        places: t.places,
+        montantMensuel: t.quota * taux,
+        montantAnnuel: t.quota * taux * 12,
+        cases: deps.map((d) => {
+          const x = calcul.caseDe(d.id, [m.valeur], m.valeur);
+          return {
+            quota: x.quota,
+            places: x.places,
+            demandeurs: x.demandeurs,
+            premierChoix: x.premierChoix,
+          };
+        }),
+      };
+    };
+    const sommer = (lignes: Ligne[]) => ({
+      parDepartement: deps.map((_, i) =>
+        lignes.reduce((s, l) => s + l.cases[i].quota, 0),
+      ),
+      placesParDepartement: deps.map((_, i) =>
+        lignes.reduce((s, l) => s + l.cases[i].places, 0),
+      ),
+      effectif: lignes.reduce((s, l) => s + l.effectif, 0),
+      places: lignes.reduce((s, l) => s + l.places, 0),
+      montantMensuel: lignes.reduce((s, l) => s + l.montantMensuel, 0),
+      montantAnnuel: lignes.reduce((s, l) => s + l.montantAnnuel, 0),
+      recus: lignes.reduce((s, l) => s + l.recus, 0),
+    });
+    const groupes = modeles
+      .map((g) => {
+        const ajoutees = extras
+          .filter((v) => groupeDeValeur(v) === g.code)
+          .map((v) => {
+            const { cycle, matiere } = decouperValeur(v);
+            return { valeur: v, cycle, specialite: matiere ?? cycle };
+          })
+          .sort(
+            (a, b) =>
+              Number(a.specialite === AUTRES_MATIERES) -
+                Number(b.specialite === AUTRES_MATIERES) ||
+              (calcul.parValeur.get(b.valeur)?.candidats ?? 0) -
+                (calcul.parValeur.get(a.valeur)?.candidats ?? 0),
+          );
+        const lignes = [...g.lignes, ...ajoutees].map(ligneDe);
+        return { code: g.code, total: g.total, lignes, somme: sommer(lignes) };
+      })
+      .filter((g) => g.code !== 'AUTRES' || g.lignes.length);
+    const general = sommer(groupes.flatMap((g) => g.lignes));
+    return {
+      volontaires: c.quota || general.effectif,
+      anneeScolaire: c.anneeScolaire,
+      departements: deps.map((d) => ({
+        id: d.id,
+        nom: d.nom,
+        court: nomCourtDepartement(d.nom),
+      })),
+      groupes,
+      general,
+    };
+  }
+
+  /**
+   * La grille : départements × valeurs du critère ; chaque case dit les places fixées, les candidats
+   * placés dans le brouillon, et ceux qui ont demandé ce département (1er, 2e ou 3e choix). Avec le
+   * cycle, la case du collège et du lycée est la somme de leurs matières, détaillées à part.
+   */
+  async grille(
+    campagneId: number,
+    critere: string | undefined,
+    u: UtilisateurConnecte,
+  ) {
+    const { c, r } = await this.charger(campagneId);
+    const crit = critere && CRITERES_REPARTITION[critere] ? critere : r.critere;
+    if (crit !== r.critere) {
+      r.critere = crit;
+      await this.repartitions.update(r.id, { critere: crit });
+    }
+    const liste = await this.candidats(campagneId);
+    const deps = await this.deps.find({ order: { ordre: 'ASC' } });
+    const calcul = this.compter(crit, liste, r);
+    const colonneDe = (v: string) =>
+      crit === 'CYCLE' ? decouperValeur(v).cycle : v;
+    const parColonne = new Map<string, string[]>();
+    for (const v of calcul.valeurs)
+      parColonne.set(colonneDe(v), [
+        ...(parColonne.get(colonneDe(v)) ?? []),
+        v,
+      ]);
+    const colonnes = [...parColonne.keys()].sort(
+      (a, b) =>
+        (crit === 'CYCLE' ? ordreCycle(a) - ordreCycle(b) : 0) ||
+        a.localeCompare(b, 'fr'),
+    );
     const grille = deps.map((d) => ({
       departementId: d.id,
       departement: d.nom,
-      cases: colonnes.map((v) => {
-        const x = compte.get(`${d.id}|${v}`);
-        return {
-          valeur: v,
-          quota: r.quotas[this.cle(crit, d.id, v)] ?? 0,
-          places: x?.places ?? 0,
-          demandeurs: x?.demandeurs ?? 0,
-          premierChoix: x?.premierChoix ?? 0,
-        };
-      }),
-    }));
-    const parColonne = colonnes.map((v) => ({
-      valeur: v,
-      candidats: parValeur.get(v)?.candidats ?? 0,
-      places: parValeur.get(v)?.places ?? 0,
-      quota: deps.reduce(
-        (t, d) => t + (r.quotas[this.cle(crit, d.id, v)] ?? 0),
-        0,
-      ),
+      cases: colonnes.map((col) => ({
+        ...calcul.caseDe(d.id, parColonne.get(col)!, col),
+        parMatiere: crit === 'CYCLE' && aMatiere(col),
+      })),
     }));
     const places = liste.filter((e) => r.placements[e.id]).length;
     return {
@@ -170,11 +375,17 @@ export class RepartitionService {
       criteres: CRITERES_REPARTITION,
       colonnes,
       grille,
-      parColonne,
+      parColonne: colonnes.map((col) => ({
+        valeur: col,
+        ...calcul.totalDe(parColonne.get(col)!, deps),
+      })),
+      fiche: crit === 'CYCLE' ? this.construireFiche(c, calcul, deps) : null,
       candidats: liste.length,
       places,
       nonPlaces: liste.length - places,
       dejaUnDepartement: liste.filter((e) => e.departementRetenuId).length,
+      voitOrigine: voitOrigine(u),
+      originesPrivilegiees: voitOrigine(u) ? r.originesPrivilegiees.length : 0,
       modifiePar: r.modifiePar,
       modifieLe: r.modifieLe,
       valideePar: r.valideePar,
@@ -182,28 +393,35 @@ export class RepartitionService {
     };
   }
 
-  /** Les candidats d'une case : ceux du critère qui ont demandé ce département, puis les autres. */
+  /**
+   * La fiche de répartition pour la fenêtre de la campagne (DG, 07/12/2026 : « on peut aussi donner
+   * le nombre de places pour une matière pour un département, pour qu'on le voie quand on fera la
+   * répartition »). Mêmes places que la répartition.
+   */
+  async ficheCampagne(campagneId: number) {
+    const { c, r } = await this.charger(campagneId);
+    const liste = await this.candidats(campagneId);
+    const deps = await this.deps.find({ order: { ordre: 'ASC' } });
+    return this.construireFiche(c, this.compter('CYCLE', liste, r), deps);
+  }
+
+  /** Les candidats d'une case : tous ceux de la valeur, ceux qui ont demandé ce département d'abord. */
   async candidatsCase(
     campagneId: number,
     departementId: number,
     valeur: string,
-    tous = false,
+    u: UtilisateurConnecte,
   ) {
     const { r } = await this.charger(campagneId);
     const deps = new Map(
       (await this.deps.find()).map((d) => [d.id, d.nom] as const),
     );
+    const avecOrigine = voitOrigine(u);
+    const { parEnrole, privilegie } = await this.originesDe(campagneId, r);
     const liste = (await this.candidats(campagneId)).filter(
       (e) => this.valeur(r.critere, e) === valeur,
     );
-    const rang = (e: Enrole) => {
-      const i = (e.departementsSouhaites ?? []).indexOf(departementId);
-      return i < 0 ? null : i + 1;
-    };
     const lignes = liste
-      .filter(
-        (e) => tous || rang(e) !== null || r.placements[e.id] === departementId,
-      )
       .map((e) => ({
         id: e.id,
         nom: e.nomComplet,
@@ -211,7 +429,8 @@ export class RepartitionService {
         specialite: e.specialite,
         promotion: e.promotion,
         cycle: e.cycle,
-        rang: rang(e),
+        departementsSouhaites: e.departementsSouhaites ?? [],
+        rang: rangDuChoix(e.departementsSouhaites, departementId),
         souhaits: (e.departementsSouhaites ?? []).map(
           (d) => deps.get(d) ?? '?',
         ),
@@ -219,45 +438,70 @@ export class RepartitionService {
         placeANom: r.placements[e.id]
           ? (deps.get(r.placements[e.id]) ?? null)
           : null,
+        origine: avecOrigine ? (parEnrole.get(e.id)?.libelle ?? null) : null,
+        origineCle: avecOrigine ? (parEnrole.get(e.id)?.cle ?? null) : null,
+        privilegie: avecOrigine && privilegie(e.id),
       }))
-      // Ici d'abord, puis 1er, 2e, 3e choix, puis la promotion la plus ancienne
       .sort(
         (a, b) =>
-          Number(b.placeA === departementId) -
-            Number(a.placeA === departementId) ||
-          (a.rang ?? 9) - (b.rang ?? 9) ||
-          String(a.promotion ?? '9999').localeCompare(
-            String(b.promotion ?? '9999'),
-          ) ||
+          comparerCandidats(departementId, (id) => r.placements[id])(a, b) ||
           a.nom.localeCompare(b.nom, 'fr'),
       );
     return {
       departement: deps.get(departementId) ?? '',
       valeur,
       quota: r.quotas[this.cle(r.critere, departementId, valeur)] ?? 0,
+      voitOrigine: avecOrigine,
       lignes,
     };
   }
 
-  private modifiable(campagneId: number) {
-    return this.charger(campagneId);
-  }
-
+  /** Fixer les places d'une case (le critère : celui de la grille, ou « CYCLE » depuis la campagne). */
   async fixerQuota(
     u: UtilisateurConnecte,
     campagneId: number,
     departementId: number,
     valeur: string,
     places: number,
+    critere?: string,
   ) {
-    const { r } = await this.modifiable(campagneId);
+    const { r } = await this.charger(campagneId);
+    const crit = critere ?? r.critere;
+    if (!valeur) throw new BadRequestException('Case inconnue.');
+    if (crit === 'CYCLE') {
+      const { cycle, matiere } = decouperValeur(valeur);
+      if (aMatiere(cycle) && !matiere)
+        throw new BadRequestException(
+          `Au ${cycle.toLowerCase()}, les places se fixent matière par matière.`,
+        );
+    }
+    if (!(await this.deps.count({ where: { id: departementId } })))
+      throw new BadRequestException('Département inconnu.');
     const n = Math.max(0, Math.floor(Number(places) || 0));
-    const k = this.cle(r.critere, departementId, valeur);
+    const k = this.cle(crit, departementId, valeur);
     const quotas = { ...r.quotas };
     if (n) quotas[k] = n;
     else delete quotas[k];
     await this.repartitions.update(r.id, { quotas, modifiePar: u.nom });
     return { ok: true, quota: n };
+  }
+
+  /** Places d'une ligne de la fiche pour un département, depuis la fenêtre de la campagne. */
+  fixerPlacesFiche(
+    u: UtilisateurConnecte,
+    campagneId: number,
+    departementId: number,
+    valeur: string,
+    places: number,
+  ) {
+    return this.fixerQuota(
+      u,
+      campagneId,
+      departementId,
+      String(valeur ?? '').trim(),
+      places,
+      'CYCLE',
+    );
   }
 
   /** Placer (ou retirer : departementId null) des candidats dans le brouillon. */
@@ -267,7 +511,7 @@ export class RepartitionService {
     ids: string[],
     departementId: number | null,
   ) {
-    const { r } = await this.modifiable(campagneId);
+    const { r } = await this.charger(campagneId);
     if (!ids?.length) throw new BadRequestException('Aucun candidat choisi.');
     const valides = await this.enroles.find({
       where: { id: In(ids), campagneId, etat: 'RETENU', noteId: IsNull() },
@@ -282,43 +526,57 @@ export class RepartitionService {
   }
 
   /**
-   * Proposer (une aide, pas une décision) : chaque case encore incomplète reçoit, dans l'ordre, ceux
-   * qui l'ont demandée en 1er choix, puis en 2e, puis en 3e (promotion la plus ancienne d'abord),
-   * parmi les candidats pas encore placés. Tout reste modifiable.
+   * Proposer (une aide, pas une décision) : chaque case encore incomplète reçoit d'abord les
+   * candidats des origines privilégiées qui ont demandé ce département en 1er, 2e puis 3e choix, puis
+   * les autres dans le même ordre (promotion la plus ancienne d'abord), parmi ceux pas encore placés.
+   * Tout reste modifiable.
    */
   async proposer(u: UtilisateurConnecte, campagneId: number) {
-    const { r } = await this.modifiable(campagneId);
+    const { r } = await this.charger(campagneId);
     const liste = await this.candidats(campagneId);
+    const { privilegie } = await this.originesDe(campagneId, r);
+    const valeurDe = new Map(
+      liste.map((e) => [e.id, this.valeur(r.critere, e)] as const),
+    );
     const placements = { ...r.placements };
-    const libres = () => liste.filter((e) => !placements[e.id]);
+    const pris = new Map<string, number>();
+    for (const e of liste) {
+      const d = placements[e.id];
+      if (d) {
+        const k = `${d}|${valeurDe.get(e.id)}`;
+        pris.set(k, (pris.get(k) ?? 0) + 1);
+      }
+    }
+    const cases = [...this.quotasDe(r.critere, r).entries()].map(
+      ([k, quota]) => ({
+        k,
+        depId: Number(k.slice(0, k.indexOf('|'))),
+        valeur: k.slice(k.indexOf('|') + 1),
+        quota,
+      }),
+    );
     let ajoutes = 0;
-    for (const rangVoulu of [0, 1, 2])
-      for (const [k, quota] of Object.entries(r.quotas)) {
-        const [crit, dep, ...reste] = k.split('|');
-        if (crit !== r.critere) continue;
-        const depId = Number(dep);
-        const valeur = reste.join('|');
-        const deja = liste.filter(
-          (e) => placements[e.id] === depId && this.valeur(crit, e) === valeur,
-        ).length;
-        let manque = quota - deja;
+    let dontPrivilegies = 0;
+    for (const passe of PASSES_PROPOSITION)
+      for (const x of cases) {
+        let manque = x.quota - (pris.get(x.k) ?? 0);
         if (manque <= 0) continue;
-        const choix = libres()
+        const choix = liste
           .filter(
             (e) =>
-              this.valeur(crit, e) === valeur &&
-              e.departementsSouhaites?.[rangVoulu] === depId,
+              !placements[e.id] &&
+              valeurDe.get(e.id) === x.valeur &&
+              privilegie(e.id) === passe.privilegie &&
+              e.departementsSouhaites?.[passe.rang - 1] === x.depId,
           )
-          .sort((a, b) =>
-            String(a.promotion ?? '9999').localeCompare(
-              String(b.promotion ?? '9999'),
-            ),
-          );
+          .sort(ordrePromotion);
         for (const e of choix) {
           if (manque <= 0) break;
-          placements[e.id] = depId;
+          placements[e.id] = x.depId;
+          pris.set(x.k, (pris.get(x.k) ?? 0) + 1);
           manque--;
           ajoutes++;
+          if (passe.privilegie) dontPrivilegies++;
         }
       }
     await this.repartitions.update(r.id, { placements, modifiePar: u.nom });
@@ -327,14 +585,102 @@ export class RepartitionService {
       'REPARTITION_PROPOSEE',
       'campagne_enrolement',
       String(campagneId),
-      { ajoutes },
+      { ajoutes, dontPrivilegies },
     );
-    return { ajoutes };
+    return { ajoutes, dontPrivilegies };
+  }
+
+  /* ---------------------------- Origines ---------------------------- */
+
+  /**
+   * Les origines des candidats à répartir (qui a transmis le dossier), avec ce qui est déjà placé,
+   * et celles que la commission privilégie. Pour la DGRHAS seulement.
+   */
+  async origines(campagneId: number) {
+    const { r } = await this.charger(campagneId);
+    const liste = await this.candidats(campagneId);
+    const { parEnrole } = await this.originesDe(campagneId, r);
+    const groupes = new Map<
+      string,
+      {
+        cle: string;
+        libelle: string;
+        candidats: number;
+        places: number;
+        cycles: Record<string, number>;
+      }
+    >();
+    let sansOrigine = 0;
+    for (const e of liste) {
+      const o = parEnrole.get(e.id);
+      if (!o) {
+        sansOrigine++;
+        continue;
+      }
+      const g = groupes.get(o.cle) ?? {
+        cle: o.cle,
+        libelle: o.libelle,
+        candidats: 0,
+        places: 0,
+        cycles: {},
+      };
+      g.candidats++;
+      if (r.placements[e.id]) g.places++;
+      const cy = e.cycle || 'Sans cycle';
+      g.cycles[cy] = (g.cycles[cy] ?? 0) + 1;
+      groupes.set(o.cle, g);
+    }
+    // Une origine privilégiée qui n'a plus de candidat reste dans la liste (pour la retirer)
+    for (const cle of r.originesPrivilegiees)
+      if (!groupes.has(cle))
+        groupes.set(cle, {
+          cle,
+          libelle: cle,
+          candidats: 0,
+          places: 0,
+          cycles: {},
+        });
+    return {
+      privilegiees: r.originesPrivilegiees,
+      origines: [...groupes.values()].sort(
+        (a, b) =>
+          b.candidats - a.candidats || a.libelle.localeCompare(b.libelle, 'fr'),
+      ),
+      sansOrigine,
+      candidats: liste.length,
+    };
+  }
+
+  async privilegier(
+    u: UtilisateurConnecte,
+    campagneId: number,
+    origines: string[],
+  ) {
+    const { r } = await this.charger(campagneId);
+    const liste = [
+      ...new Set(
+        (Array.isArray(origines) ? origines : [])
+          .map((o) => String(o ?? '').trim())
+          .filter(Boolean),
+      ),
+    ].slice(0, 200);
+    await this.repartitions.update(r.id, {
+      originesPrivilegiees: liste,
+      modifiePar: u.nom,
+    });
+    await this.journal.log(
+      u,
+      'REPARTITION_ORIGINES_PRIVILEGIEES',
+      'campagne_enrolement',
+      String(campagneId),
+      { avant: r.originesPrivilegiees, apres: liste },
+    );
+    return { ok: true, privilegiees: liste };
   }
 
   /** Vider le brouillon (les places fixées restent). */
   async vider(u: UtilisateurConnecte, campagneId: number) {
-    const { r } = await this.modifiable(campagneId);
+    const { r } = await this.charger(campagneId);
     await this.repartitions.update(r.id, { placements: {}, modifiePar: u.nom });
     return { ok: true };
   }
@@ -344,7 +690,7 @@ export class RepartitionService {
    * pas (ils restent de côté, sans département : ils n'entrent pas dans les notes).
    */
   async valider(u: UtilisateurConnecte, campagneId: number) {
-    const { r } = await this.modifiable(campagneId);
+    const { r } = await this.charger(campagneId);
     const liste = await this.candidats(campagneId);
     const parDep = new Map<number, string[]>();
     for (const e of liste) {
@@ -379,94 +725,119 @@ export class RepartitionService {
     return { candidats: n, departements: parDep.size };
   }
 
-  /** Le brouillon en Excel : une feuille par département (pour travailler aussi sur papier). */
-  async excel(campagneId: number) {
-    const g = await this.grille(campagneId);
-    const { r } = await this.charger(campagneId);
+  /** Le brouillon en Excel : les places, puis une ligne par candidat (pour travailler aussi sur papier). */
+  async excel(campagneId: number, u: UtilisateurConnecte) {
+    const { c, r } = await this.charger(campagneId);
     const liste = await this.candidats(campagneId);
-    const deps = new Map(
-      (await this.deps.find()).map((d) => [d.id, d.nom] as const),
-    );
+    const depsListe = await this.deps.find({ order: { ordre: 'ASC' } });
+    const deps = new Map(depsListe.map((d) => [d.id, d.nom] as const));
+    const avecOrigine = voitOrigine(u);
+    const { parEnrole, privilegie } = await this.originesDe(campagneId, r);
+    const calcul = this.compter(r.critere, liste, r);
+    const parCycle = r.critere === 'CYCLE';
+    const valeurs = [...calcul.valeurs].sort((a, b) => {
+      const x = decouperValeur(a);
+      const y = decouperValeur(b);
+      return (
+        (parCycle ? ordreCycle(x.cycle) - ordreCycle(y.cycle) : 0) ||
+        a.localeCompare(b, 'fr')
+      );
+    });
     const wb = new ExcelJS.Workbook();
-    const recap = wb.addWorksheet('Places');
-    recap.addRow([
-      `Répartition ${g.campagne.anneeScolaire} — places par département (${CRITERES_REPARTITION[g.critere]})`,
-    ]).font = { bold: true, size: 12 };
-    recap.addRow([]);
-    const t = recap.addRow([
-      'Département',
-      ...g.colonnes.flatMap((v) => [
-        `${v} : places`,
-        `${v} : placés`,
-        `${v} : demandeurs`,
-      ]),
-    ]);
-    t.font = { bold: true };
-    for (const l of g.grille)
+    // Le cycle et la spécialité : la fiche du chef, à l'identique ; sinon, une ligne par case
+    if (parCycle) feuilleFiche(wb, this.construireFiche(c, calcul, depsListe));
+    const recap = parCycle ? null : wb.addWorksheet('Places');
+    if (recap) {
       recap.addRow([
-        l.departement,
-        ...l.cases.flatMap((x) => [x.quota, x.places, x.demandeurs]),
-      ]);
-    recap.columns = [
-      { width: 22 },
-      ...g.colonnes.flatMap(() => [
-        { width: 12 },
-        { width: 12 },
-        { width: 14 },
-      ]),
-    ];
+        `Répartition ${c.anneeScolaire} — places par département (${CRITERES_REPARTITION[r.critere]})`,
+      ]).font = { bold: true, size: 12 };
+      recap.addRow([]);
+      recap.addRow([
+        'Département',
+        ...(parCycle
+          ? ['Cycle', 'Matière']
+          : [CRITERES_REPARTITION[r.critere]]),
+        'Places',
+        'Placés',
+        'Ont demandé le département',
+        'dont en 1er choix',
+      ]).font = { bold: true };
+      for (const d of depsListe)
+        for (const v of valeurs) {
+          const x = calcul.caseDe(d.id, [v], v);
+          if (!x.quota && !x.places && !x.demandeurs) continue;
+          const { cycle, matiere } = decouperValeur(v);
+          recap.addRow([
+            d.nom,
+            ...(parCycle ? [cycle, matiere ?? ''] : [v]),
+            x.quota,
+            x.places,
+            x.demandeurs,
+            x.premierChoix,
+          ]);
+        }
+      recap.columns = [22, ...(parCycle ? [16, 22] : [22]), 10, 10, 16, 14].map(
+        (width) => ({ width }),
+      );
+    }
     const brouillon = wb.addWorksheet('Brouillon');
-    const e = brouillon.addRow([
+    brouillon.addRow([
       'Département',
       'N°',
       'Noms et prénoms',
       'Diplôme',
       'Spécialité',
+      'Matière',
       'Promotion',
       'Cycle',
+      ...(avecOrigine ? ['Origine', 'Origine privilégiée'] : []),
       'Choix 1',
       'Choix 2',
       'Choix 3',
-    ]);
-    e.font = { bold: true };
-    const parDep = [...deps.entries()];
-    for (const [id, nom] of parDep) {
-      const ici = liste.filter((x) => r.placements[x.id] === id);
-      ici.forEach((x, i) =>
-        brouillon.addRow([
-          nom,
-          i + 1,
-          x.nomComplet,
-          DIPLOMES[x.diplome] ?? x.diplome,
-          x.specialite ?? '',
-          x.promotion ?? '',
-          x.cycle ?? '',
-          ...[0, 1, 2].map(
-            (k) => deps.get(x.departementsSouhaites?.[k] ?? -1) ?? '',
-          ),
-        ]),
-      );
-    }
-    const restes = liste.filter((x) => !r.placements[x.id]);
-    restes.forEach((x, i) =>
+    ]).font = { bold: true };
+    const ligne = (dep: string, i: number, x: Enrole) =>
       brouillon.addRow([
-        'Pas encore placé',
+        dep,
         i + 1,
         x.nomComplet,
         DIPLOMES[x.diplome] ?? x.diplome,
         x.specialite ?? '',
+        aMatiere(x.cycle)
+          ? (decouperValeur(valeurCycleMatiere(x.cycle, x.specialite))
+              .matiere ?? '')
+          : '',
         x.promotion ?? '',
         x.cycle ?? '',
+        ...(avecOrigine
+          ? [parEnrole.get(x.id)?.libelle ?? '', privilegie(x.id) ? 'Oui' : '']
+          : []),
         ...[0, 1, 2].map(
           (k) => deps.get(x.departementsSouhaites?.[k] ?? -1) ?? '',
         ),
-      ]),
-    );
-    brouillon.columns = [22, 6, 34, 10, 22, 10, 14, 16, 16, 16].map(
-      (width) => ({ width }),
-    );
+      ]);
+    for (const d of depsListe)
+      liste
+        .filter((x) => r.placements[x.id] === d.id)
+        .forEach((x, i) => ligne(d.nom, i, x));
+    liste
+      .filter((x) => !r.placements[x.id])
+      .forEach((x, i) => ligne('Pas encore placé', i, x));
+    brouillon.columns = [
+      22,
+      6,
+      34,
+      10,
+      22,
+      20,
+      10,
+      14,
+      ...(avecOrigine ? [24, 12] : []),
+      16,
+      16,
+      16,
+    ].map((width) => ({ width }));
     return {
-      nom: `Répartition ${g.campagne.anneeScolaire}.xlsx`,
+      nom: `Répartition ${c.anneeScolaire}.xlsx`,
       contenu: Buffer.from(await wb.xlsx.writeBuffer()),
     };
   }
