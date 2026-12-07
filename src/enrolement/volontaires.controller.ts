@@ -54,6 +54,7 @@ import {
   VolontairesService,
   type VolontaireDto,
 } from './volontaires.service';
+import { ListeOfficielleService } from './liste-officielle';
 
 /** Volet du pointage du bottin d'après l'adresse appelée. */
 const voletDe = (req: Request) =>
@@ -74,6 +75,7 @@ export class VolontairesController {
     private readonly stockage: StockageService,
     private readonly config: ConfigEnrolementService,
     private readonly ecarts: EcartsVolontairesService,
+    private readonly listeOfficielleService: ListeOfficielleService,
   ) {}
 
   /* ---- Écarts avec la base du personnel (07/11/2026) : registre ↔ fiche du personnel ---- */
@@ -274,6 +276,36 @@ export class VolontairesController {
       format === 'xlsx'
         ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(nom)}`,
+    );
+    res.send(contenu);
+  }
+
+  /**
+   * Liste officielle des communautaires (ou volontaires) en poste, au format de la DGRHAS
+   * (07/12/2026) : en-tête, 23 colonnes, signature du Directeur général. Mêmes filtres que l'écran.
+   */
+  @Roles(...ROLES_TRAITEMENT)
+  @Get('volontaires/liste-officielle')
+  async listeOfficielle(
+    @Res() res: Response,
+    @Query('mois') mois: string,
+    @Query('recherche') recherche?: string,
+    @Query('departement') departement?: string,
+    @Query('categorie') categorie?: string,
+    @Query('population') population?: string,
+    @Query('vague') vague?: string,
+  ) {
+    const { contenu, nom } = await this.listeOfficielleService.classeur(
+      filtresListe({ recherche, departement, categorie, population, vague }),
+      String(mois ?? ''),
+    );
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
     res.setHeader(
       'Content-Disposition',

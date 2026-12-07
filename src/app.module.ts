@@ -49,6 +49,7 @@ import { SuiviIntegrationController } from './enrolement/suivi-integration.contr
 import { SuiviIntegrationService } from './enrolement/suivi-integration.service';
 import { ConfigEnrolementService } from './enrolement/configuration';
 import { VolontairesController } from './enrolement/volontaires.controller';
+import { ListeOfficielleService } from './enrolement/liste-officielle';
 import { GestionEnrolementController } from './enrolement/gestion-enrolement.controller';
 import { RepartitionController } from './enrolement/repartition.controller';
 import { RepartitionService } from './enrolement/repartition.service';
@@ -226,6 +227,7 @@ import {
   ],
   providers: [
     PortailContenuService,
+    ListeOfficielleService,
     { provide: APP_GUARD, useClass: AuthGuard },
     SecuriteService,
     SessionService,

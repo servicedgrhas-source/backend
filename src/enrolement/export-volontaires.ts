@@ -91,7 +91,7 @@ export async function volontairesExcel(
     headerFooter: {
       oddFooter: `&L&7${GENERE_PAR}&R&8Page &P sur &N`,
     },
-    views: [{ state: 'frozen', ySplit: 4 }],
+    // Pas de volets figés (07/12/2026) : la page défile en entier
   });
   const n = cols.length + 1;
   ws.mergeCells(1, 1, 1, n);

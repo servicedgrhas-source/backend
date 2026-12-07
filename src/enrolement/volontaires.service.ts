@@ -176,8 +176,8 @@ export class VolontairesService implements OnModuleInit {
 
   /* ------------------------------- Lecture ------------------------------- */
 
-  /** La requête filtrée de la liste (écran, impression, export). */
-  private requete(f: FiltresVolontaires) {
+  /** La requête filtrée de la liste (écran, impression, export, liste officielle). */
+  requete(f: FiltresVolontaires) {
     const q = this.volontaires.createQueryBuilder('v');
     for (const [i, mot] of (f.recherche ?? '')
       .trim()
