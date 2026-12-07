@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import ExcelJS from 'exceljs';
-import { In, IsNull, Repository } from 'typeorm';
+import { In, IsNull, Not, Repository } from 'typeorm';
 import type { UtilisateurConnecte } from '../auth/auth';
 import { JournalService } from '../core/core.service';
 import {
@@ -443,6 +443,14 @@ export class RepartitionService {
       changements: changementsDuBrouillon(r.placements, sansNote).length,
       /** Retenus déjà dans une note, comptés à leur département. */
       dansUneNote: liste.length - sansNote.length,
+      // Dossiers non retenus qui gardent un département : comptés ni ici ni dans les notes
+      nonRetenusAvecDepartement: await this.enroles.count({
+        where: {
+          campagneId,
+          etat: Not('RETENU'),
+          departementRetenuId: Not(IsNull()),
+        },
+      }),
       voitOrigine: voitOrigine(u),
       originesPrivilegiees: voitOrigine(u) ? r.originesPrivilegiees.length : 0,
       modifiePar: r.modifiePar,
@@ -491,7 +499,7 @@ export class RepartitionService {
         diplome: DIPLOMES[e.diplome] ?? e.diplome,
         specialite: e.specialite,
         promotion: e.promotion,
-        cycle: e.cycle,
+        cycle: cycleDeLaFiche(e),
         departementsSouhaites: e.departementsSouhaites ?? [],
         rang: rangDuChoix(e.departementsSouhaites, departementId),
         souhaits: (e.departementsSouhaites ?? []).map(
@@ -702,7 +710,7 @@ export class RepartitionService {
       };
       g.candidats++;
       if (departementOccupe(r.placements, e)) g.places++;
-      const cy = e.cycle || 'Sans cycle';
+      const cy = cycleDeLaFiche(e) || 'Sans cycle';
       g.cycles[cy] = (g.cycles[cy] ?? 0) + 1;
       groupes.set(o.cle, g);
     }
@@ -897,12 +905,12 @@ export class RepartitionService {
         x.nomComplet,
         DIPLOMES[x.diplome] ?? x.diplome,
         x.specialite ?? '',
-        aMatiere(x.cycle)
-          ? (decouperValeur(valeurCycleMatiere(x.cycle, x.specialite))
+        aMatiere(cycleDeLaFiche(x))
+          ? (decouperValeur(valeurCycleMatiere(cycleDeLaFiche(x), x.specialite))
               .matiere ?? '')
           : '',
         x.promotion ?? '',
-        x.cycle ?? '',
+        cycleDeLaFiche(x) ?? '',
         ...(avecOrigine
           ? [parEnrole.get(x.id)?.libelle ?? '', privilegie(x.id) ? 'Oui' : '']
           : []),

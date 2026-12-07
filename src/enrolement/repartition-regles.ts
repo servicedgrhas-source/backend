@@ -1,5 +1,9 @@
 import { normaliser } from '../common/texte';
-import { specialiteStat } from './enrolement.service';
+import {
+  NOTES_CIBLES,
+  noteEnrolementDe,
+  specialiteStat,
+} from './enrolement.service';
 
 /**
  * Répartition par département, par cycle et par matière (DG, 07/12/2026) : « au collège et au lycée,
@@ -155,9 +159,11 @@ export function valeurCycleMatiere(
 }
 
 /**
- * Le cycle d'un dossier sur la fiche, comme dans les notes : un CFEEN de spécialité préscolaire (ou
- * envoyé à la main dans la note du préscolaire) compte au préscolaire (07/12/2026 : la note du
- * préscolaire de Brazzaville en a 10, la fiche n'en montrait que 9).
+ * Le cycle d'un dossier sur la fiche : celui de la note où il va (07/12/2026). La fiche et les notes
+ * lisent la même base des enrôlés ; la note se choisit par noteEnrolementDe (diplôme, spécialité,
+ * note choisie à la main), la fiche prend le cycle de cette note. Ainsi un CFEEN de spécialité
+ * préscolaire est au préscolaire des deux côtés, une licence placée au lycée au lycée, etc. Une
+ * note sans cycle connu garde le cycle du dossier.
  */
 export function cycleDeLaFiche(e: {
   diplome: string;
@@ -165,12 +171,8 @@ export function cycleDeLaFiche(e: {
   specialite?: string | null;
   noteForcee?: string | null;
 }) {
-  if (e.noteForcee === 'BET') return 'Préscolaire';
-  const presco = /PRES?CO|PRECOLAIRE/.test(
-    normaliser(`${e.cycle ?? ''} ${e.specialite ?? ''}`).replace(/\s/g, ''),
-  );
-  if (!e.noteForcee && e.diplome === 'CFEEN' && presco) return 'Préscolaire';
-  return e.cycle ?? null;
+  const note = noteEnrolementDe(e);
+  return NOTES_CIBLES.find((n) => n.note === note)?.cycle ?? e.cycle ?? null;
 }
 
 /** Le cycle et la matière d'une valeur (la matière : null hors collège et lycée). */

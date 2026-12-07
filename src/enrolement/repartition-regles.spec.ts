@@ -1,3 +1,4 @@
+import { NOTES_CIBLES, noteEnrolementDe } from './enrolement.service';
 import { RepartitionPlacesSpecialiteLycee1794030000000 } from '../migrations/1794030000000-RepartitionPlacesSpecialiteLycee';
 import {
   AUTRES_MATIERES,
@@ -169,36 +170,55 @@ describe('Répartition : reprise des places tapées par spécialité', () => {
   });
 });
 
-describe('cycle sur la fiche, comme les notes', () => {
-  it('un CFEEN de spécialité préscolaire compte au préscolaire', () => {
-    expect(
-      cycleDeLaFiche({
-        diplome: 'CFEEN',
-        cycle: 'Primaire',
-        specialite: 'Préscolaire',
-      }),
-    ).toBe('Préscolaire');
-    expect(
-      cycleDeLaFiche({
-        diplome: 'CFEEN',
-        cycle: 'Primaire',
-        specialite: 'Primaire',
-      }),
-    ).toBe('Primaire');
-    expect(
-      cycleDeLaFiche({
-        diplome: 'BET',
-        cycle: 'Préscolaire',
-        specialite: 'Prescolaire',
-      }),
-    ).toBe('Préscolaire');
-    expect(
-      cycleDeLaFiche({
-        diplome: 'CFEEN',
-        cycle: 'Primaire',
-        specialite: 'Préscolaire',
-        noteForcee: 'CFEEN',
-      }),
-    ).toBe('Primaire');
+describe('cycle sur la fiche : celui de la note de la personne', () => {
+  it('suit la règle des notes (noteEnrolementDe)', () => {
+    const cas: [Parameters<typeof cycleDeLaFiche>[0], string | null][] = [
+      [
+        { diplome: 'CFEEN', cycle: 'Primaire', specialite: 'Préscolaire' },
+        'Préscolaire',
+      ],
+      [
+        { diplome: 'CFEEN', cycle: 'Primaire', specialite: 'Primaire' },
+        'Primaire',
+      ],
+      [
+        { diplome: 'BET', cycle: 'Préscolaire', specialite: 'Prescolaire' },
+        'Préscolaire',
+      ],
+      [{ diplome: 'LICENCE', cycle: 'Lycée', specialite: 'Anglais' }, 'Lycée'],
+      [
+        { diplome: 'LICENCE', cycle: 'Collège', specialite: 'Anglais' },
+        'Collège',
+      ],
+      [
+        { diplome: 'MASTER', cycle: 'Lycée', specialite: 'Philosophie' },
+        'Lycée',
+      ],
+      [{ diplome: 'DEMA', cycle: 'Collège', specialite: 'Musique' }, 'Collège'],
+      // Note choisie à la main : elle l'emporte, comme dans les notes
+      [
+        {
+          diplome: 'CFEEN',
+          cycle: 'Primaire',
+          specialite: 'Préscolaire',
+          noteForcee: 'CFEEN',
+        },
+        'Primaire',
+      ],
+      [
+        {
+          diplome: 'CFEEN',
+          cycle: 'Primaire',
+          specialite: 'Primaire',
+          noteForcee: 'LICENCE',
+        },
+        'Collège',
+      ],
+    ];
+    for (const [e, attendu] of cas) {
+      expect(cycleDeLaFiche(e)).toBe(attendu);
+      const note = noteEnrolementDe(e);
+      expect(NOTES_CIBLES.find((n) => n.note === note)?.cycle).toBe(attendu);
+    }
   });
 });
