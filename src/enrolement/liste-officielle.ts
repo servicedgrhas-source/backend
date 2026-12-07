@@ -15,8 +15,8 @@ import { VolontairesService } from './volontaires.service';
  * par département puis par cycle puis par nom, « Arrêté la présente liste à … noms », signature du
  * Directeur général, paysage, pied de page « Liste des …/année | Page | MEPPSA/MOIS ».
  *
- * Seulement les colonnes que tient le registre des personnes en poste (choix de l'utilisateur) :
- * la liste ne va pas chercher la fiche du personnel.
+ * Les colonnes que tient le registre des personnes en poste (choix de l'utilisateur), sauf le lieu
+ * de service et la circonscription, pris dans l'école et l'inspection de la fiche (07/12/2026).
  */
 
 const POLICE = 'Gill Sans MT Condensed';
@@ -58,7 +58,7 @@ const COLONNES: [string, number, number, number, boolean][] = [
   ['CYCLE', 10, 9, 9, false],
   ['DÉPARTEMENT', 13, 9, 10, false],
   ['LIEU DE SERVICE', 30, 9, 9, false],
-  ['CIRCONSCRIPTION', 16, 9, 9, false],
+  ['CIRCONSCRIPTION', 20, 9, 9, false],
   ['DATE DE PRISE DE SERVICE', 10, 8, 8, true],
   ['TÉLÉPHONE', 12, 8, 9, true],
 ];
@@ -87,6 +87,63 @@ export class ListeOfficielleService {
     private readonly params: ParametresService,
   ) {}
 
+  /**
+   * Les personnes comptées au tableau de bord (fiche volontaire ou communautaire, admise, hors
+   * retraits), avec l'école et l'inspection de la structure de leur fiche (07/12/2026 : « les
+   * circonscriptions ne sont que les inspections »). Le lieu de service est le nom de l'école ; la
+   * circonscription, la première inspection en remontant l'organigramme. Fiche rattachée plus haut
+   * (DDEPPSA) : le texte du registre est gardé.
+   */
+  private async placement(ids: string[]) {
+    const resultat = new Map<
+      string,
+      { ecole: string | null; inspection: string | null }
+    >();
+    if (!ids.length) return resultat;
+    const fiches: { volontaireId: string; structureId: number | null }[] =
+      await this.deps.manager.query(
+        `SELECT DISTINCT ON ("volontaireId") "volontaireId", "structureId"
+           FROM agent_recense
+          WHERE "volontaireId" = ANY($1) AND statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE')
+            AND retrait IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME'
+          ORDER BY "volontaireId", ("structureId" IS NULL), id`,
+        [ids],
+      );
+    const structures = new Map<
+      number,
+      { type: string; nom: string; parentId: number | null }
+    >(
+      (
+        await this.deps.manager.query<
+          { id: number; type: string; nom: string; parentId: number | null }[]
+        >(`SELECT id, type, nom, "parentId" FROM structure`)
+      ).map((x) => [x.id, x]),
+    );
+    for (const f of fiches) {
+      const s =
+        f.structureId != null ? structures.get(f.structureId) : undefined;
+      if (!s) {
+        resultat.set(f.volontaireId, { ecole: null, inspection: null });
+        continue;
+      }
+      let inspection: string | null = null;
+      // Remonter jusqu'à la première inspection (garde-fou contre une boucle)
+      let x: typeof s | undefined = s;
+      for (let i = 0; x && i < 10; i++) {
+        if (x.type === 'INSPECTION') {
+          inspection = x.nom;
+          break;
+        }
+        x = x.parentId != null ? structures.get(x.parentId) : undefined;
+      }
+      resultat.set(f.volontaireId, {
+        ecole: s.type === 'ETABLISSEMENT' ? s.nom : null,
+        inspection,
+      });
+    }
+    return resultat;
+  }
+
   /** Le classeur Excel (mois : AAAA-MM). */
   async classeur(f: FiltresVolontaires, mois: string) {
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mois))
@@ -100,8 +157,12 @@ export class ListeOfficielleService {
     const nomDep = new Map(
       (await this.deps.find()).map((d) => [d.id, d.nom] as const),
     );
+    const placement = await this.placement(registre.map((v) => v.id));
+    // Les mêmes personnes que la carte « payés en bourse » du tableau de bord (07/12/2026) : sans
+    // celles dont la fiche du personnel est devenue fonctionnaire ou contractuel, ou est retirée
+    const comptes = registre.filter((v) => placement.has(v.id));
 
-    const lignes = registre.map((v) => {
+    const lignes = comptes.map((v) => {
       const cycle: [number, string] = communautaires
         ? (CYCLES_COMMUNAUTAIRES[v.categorie ?? ''] ?? [9, v.cycleBrut ?? ''])
         : [
@@ -124,8 +185,8 @@ export class ListeOfficielleService {
         v.specialite || null,
         cycle[1] || null,
         departement || null,
-        v.etablissement || null,
-        v.circonscription || null,
+        placement.get(v.id)?.ecole || v.etablissement || null,
+        placement.get(v.id)?.inspection || v.circonscription || null,
         dateExcel(v.datePriseService),
         v.telephone || null,
       ];
