@@ -38,6 +38,7 @@ import {
   placerDansBrouillon,
   rangDuChoix,
   valeurCycleMatiere,
+  cycleDeLaFiche,
 } from './repartition-regles';
 
 /**
@@ -133,7 +134,8 @@ export class RepartitionService {
 
   /** La valeur d'un candidat pour le critère (la case de la grille). */
   private valeur(critere: string, e: Enrole) {
-    if (critere === 'CYCLE') return valeurCycleMatiere(e.cycle, e.specialite);
+    if (critere === 'CYCLE')
+      return valeurCycleMatiere(cycleDeLaFiche(e), e.specialite);
     if (critere === 'DIPLOME') return DIPLOMES[e.diplome] ?? e.diplome;
     return 'Tous';
   }
@@ -594,7 +596,15 @@ export class RepartitionService {
    * les autres dans le même ordre (promotion la plus ancienne d'abord), parmi ceux pas encore placés.
    * Tout reste modifiable.
    */
-  async proposer(u: UtilisateurConnecte, campagneId: number) {
+  /**
+   * « Proposer selon les choix » : remplit les cases encore incomplètes, partout ou seulement sur les
+   * lignes choisies (valeurs de la fiche : « Primaire », « Collège · Français »…).
+   */
+  async proposer(
+    u: UtilisateurConnecte,
+    campagneId: number,
+    seulement?: string[] | null,
+  ) {
     const { r } = await this.charger(campagneId);
     const liste = await this.occupants(campagneId);
     const { privilegie } = await this.originesDe(campagneId, r);
@@ -611,14 +621,15 @@ export class RepartitionService {
         pris.set(k, (pris.get(k) ?? 0) + 1);
       }
     }
-    const cases = [...this.quotasDe(r.critere, r).entries()].map(
-      ([k, quota]) => ({
+    const lignes = seulement?.length ? new Set(seulement) : null;
+    const cases = [...this.quotasDe(r.critere, r).entries()]
+      .map(([k, quota]) => ({
         k,
         depId: Number(k.slice(0, k.indexOf('|'))),
         valeur: k.slice(k.indexOf('|') + 1),
         quota,
-      }),
-    );
+      }))
+      .filter((x) => !lignes || lignes.has(x.valeur));
     let ajoutes = 0;
     let dontPrivilegies = 0;
     for (const passe of PASSES_PROPOSITION)
@@ -650,7 +661,7 @@ export class RepartitionService {
       'REPARTITION_PROPOSEE',
       'campagne_enrolement',
       String(campagneId),
-      { ajoutes, dontPrivilegies },
+      { ajoutes, dontPrivilegies, seulement: seulement ?? null },
     );
     return { ajoutes, dontPrivilegies };
   }

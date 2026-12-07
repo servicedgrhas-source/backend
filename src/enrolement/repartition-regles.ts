@@ -154,6 +154,25 @@ export function valeurCycleMatiere(
     : c;
 }
 
+/**
+ * Le cycle d'un dossier sur la fiche, comme dans les notes : un CFEEN de spécialité préscolaire (ou
+ * envoyé à la main dans la note du préscolaire) compte au préscolaire (07/12/2026 : la note du
+ * préscolaire de Brazzaville en a 10, la fiche n'en montrait que 9).
+ */
+export function cycleDeLaFiche(e: {
+  diplome: string;
+  cycle?: string | null;
+  specialite?: string | null;
+  noteForcee?: string | null;
+}) {
+  if (e.noteForcee === 'BET') return 'Préscolaire';
+  const presco = /PRES?CO|PRECOLAIRE/.test(
+    normaliser(`${e.cycle ?? ''} ${e.specialite ?? ''}`).replace(/\s/g, ''),
+  );
+  if (!e.noteForcee && e.diplome === 'CFEEN' && presco) return 'Préscolaire';
+  return e.cycle ?? null;
+}
+
 /** Le cycle et la matière d'une valeur (la matière : null hors collège et lycée). */
 export function decouperValeur(valeur: string) {
   const i = valeur.indexOf(SEPARATEUR_MATIERE);

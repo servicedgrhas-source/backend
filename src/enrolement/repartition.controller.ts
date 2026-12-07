@@ -218,9 +218,12 @@ export class RepartitionController {
   @Post('repartition/proposer')
   proposer(
     @Utilisateur() u: UtilisateurConnecte,
-    @Body() corps: { campagne: number },
+    @Body() corps: { campagne: number; lignes?: string[] },
   ) {
-    return this.service.proposer(u, Number(corps?.campagne));
+    const lignes = Array.isArray(corps?.lignes)
+      ? corps.lignes.filter((x) => typeof x === 'string')
+      : null;
+    return this.service.proposer(u, Number(corps?.campagne), lignes);
   }
 
   @Roles(...ROLES_TRAITEMENT)

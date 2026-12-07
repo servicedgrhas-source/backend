@@ -9,6 +9,7 @@ import {
   matiereEnseignee,
   placerDansBrouillon,
   valeurCycleMatiere,
+  cycleDeLaFiche,
 } from './repartition-regles';
 
 describe('Répartition : matière enseignée', () => {
@@ -165,5 +166,39 @@ describe('Répartition : reprise des places tapées par spécialité', () => {
       'CYCLE|5|Lycée · Français': 3,
       'CYCLE|2|Collège': 13,
     });
+  });
+});
+
+describe('cycle sur la fiche, comme les notes', () => {
+  it('un CFEEN de spécialité préscolaire compte au préscolaire', () => {
+    expect(
+      cycleDeLaFiche({
+        diplome: 'CFEEN',
+        cycle: 'Primaire',
+        specialite: 'Préscolaire',
+      }),
+    ).toBe('Préscolaire');
+    expect(
+      cycleDeLaFiche({
+        diplome: 'CFEEN',
+        cycle: 'Primaire',
+        specialite: 'Primaire',
+      }),
+    ).toBe('Primaire');
+    expect(
+      cycleDeLaFiche({
+        diplome: 'BET',
+        cycle: 'Préscolaire',
+        specialite: 'Prescolaire',
+      }),
+    ).toBe('Préscolaire');
+    expect(
+      cycleDeLaFiche({
+        diplome: 'CFEEN',
+        cycle: 'Primaire',
+        specialite: 'Préscolaire',
+        noteForcee: 'CFEEN',
+      }),
+    ).toBe('Primaire');
   });
 });
