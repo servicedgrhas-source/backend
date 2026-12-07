@@ -111,12 +111,23 @@ export class ListeOfficielleService {
       );
     const structures = new Map<
       number,
-      { type: string; nom: string; parentId: number | null }
+      {
+        type: string;
+        nom: string;
+        sigle: string | null;
+        parentId: number | null;
+      }
     >(
       (
         await this.deps.manager.query<
-          { id: number; type: string; nom: string; parentId: number | null }[]
-        >(`SELECT id, type, nom, "parentId" FROM structure`)
+          {
+            id: number;
+            type: string;
+            nom: string;
+            sigle: string | null;
+            parentId: number | null;
+          }[]
+        >(`SELECT id, type, nom, sigle, "parentId" FROM structure`)
       ).map((x) => [x.id, x]),
     );
     for (const f of fiches) {
@@ -131,7 +142,9 @@ export class ListeOfficielleService {
       let x: typeof s | undefined = s;
       for (let i = 0; x && i < 10; i++) {
         if (x.type === 'INSPECTION') {
-          inspection = x.nom;
+          // Le sigle, avec le préfixe du cycle (« IEPA Mfouati », « ICEG Bouenza 1 », « ILZ 5 »,
+          // « IP Zabata ») plutôt que le nom en toutes lettres (07/12/2026)
+          inspection = x.sigle?.trim() || x.nom;
           break;
         }
         x = x.parentId != null ? structures.get(x.parentId) : undefined;
