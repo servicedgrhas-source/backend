@@ -220,3 +220,54 @@ export function comparerCandidats(
     );
   };
 }
+
+/* ------------------- Départements déjà retenus et brouillon ------------------- */
+
+/** Ce qu'il faut d'un enrôlé pour savoir où il est. */
+export interface Occupant {
+  id: string;
+  departementRetenuId: number | null;
+  noteId?: string | null;
+}
+
+const dansBrouillon = (placements: Record<string, number>, id: string) =>
+  id in placements;
+
+/**
+ * Où est un retenu dans la répartition (DG, 07/12/2026 : compter aussi les gens qui ont déjà un
+ * département) : le brouillon s'il change quelque chose (0 = retiré du département), sinon le
+ * département déjà retenu sur sa fiche (validé avant, ou donné à la main). Déjà dans une note : son
+ * département retenu, sans brouillon.
+ */
+export function departementOccupe(
+  placements: Record<string, number>,
+  e: Occupant,
+): number | null {
+  if (!e.noteId && dansBrouillon(placements, e.id))
+    return placements[e.id] || null;
+  return e.departementRetenuId ?? null;
+}
+
+/** Placer (cible) ou retirer (null) dans le brouillon : revenir au département retenu efface la ligne. */
+export function placerDansBrouillon(
+  placements: Record<string, number>,
+  e: Occupant,
+  cible: number | null,
+) {
+  if ((cible ?? null) === (e.departementRetenuId ?? null))
+    delete placements[e.id];
+  else placements[e.id] = cible ?? 0;
+}
+
+/** Les retenus que le brouillon change vraiment (ce que le DG valide). */
+export function changementsDuBrouillon<T extends Occupant>(
+  placements: Record<string, number>,
+  liste: T[],
+) {
+  return liste.filter(
+    (e) =>
+      !e.noteId &&
+      dansBrouillon(placements, e.id) &&
+      (placements[e.id] || null) !== (e.departementRetenuId ?? null),
+  );
+}
