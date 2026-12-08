@@ -935,9 +935,10 @@ export class AssistantService {
       conds.push(
         `etat = ANY($${params.push(valeursDe(v.etatDossier))}::text[])`,
       );
+    // Seul un retenu a un département (08/12/2026) : un non retenu qui en garde un ne compte pas
     if (v.departement)
       conds.push(
-        `"departementRetenuId" = ANY($${params.push(entiers(v.departement))}::int[])`,
+        `etat = 'RETENU' AND "departementRetenuId" = ANY($${params.push(entiers(v.departement))}::int[])`,
       );
     // Le cycle des dossiers est écrit en toutes lettres (« Collège »)
     if (v.cycle)
@@ -946,7 +947,7 @@ export class AssistantService {
       );
     const champ = {
       etatDossier: 'etat',
-      departement: `coalesce("departementRetenuId"::text, 'INCONNU')`,
+      departement: `coalesce(CASE WHEN etat = 'RETENU' THEN "departementRetenuId"::text END, 'INCONNU')`,
       cycle: `coalesce(nullif(cycle, ''), 'INCONNU')`,
       diplome: `coalesce(nullif(upper(trim(diplome)), ''), 'INCONNU')`,
       specialite: `coalesce(nullif(upper(trim(specialite)), ''), 'INCONNU')`,

@@ -97,8 +97,10 @@ const CHAMPS_EN_SERIE: Record<string, string> = {
 };
 
 /** Enrôlés d'une note d'enrôlement signée qui ne sont pas encore dans le registre. */
+// Retenus seulement (08/12/2026) : une personne remplacée par un rectificatif devient non retenue
+// mais reste rattachée à la note signée ; elle ne doit pas entrer dans le registre ni toucher la bourse
 const DEPUIS_ENROLES_A_INTEGRER = `FROM enrole e JOIN note_service n ON n.id = e."noteId"
-   WHERE n.module = 'ENROLEMENT' AND n.statut = 'SIGNEE'
+   WHERE n.module = 'ENROLEMENT' AND n.statut = 'SIGNEE' AND e.etat = 'RETENU'
      AND NOT EXISTS (SELECT 1 FROM volontaire v WHERE v."enroleId" = e.id)`;
 const SQL_ENROLES_A_INTEGRER = `SELECT e.*, e."dateNaissance"::text AS "naissance", n.numero AS "noteNumero",
        n."dateSignature"::text AS "noteDate",

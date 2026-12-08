@@ -936,7 +936,8 @@ export class EnrolementService implements OnApplicationBootstrap {
     const n = (e: string) => r.find((x) => x.etat === e)?.n ?? 0;
     const dansNote = (
       await this.enroles.query<{ n: number }[]>(
-        `SELECT count(*)::int AS n FROM enrole WHERE "campagneId" = $1 AND "noteId" IS NOT NULL`,
+        // Retenus seulement : une personne remplacée par un rectificatif garde sa note mais ne compte plus
+        `SELECT count(*)::int AS n FROM enrole WHERE "campagneId" = $1 AND "noteId" IS NOT NULL AND etat = 'RETENU'`,
         [campagneId],
       )
     )[0].n;
@@ -1259,6 +1260,12 @@ export class EnrolementService implements OnApplicationBootstrap {
         'Ce volontaire est dans une note validée : rouvrez d’abord la note.',
       );
     const departementRetenuId = dto.departementRetenuId ?? null;
+    // Seul un retenu prend une place (08/12/2026) : pas de département à donner à un dossier qui ne
+    // l'est pas, qu'il soit non retenu ou pas encore décidé (le retirer, oui)
+    if (departementRetenuId && e.etat !== 'RETENU')
+      throw new BadRequestException(
+        'Ce dossier n’est pas retenu : il ne prend pas de place. Retenez-le d’abord, puis choisissez son département.',
+      );
     const etablissement = departementRetenuId
       ? dto.etablissement?.trim() || null
       : null;

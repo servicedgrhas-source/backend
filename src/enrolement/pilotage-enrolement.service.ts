@@ -307,7 +307,7 @@ export class PilotageEnrolementService {
     );
     const [enAttente] = await q<{ n: number }>(
       `SELECT count(*)::int AS n FROM enrole e JOIN note_service n ON n.id = e."noteId"
-        WHERE n.module = 'ENROLEMENT' AND n.statut = 'SIGNEE' AND NOT EXISTS (SELECT 1 FROM volontaire v WHERE v."enroleId" = e.id)`,
+        WHERE n.module = 'ENROLEMENT' AND n.statut = 'SIGNEE' AND e.etat = 'RETENU' AND NOT EXISTS (SELECT 1 FROM volontaire v WHERE v."enroleId" = e.id)`,
     );
     const [mer] = await q<{ projets: number; valides: number; total: string }>(
       `SELECT count(*) FILTER (WHERE statut = 'BROUILLON')::int AS projets, count(*) FILTER (WHERE statut = 'VALIDE')::int AS valides,
@@ -426,7 +426,7 @@ export class PilotageEnrolementService {
     );
     const aIntegrer = await q<{ n: number }>(
       `SELECT count(*)::int AS n FROM enrole e JOIN note_service n ON n.id = e."noteId"
-        WHERE n.module = 'ENROLEMENT' AND n.statut = 'SIGNEE' AND NOT EXISTS (SELECT 1 FROM volontaire v WHERE v."enroleId" = e.id)`,
+        WHERE n.module = 'ENROLEMENT' AND n.statut = 'SIGNEE' AND e.etat = 'RETENU' AND NOT EXISTS (SELECT 1 FROM volontaire v WHERE v."enroleId" = e.id)`,
     );
     const regsAttente = await q<{ n: number }>(
       `SELECT count(*)::int AS n FROM regularisation WHERE statut = 'EN_ATTENTE'`,

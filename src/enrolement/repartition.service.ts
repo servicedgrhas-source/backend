@@ -111,6 +111,33 @@ export class RepartitionService {
     return { c, r };
   }
 
+  /**
+   * Écrit seulement ce qui a changé entre `avant` et `apres` (places ou brouillon), en une seule
+   * requête : PostgreSQL l'applique d'un bloc sur la valeur du moment. Avant (constaté en ligne le
+   * 08/12/2026), chaque case relisait puis réécrivait toute la fiche : des cases tapées vite (Tab,
+   * Tab…) partaient ensemble, et la dernière arrivée effaçait les autres.
+   */
+  private async ecrireChangements(
+    id: number,
+    colonne: 'quotas' | 'placements',
+    avant: Record<string, number>,
+    apres: Record<string, number>,
+    u: UtilisateurConnecte,
+  ) {
+    const poser: Record<string, number> = {};
+    for (const [k, v] of Object.entries(apres)) if (avant[k] !== v) poser[k] = v;
+    const retirer = Object.keys(avant).filter((k) => !(k in apres));
+    if (!retirer.length && !Object.keys(poser).length) return;
+    await this.repartitions.query(
+      `UPDATE "repartition_enrolement"
+          SET "${colonne}" = ("${colonne}" - $2::text[]) || $3::jsonb,
+              "modifiePar" = $4,
+              "modifieLe" = now()
+        WHERE id = $1`,
+      [id, retirer, JSON.stringify(poser), u.nom],
+    );
+  }
+
   /** Les candidats : retenus, pas encore dans une note. */
   private candidats(campagneId: number) {
     return this.enroles.find({
@@ -556,7 +583,8 @@ export class RepartitionService {
     const quotas = { ...r.quotas };
     if (n) quotas[k] = n;
     else delete quotas[k];
-    await this.repartitions.update(r.id, { quotas, modifiePar: u.nom });
+    // Cette case seulement : les autres cases tapées en même temps restent
+    await this.ecrireChangements(r.id, 'quotas', r.quotas, quotas, u);
     return { ok: true, quota: n };
   }
 
@@ -594,7 +622,7 @@ export class RepartitionService {
     const placements = { ...r.placements };
     for (const e of valides)
       placerDansBrouillon(placements, e, departementId || null);
-    await this.repartitions.update(r.id, { placements, modifiePar: u.nom });
+    await this.ecrireChangements(r.id, 'placements', r.placements, placements, u);
     return { ok: true, places: valides.length };
   }
 
@@ -663,7 +691,7 @@ export class RepartitionService {
           if (passe.privilegie) dontPrivilegies++;
         }
       }
-    await this.repartitions.update(r.id, { placements, modifiePar: u.nom });
+    await this.ecrireChangements(r.id, 'placements', r.placements, placements, u);
     await this.journal.log(
       u,
       'REPARTITION_PROPOSEE',
