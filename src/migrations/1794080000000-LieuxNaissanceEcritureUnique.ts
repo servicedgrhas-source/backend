@@ -6,8 +6,8 @@ import { lieuNaissanceEnrolement } from '../enrolement/lieux-naissance';
  * 686 écritures : « BRAZZAVILLE », « brazzaville », « Brazaville » ; « Pointe noire », « POINTE-NOIRE » ;
  * « Loutete », « Loutété »… Elles passent à l'écriture unique (lieuNaissanceEnrolement : noms des
  * départements, districts et communes du Congo). L'écriture d'origine est gardée dans
- * « lieuNaissanceSaisie ». Tous les dossiers, même ceux d'une note validée ou signée : le DG veut la
- * bonne nomenclature partout (le texte figé des notes est corrigé par 1794100000000).
+ * « lieuNaissanceSaisie ». Ne bougent pas les personnes d'une note déjà soumise, validée ou signée
+ * (le texte de la note ne change pas après coup).
  */
 export class LieuxNaissanceEcritureUnique1794080000000 implements MigrationInterface {
   name = 'LieuxNaissanceEcritureUnique1794080000000';
@@ -26,7 +26,10 @@ export class LieuxNaissanceEcritureUnique1794080000000 implements MigrationInter
         `UPDATE "enrole" e
             SET "lieuNaissanceSaisie" = coalesce(e."lieuNaissanceSaisie", e."lieuNaissance"),
                 "lieuNaissance" = $2
-          WHERE e."lieuNaissance" = $1`,
+          WHERE e."lieuNaissance" = $1
+            AND (e."noteId" IS NULL
+                 OR EXISTS (SELECT 1 FROM "note_service" n
+                             WHERE n.id = e."noteId" AND n.statut = 'BROUILLON'))`,
         [lieu, une],
       );
     }
