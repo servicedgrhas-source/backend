@@ -1,6 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-import { lieuNaissanceEnrolement } from '../enrolement/lieux-naissance';
-import { specialiteEnrolement } from '../enrolement/specialites';
+import { corrigerContenuFige } from '../notes/nomenclature-notes-figees';
 
 /**
  * Le texte d'une note validée ou signée est figé (« contenu ») : les corrections de nomenclature du
@@ -14,44 +13,6 @@ import { specialiteEnrolement } from '../enrolement/specialites';
  * En ligne (08/12) : 3 notes d'enrôlement validées portent « DU » ; deux d'entre elles ont des lieux à
  * corriger. Rien d'autre ne change (noms, dates, numéros, visas).
  */
-const DEPS = '(NKÉNI-ALIMA|NKENI-ALIMA|DJOUÉ-LÉFINI|DJOUE-LEFINI|CONGO-OUBANGUI)';
-const TITRE = new RegExp(`\\bDEPARTEMENT( SCOLAIRE)? DU ${DEPS}`, 'g');
-const LIRE = /\bdépartement du (Nkéni-Alima|Djoué-Léfini|Congo-Oubangui)/g;
-
-const texte = (s: string) =>
-  s.replace(TITRE, 'DEPARTEMENT$1 DE $2').replace(LIRE, 'département de $1');
-
-/** Les textes, partout dans la note (titres, « LIRE », en-tête…). */
-const marcher = (v: unknown): unknown => {
-  if (typeof v === 'string') return texte(v);
-  if (Array.isArray(v)) return v.map(marcher);
-  if (!v || typeof v !== 'object') return v;
-  return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, marcher(x)]));
-};
-
-/** Le contenu figé corrigé (le même objet s'il n'y a rien à changer). */
-export function corrigerContenuFige(contenu: unknown, module: string): unknown {
-  if (!contenu || typeof contenu !== 'object' || Array.isArray(contenu)) return contenu;
-  const apres = marcher(contenu) as Record<string, unknown>;
-  // Notes d'enrôlement : chaque personne (sections › lignes ; l'en-tête a aussi un « lieu »)
-  if (module === 'ENROLEMENT' && Array.isArray(apres.sections))
-    apres.sections = (apres.sections as Record<string, unknown>[]).map((s) =>
-      s && Array.isArray(s.lignes)
-        ? {
-            ...s,
-            lignes: (s.lignes as Record<string, unknown>[]).map((l) => ({
-              ...l,
-              ...(typeof l.lieu === 'string' ? { lieu: lieuNaissanceEnrolement(l.lieu) ?? l.lieu } : {}),
-              ...(typeof l.specialite === 'string'
-                ? { specialite: specialiteEnrolement(l.specialite) ?? l.specialite }
-                : {}),
-            })),
-          }
-        : s,
-    );
-  return JSON.stringify(apres) === JSON.stringify(contenu) ? contenu : apres;
-}
-
 export class NomenclatureNotesFigees1794100000000 implements MigrationInterface {
   name = 'NomenclatureNotesFigees1794100000000';
 

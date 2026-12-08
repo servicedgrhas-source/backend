@@ -1,4 +1,4 @@
-import { corrigerContenuFige } from './1794100000000-NomenclatureNotesFigees';
+import { corrigerContenuFige } from './nomenclature-notes-figees';
 
 describe('Texte figé des notes : nomenclature (08/12/2026)', () => {
   const note = {
