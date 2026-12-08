@@ -1296,6 +1296,8 @@ export class Enrole {
   @Column({ type: 'varchar', nullable: true }) specialite: string | null;
   /** La spécialité telle qu'elle était écrite avant l'écriture unique (migration du 07/12/2026). */
   @Column({ type: 'varchar', nullable: true }) specialiteSaisie: string | null;
+  /** Le lieu de naissance tel qu'il était écrit avant l'écriture unique (08/12/2026). */
+  @Column({ type: 'varchar', nullable: true }) lieuNaissanceSaisie: string | null;
   /** Trois départements souhaités, dans l'ordre. */
   @Column({ type: 'jsonb', default: () => "'[]'" })
   departementsSouhaites: number[];

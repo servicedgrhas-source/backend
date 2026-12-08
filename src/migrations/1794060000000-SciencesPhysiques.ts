@@ -1,19 +1,19 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
 /**
- * Enrôlement (08/12/2026, DG) : « Physique-Chimie » s'écrit désormais « Sciences physiques ».
+ * Enrôlement (08/12/2026, DG) : « Physique-Chimie » s'écrit désormais « Sciences-Physiques ».
  * En ligne : 83 dossiers « Physique-Chimie » (aucun dans une note) et 30 cases « · Phys-Chimie »
  * de la fiche de répartition (collège et lycée).
  *
  * - Les dossiers changent d'écriture, sauf ceux d'une note déjà soumise, validée ou signée (le texte
  *   d'une note ne change pas après coup). L'écriture d'origine reste dans « specialiteSaisie ».
- * - Les cases de la fiche changent de nom avec leur nombre de places ; une case « Sciences physiques »
+ * - Les cases de la fiche changent de nom avec leur nombre de places ; une case « Sciences-Physiques »
  *   déjà tapée l'emporte (rien n'est écrasé).
  */
 const ANCIENNE = 'Physique-Chimie';
-const NOUVELLE = 'Sciences physiques';
+const NOUVELLE = 'Sciences-Physiques';
 const CASE_ANCIENNE = ' · Phys-Chimie';
-const CASE_NOUVELLE = ' · Sciences physiques';
+const CASE_NOUVELLE = ' · Sciences-Physiques';
 
 export class SciencesPhysiques1794060000000 implements MigrationInterface {
   name = 'SciencesPhysiques1794060000000';

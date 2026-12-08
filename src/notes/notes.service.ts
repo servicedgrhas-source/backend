@@ -64,6 +64,7 @@ import {
   noteEnrolementDe,
 } from '../enrolement/enrolement.service';
 import { specialiteEnrolement } from '../enrolement/specialites';
+import { lieuNaissanceEnrolement } from '../enrolement/lieux-naissance';
 import { nombreEnLettres } from '../common/lettres';
 import { enteteParDefaut, noteWord } from './note-word';
 import {
@@ -2545,7 +2546,7 @@ export class NotesService {
           nomComplet: r.lire.nom,
           nomNormalise: normaliser(r.lire.nom),
           dateNaissance: r.lire.naissance,
-          lieuNaissance: r.lire.lieu,
+          lieuNaissance: lieuNaissanceEnrolement(r.lire.lieu),
           promotion: r.lire.promotion,
           // La fiche prend l'écriture unique ; le rectificatif garde ce qui a été tapé
           specialite: specialiteEnrolement(r.lire.specialite),

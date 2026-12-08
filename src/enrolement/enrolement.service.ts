@@ -10,6 +10,7 @@ import type { UtilisateurConnecte } from '../auth/auth';
 import { lireClasseur } from '../common/excel';
 import { codeDepartement } from '../common/referentiels';
 import { motsDuNom, ressemblance } from '../common/ressemblance';
+import { lieuNaissanceEnrolement } from './lieux-naissance';
 import {
   ageRevolu,
   enTexte,
@@ -1188,7 +1189,7 @@ export class EnrolementService implements OnApplicationBootstrap {
       nomComplet,
       nomNormalise: normaliser(nomComplet),
       dateNaissance: dto.dateNaissance || null,
-      lieuNaissance: dto.lieuNaissance?.trim() || null,
+      lieuNaissance: lieuNaissanceEnrolement(dto.lieuNaissance),
       diplome: dto.diplome,
       diplomePrecision: dto.diplomePrecision?.trim() || null,
       promotion: dto.promotion?.trim() || null,
@@ -2275,7 +2276,7 @@ export class EnrolementService implements OnApplicationBootstrap {
           nomComplet: nom,
           nomNormalise: normaliser(nom),
           dateNaissance: lireDate(l[cle('DATEDENAIS') ?? '']),
-          lieuNaissance: nettoyer(l[cle('LIEUDENAIS') ?? '']),
+          lieuNaissance: lieuNaissanceEnrolement(nettoyer(l[cle('LIEUDENAIS') ?? ''])),
           diplome: diplome ?? 'AUTRE',
           diplomePrecision: nettoyer(l[cle('DIPLOME') ?? '']),
           promotion: nettoyer(l[cle('PROMO') ?? '']),
@@ -2326,7 +2327,9 @@ export class EnrolementService implements OnApplicationBootstrap {
             : ''
           : champ === 'specialite'
             ? (specialiteEnrolement(v) ?? '')
-            : enTexte(v);
+            : champ === 'lieuNaissance'
+              ? (lieuNaissanceEnrolement(v) ?? '')
+              : enTexte(v);
     const ecarts = (e: Partial<Enrole>, x: Ligne): Ecart[] =>
       CHAMPS.flatMap(([champ, libelle]) => {
         const f = lisible(champ, x[champ]);
