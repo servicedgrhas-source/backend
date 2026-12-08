@@ -28,7 +28,7 @@ export const LIEUX_NAISSANCE = [
   'Ewo', 'Kéllé', 'Mbama', 'Mbomo', 'Okoyo', 'Hinda', 'Kakamoéka', 'Madingo-Kayes', 'Mvouti', 'Nzambi',
   'Loango', 'Bambama', 'Komono', 'Mayéyé', 'Sibiti', 'Zanaga', 'Impfondo', 'Dongou', 'Épéna',
   'Enyellé', 'Bétou', 'Liranga', 'Bouanéla', 'Banda', 'Divénié', 'Kibangou', 'Kimongo',
-  'Londéla-Kayes', 'Louvakou', 'Mbinda', 'Moungoundou Nord', 'Moungoundou Sud', 'Moutamba', 'Mayoko',
+  'Londéla-Kayes', 'Louvakou', 'Mbinda', 'Nianga', 'Moungoundou Nord', 'Moungoundou Sud', 'Moutamba', 'Mayoko',
   'Yaya', 'Dolisie', 'Mossendjo', 'Djambala', 'Lékana', 'Mbon', 'Mpouya', 'Ngo', 'Ollombo', 'Boko',
   'Goma Tsé-Tsé', 'Kindamba', 'Kinkala', 'Louingui', 'Loumo', 'Mindouli', 'Mbandza-Ndounga', 'Mokéko',
   'Ngbala', 'Pikounda', 'Sembé', 'Souanké', 'Kabo', 'Ouesso', 'Kintélé', 'Tchiamba-Nzassi',
@@ -79,6 +79,22 @@ export const FAUTES_LIEUX: Record<string, string> = {
   'Mbanze-Ndounga': 'Mbandza-Ndounga',
   Panguui: 'Pangui',
   Cameroune: 'Cameroun',
+  // Tranchés par l'utilisateur (08/12/2026)
+  Bouensa: 'Bouenza',
+  Bouanza: 'Bouansa',
+  Nyanga: 'Nianga',
+  Moudingou: 'Madingou',
+  Etombi: 'Etoumbi',
+  'Mont Bela': 'Mont-Bélo',
+  'Mont-Mbelo': 'Mont-Bélo',
+  Koukolela: 'Loukolela',
+  Kigoue: 'Kingoué',
+  Mouulamba: 'Moulamba',
+  Mpellla: 'Mpella',
+  Loubestilkibangon: 'Loubétsi',
+  "Mat d'Infondo": "Mat d'Impfondo",
+  'Kimpambou-K': 'Kimpambou-Kayes',
+  'Massembo-L': 'Massembo Loubaki',
 };
 
 /** Lettres et chiffres seuls, sans accents : « Pointe noire » et « POINTE-NOIRE » se rejoignent. */
