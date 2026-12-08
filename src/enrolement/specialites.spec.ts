@@ -67,18 +67,18 @@ const EN_LIGNE: [string, string, string][] = [
   ['Mathématiques', 'LICENCE', 'Mathématiques'],
   ['Maths', 'LICENCE', 'Mathématiques'],
   ['Maths', 'MASTER', 'Mathématiques'],
-  ['P,C', 'LICENCE', 'Physique-Chimie'],
-  ['P.C', 'LICENCE', 'Physique-Chimie'],
-  ['P.C', 'MASTER', 'Physique-Chimie'],
-  ['PC', 'LICENCE', 'Physique-Chimie'],
-  ['PC', 'MASTER', 'Physique-Chimie'],
-  ['Physique', 'LICENCE', 'Physique-Chimie'],
-  ['Physique-Chimie', 'LICENCE', 'Physique-Chimie'],
-  ['Physiques', 'MASTER', 'Physique-Chimie'],
-  ['Science-physique', 'LICENCE', 'Physique-Chimie'],
-  ['Sciences physique', 'LICENCE', 'Physique-Chimie'],
-  ['Sciences-Physique', 'MASTER', 'Physique-Chimie'],
-  ['Sciences-Physiques', 'LICENCE', 'Physique-Chimie'],
+  ['P,C', 'LICENCE', 'Sciences-Physiques'],
+  ['P.C', 'LICENCE', 'Sciences-Physiques'],
+  ['P.C', 'MASTER', 'Sciences-Physiques'],
+  ['PC', 'LICENCE', 'Sciences-Physiques'],
+  ['PC', 'MASTER', 'Sciences-Physiques'],
+  ['Physique', 'LICENCE', 'Sciences-Physiques'],
+  ['Physique-Chimie', 'LICENCE', 'Sciences-Physiques'],
+  ['Physiques', 'MASTER', 'Sciences-Physiques'],
+  ['Science-physique', 'LICENCE', 'Sciences-Physiques'],
+  ['Sciences physique', 'LICENCE', 'Sciences-Physiques'],
+  ['Sciences-Physique', 'MASTER', 'Sciences-Physiques'],
+  ['Sciences-Physiques', 'LICENCE', 'Sciences-Physiques'],
   ['philosophie', 'MASTER', 'Philosophie'],
   ['Philosophie', 'LICENCE', 'Philosophie'],
   ['Philosophie', 'MASTER', 'Philosophie'],
@@ -157,7 +157,7 @@ describe('Une seule écriture par spécialité (07/12/2026)', () => {
         'Mathématiques',
         'Musique',
         'Philosophie',
-        'Physique-Chimie',
+        'Sciences-Physiques',
         'Préscolaire',
         'Primaire',
         'Russe',
@@ -203,7 +203,7 @@ describe('Une seule écriture par spécialité (07/12/2026)', () => {
       );
       // Les statistiques : une matière reconnue reste la même ; le reste (préscolaire, administration,
       // « Éducation musicale »…) n'a plus qu'une ligne, celle de l'écriture unique
-      const STAT_CONNUES = ['Anglais', 'Français', 'Histoire-Géographie', 'Mathématiques', 'Physique-Chimie', 'SVT', 'Philosophie', 'EPS', 'Espagnol', 'Allemand', 'Russe', 'Chinois', 'Arabe', 'Musique', 'Arts plastiques', 'Informatique'];
+      const STAT_CONNUES = ['Anglais', 'Français', 'Histoire-Géographie', 'Mathématiques', 'Sciences-Physiques', 'SVT', 'Philosophie', 'EPS', 'Espagnol', 'Allemand', 'Russe', 'Chinois', 'Arabe', 'Musique', 'Arts plastiques', 'Informatique'];
       if (STAT_CONNUES.includes(specialiteStat(brut)))
         expect(specialiteStat(une)).toBe(specialiteStat(brut));
       // Toutes les écritures d'une même spécialité tombent sur la même ligne des statistiques

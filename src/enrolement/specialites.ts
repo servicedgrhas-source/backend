@@ -24,7 +24,7 @@ const REGLES: [RegExp, string][] = [
   [/^FRAN/, 'Français'],
   [/^(HG|HISTGEO|HISTOIRE|GEOGRAPHIE)/, 'Histoire-Géographie'],
   [/^MATH/, 'Mathématiques'],
-  [/^(PC|SCIENCESPHYSIQUE|SCIENCEPHYSIQUE|PHYSIQUE)/, 'Physique-Chimie'],
+  [/^(PC|SCIENCESPHYSIQUE|SCIENCEPHYSIQUE|PHYSIQUE)/, 'Sciences-Physiques'],
   [/^(SVT|SCIENCESDELAVIE|SCIENCESNATURELLES)/, 'Sciences de la vie et de la terre'],
   [/^PHILO/, 'Philosophie'],
   [/^(EPS|EDUCATIONPHYSIQUE)/, 'Éducation physique et sportive'],
