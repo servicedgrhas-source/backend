@@ -18,6 +18,7 @@ import {
   normaliser,
 } from '../common/texte';
 import { ConfigEnrolementService } from './configuration';
+import { specialiteEnrolement } from './specialites';
 import { JournalService } from '../core/core.service';
 import {
   Agent,
@@ -268,8 +269,11 @@ export const SPECIALITES_ENROLEMENT = [
   'Économie',
   'Comptabilité',
   'Arts plastiques',
-  'Éducation musicale',
+  'Musique',
   'Lettres modernes',
+  'Russe',
+  'Chinois',
+  'Arabe',
 ];
 
 /** Cycles où le diplôme ne dit pas tout : une licence peut servir au collège comme au lycée. */
@@ -1188,7 +1192,8 @@ export class EnrolementService implements OnApplicationBootstrap {
       diplomePrecision: dto.diplomePrecision?.trim() || null,
       promotion: dto.promotion?.trim() || null,
       cycle,
-      specialite: dto.specialite?.trim() || null,
+      // Une seule écriture par matière (« HG » → « Histoire-Géographie », 07/12/2026)
+      specialite: specialiteEnrolement(dto.specialite),
       departementsSouhaites: souhaites,
       departementRetenuId: dto.departementRetenuId ?? null,
       etablissement: dto.etablissement?.trim() || null,
@@ -1878,7 +1883,7 @@ export class EnrolementService implements OnApplicationBootstrap {
         maj.noteForcee = regle === choix.note ? null : choix.note;
         maj.cycle = regle === choix.note ? this.cycleDeLaRegle(e) : choix.cycle;
       }
-      if (specialite?.trim()) maj.specialite = specialite.trim();
+      if (specialite?.trim()) maj.specialite = specialiteEnrolement(specialite);
       const apres = { ...e, ...maj };
       const sp = etatSpecialite(apres);
       if (sp?.etat === 'regle') {
@@ -1912,7 +1917,7 @@ export class EnrolementService implements OnApplicationBootstrap {
     for (const e of liste) {
       const sp = etatSpecialite(e);
       const valeur = specialite?.trim()
-        ? specialite.trim()
+        ? specialiteEnrolement(specialite)
         : sp?.etat === 'regle'
           ? sp.valeur
           : null;
@@ -1941,16 +1946,17 @@ export class EnrolementService implements OnApplicationBootstrap {
         `SELECT specialite, count(*)::int n FROM enrole WHERE "campagneId" = $1 AND specialite IS NOT NULL AND trim(specialite) <> '' GROUP BY 1 ORDER BY 2 DESC LIMIT 300`,
         [campagneId],
       );
+    // Une seule écriture par matière : « HG » ou « H.G » ne s'ajoutent pas à « Histoire-Géographie »
     const vues = new Set<string>();
     const res: string[] = [];
-    for (const x of [
+    for (const brut of [
       ...SPECIALITES_ENROLEMENT,
       ...lignes.map((l) => l.specialite),
     ]) {
-      const cle = normaliser(x);
-      if (specialiteVide(x) || vues.has(cle)) continue;
-      vues.add(cle);
-      res.push(x.trim());
+      const x = specialiteEnrolement(brut);
+      if (!x || specialiteVide(x) || vues.has(normaliser(x))) continue;
+      vues.add(normaliser(x));
+      res.push(x);
     }
     return res;
   }
@@ -2274,7 +2280,7 @@ export class EnrolementService implements OnApplicationBootstrap {
               ? 'Lycée'
               : DIPLOMES_ENROLEMENT[diplome ?? 'AUTRE'].cycle ||
                 nettoyer(l[cle('CYCLE') ?? '']),
-          specialite: nettoyer(l[cle('SPECIALITE') ?? '']),
+          specialite: specialiteEnrolement(nettoyer(l[cle('SPECIALITE') ?? ''])),
           departementsSouhaites: departs
             .map((x) => depDe(l[x]))
             .filter((x): x is number => !!x)
@@ -2311,7 +2317,9 @@ export class EnrolementService implements OnApplicationBootstrap {
           ? v
             ? (nomDep.get(v as number) ?? enTexte(v))
             : ''
-          : enTexte(v);
+          : champ === 'specialite'
+            ? (specialiteEnrolement(v) ?? '')
+            : enTexte(v);
     const ecarts = (e: Partial<Enrole>, x: Ligne): Ecart[] =>
       CHAMPS.flatMap(([champ, libelle]) => {
         const f = lisible(champ, x[champ]);

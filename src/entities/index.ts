@@ -1292,7 +1292,10 @@ export class Enrole {
   /** Année de sortie de l'école. */
   @Column({ type: 'varchar', nullable: true }) promotion: string | null;
   @Column({ type: 'varchar', nullable: true }) cycle: string | null;
+  /** Écriture unique de la spécialité (« Histoire-Géographie », jamais « HG », 07/12/2026). */
   @Column({ type: 'varchar', nullable: true }) specialite: string | null;
+  /** La spécialité telle qu'elle était écrite avant l'écriture unique (migration du 07/12/2026). */
+  @Column({ type: 'varchar', nullable: true }) specialiteSaisie: string | null;
   /** Trois départements souhaités, dans l'ordre. */
   @Column({ type: 'jsonb', default: () => "'[]'" })
   departementsSouhaites: number[];

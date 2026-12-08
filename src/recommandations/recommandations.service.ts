@@ -20,6 +20,7 @@ import {
   NOTE_CIBLE,
   noteEnrolementDe,
 } from '../enrolement/enrolement.service';
+import { specialiteEnrolement } from '../enrolement/specialites';
 import {
   DemandeMutation,
   Departement,
@@ -321,7 +322,9 @@ export class RecommandationsService {
               : {}),
           // Autre note : comme « Changer de note » (cycle de la bourse et spécialité qui vont avec)
           ...(r.typeNote ? this.autreNote(e, r.typeNote) : {}),
-          ...(r.specialite ? { specialite: r.specialite } : {}),
+          ...(r.specialite
+            ? { specialite: specialiteEnrolement(r.specialite) }
+            : {}),
           observation: [e.observation, ajout].filter(Boolean).join(' ; '),
           // Recommandé avant la décision de la DGRHAS : la recommandation validée le fait retenir
           // (06/11/2026, comme « une recommandation de Madame … » à la commission)

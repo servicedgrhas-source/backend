@@ -63,6 +63,7 @@ import {
   DIPLOMES_ENROLEMENT,
   noteEnrolementDe,
 } from '../enrolement/enrolement.service';
+import { specialiteEnrolement } from '../enrolement/specialites';
 import { nombreEnLettres } from '../common/lettres';
 import { enteteParDefaut, noteWord } from './note-word';
 import {
@@ -1882,7 +1883,8 @@ export class NotesService {
         cleTri: e.nomNormalise,
         departementId: e.departementRetenuId,
         valeurs: {
-          specialite: e.specialite ?? '',
+          // « Découper par spécialité » : une seule ligne par matière, même pour une écriture ancienne
+          specialite: specialiteEnrolement(e.specialite) ?? '',
           diplome: diplomeSurLaNote(e),
           promotion: e.promotion ?? '',
           departement: nomDep.get(e.departementRetenuId ?? -1) ?? '',
@@ -2545,7 +2547,8 @@ export class NotesService {
           dateNaissance: r.lire.naissance,
           lieuNaissance: r.lire.lieu,
           promotion: r.lire.promotion,
-          specialite: r.lire.specialite,
+          // La fiche prend l'écriture unique ; le rectificatif garde ce qui a été tapé
+          specialite: specialiteEnrolement(r.lire.specialite),
           ...(r.lire.departementId
             ? { departementRetenuId: r.lire.departementId }
             : {}),
