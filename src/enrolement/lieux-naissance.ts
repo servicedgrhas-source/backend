@@ -25,7 +25,7 @@ export const LIEUX_NAISSANCE = [
   // Districts et communes (Wikipédia)
   'Boko-Songho', 'Nkayi', 'Kingoué', 'Loudima', 'Mabombo', 'Madingou', 'Mfouati', 'Mouyondzi',
   'Tsiaki', 'Yamba', 'Boundji', 'Makoua', 'Ngoko', 'Ntokou', 'Owando', 'Oyo', 'Tchikapika', 'Etoumbi',
-  'Ewo', 'Kéllé', 'Mbama', 'Mbomo', 'Okoyo', 'Hinda', 'Kakamoéka', 'Madingo-Kayes', 'Mvouti', 'Nzambi',
+  'Ewo', 'Kellé', 'Mbama', 'Mbomo', 'Okoyo', 'Hinda', 'Kakamoéka', 'Madingo-Kayes', 'Mvouti', 'Nzambi',
   'Loango', 'Bambama', 'Komono', 'Mayéyé', 'Sibiti', 'Zanaga', 'Impfondo', 'Dongou', 'Épéna',
   'Enyellé', 'Bétou', 'Liranga', 'Bouanéla', 'Banda', 'Divénié', 'Kibangou', 'Kimongo',
   'Londéla-Kayes', 'Louvakou', 'Mbinda', 'Nianga', 'Moungoundou Nord', 'Moungoundou Sud', 'Moutamba', 'Mayoko',
@@ -42,7 +42,7 @@ export const LIEUX_NAISSANCE = [
   'Mbanza Nganga', 'Loubétsi', 'Nzangui', 'Nzassi', 'Moutéla', 'Yangui', 'Kimvembe', 'Kimba',
   'Osselé', 'La Mat Kinkala', 'Loukolela', 'Moutélé', 'Epana', 'Kimpambou-Kayes', 'Kibounda',
   'Tsimba', 'Kémouami', 'Konga', 'Midimba', 'Moulandou', 'Makotimpoko', 'Hidi', 'Mayama', 'Vindza',
-  'Ignié', 'Ngabé', 'Ongogni', 'Kinshasa', 'Cameroun',
+  'Ignié', 'Ngabé', 'Ongogni', 'Okouessé', 'Kinshasa', 'Cameroun',
 ];
 
 /** Fautes claires, corrigées seulement quand c'est tout le lieu qui est écrit ainsi. */
@@ -79,7 +79,7 @@ export const FAUTES_LIEUX: Record<string, string> = {
   'Mbanze-Ndounga': 'Mbandza-Ndounga',
   Panguui: 'Pangui',
   Cameroune: 'Cameroun',
-  // Tranchés par l'utilisateur (08/12/2026)
+  // Tranchés par l'utilisateur (08/12/2026) ; il veut aussi « Kellé » (Wikipédia : « Kéllé ») et « Okouessé »
   Bouensa: 'Bouenza',
   Bouanza: 'Bouansa',
   Nyanga: 'Nianga',
