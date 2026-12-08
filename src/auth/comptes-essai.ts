@@ -55,8 +55,75 @@ import { ATTRIBUTIONS_DGRHAS, codeDuPoste } from './postes';
 
 const DOMAINE = 'dgrhas.test';
 const MOTIF_EMAIL = `essai-%@${DOMAINE}`;
-/** Début du nom de tout compte d'essai (« Essai – Chef d’une inspection »). */
-const NOM_ESSAI = 'Essai – %';
+/**
+ * Nom de tout compte d'essai : un testeur fictif (« Testeur ALPHA »), créé automatiquement. C'est ce
+ * nom qui apparaît dans les historiques, les visas et « qui peut agir », comme celui d'une personne.
+ * (Les premiers comptes s'appelaient « Essai – <poste> » : toujours reconnus pour la suppression.)
+ */
+const NOM_ESSAI = 'Testeur %';
+const NOM_ESSAI_ANCIEN = 'Essai – %';
+const TESTEURS = [
+  'ALPHA',
+  'BRAVO',
+  'CHARLIE',
+  'DELTA',
+  'ECHO',
+  'EDMO',
+  'FOXTROT',
+  'GOLF',
+  'HOTEL',
+  'INDIA',
+  'JULIETT',
+  'KILO',
+  'LIMA',
+  'MIKE',
+  'NOVEMBER',
+  'OSCAR',
+  'PAPA',
+  'QUEBEC',
+  'ROMEO',
+  'SIERRA',
+  'TANGO',
+  'UNIFORM',
+  'VICTOR',
+  'WHISKY',
+  'XRAY',
+  'YANKEE',
+  'ZOULOU',
+  'BETA',
+  'GAMMA',
+  'EPSILON',
+  'ZETA',
+  'THETA',
+  'IOTA',
+  'KAPPA',
+  'LAMBDA',
+  'SIGMA',
+  'OMEGA',
+  'OMICRON',
+  'ORION',
+  'ATLAS',
+  'NOVA',
+  'VEGA',
+  'LYRA',
+  'ZENITH',
+  'CASTOR',
+  'POLLUX',
+  'SIRIUS',
+  'ALTAIR',
+  'RIGEL',
+  'ANTARES',
+  'CORVUS',
+  'DRACO',
+  'PEGASE',
+  'PHENIX',
+  'HYDRA',
+  'CYGNUS',
+  'AQUILA',
+  'CARINA',
+  'LUPUS',
+  'TITAN',
+];
 const ROLE_BOTTIN = 'PERSO_POINTAGE_DU_BOTTIN';
 /** Au plus 3 mois : un compte d'essai ne doit pas devenir un compte permanent. */
 const DUREE_MAX_JOURS = 92;
@@ -395,8 +462,8 @@ export class ComptesEssaiService {
     >(
       `SELECT u.id, u.email, u.nom, u.role, to_char(u."finAcces", 'YYYY-MM-DD') AS "finAcces", u.actif,
               (SELECT max(j.date) FROM journal j WHERE j."utilisateurId" = u.id AND j.action = 'CONNEXION') AS "derniereConnexion"
-         FROM utilisateur u WHERE lower(u.email) LIKE $1 AND u.nom LIKE $2 ORDER BY u.email`,
-      [MOTIF_EMAIL, NOM_ESSAI],
+         FROM utilisateur u WHERE lower(u.email) LIKE $1 AND (u.nom LIKE $2 OR u.nom LIKE $3) ORDER BY u.email`,
+      [MOTIF_EMAIL, NOM_ESSAI, NOM_ESSAI_ANCIEN],
     );
   }
 
@@ -421,14 +488,41 @@ export class ComptesEssaiService {
     if (!choisis.length)
       throw new BadRequestException('Cochez au moins un compte à créer.');
 
-    const remis: (ProfilEssai & { motDePasse: string; code: string })[] = [];
+    const remis: (ProfilEssai & {
+      motDePasse: string;
+      code: string;
+      testeur: string;
+    })[] = [];
     const ids = new Map<string, string>();
     await this.db.transaction(async (m) => {
+      // Un compte renouvelé garde son testeur ; un nouveau prend le premier nom libre
+      const actuels = await m.query<{ email: string; nom: string }[]>(
+        `SELECT lower(email) AS email, nom FROM utilisateur WHERE lower(email) LIKE $1`,
+        [MOTIF_EMAIL],
+      );
+      const nomDe = new Map(actuels.map((x) => [x.email, x.nom]));
+      const pris = new Set(
+        actuels.map((x) => x.nom).filter((n) => n.startsWith('Testeur ')),
+      );
+      let suivant = 0;
+      const nouveauTesteur = () => {
+        for (;;) {
+          const base = TESTEURS[suivant % TESTEURS.length];
+          const tour = Math.floor(suivant / TESTEURS.length);
+          suivant++;
+          const nom = `Testeur ${base}${tour ? ` ${tour + 1}` : ''}`;
+          if (!pris.has(nom)) {
+            pris.add(nom);
+            return nom;
+          }
+        }
+      };
       for (const p of choisis) {
         const motDePasse = motDePasseLisible();
         const code = nouveauCode();
         const hache = await bcrypt.hash(motDePasse, 10);
-        const nom = `Essai – ${p.poste}`.slice(0, 120);
+        const ancien = nomDe.get(p.email);
+        const nom = ancien?.startsWith('Testeur ') ? ancien : nouveauTesteur();
         const [existe] = await m.query<{ id: string }[]>(
           `SELECT id FROM utilisateur WHERE lower(email) = $1`,
           [p.email],
@@ -468,7 +562,7 @@ export class ComptesEssaiService {
           );
           ids.set(p.cle, cree.id);
         }
-        remis.push({ ...p, motDePasse, code });
+        remis.push({ ...p, motDePasse, code, testeur: nom });
       }
       // Rôle du poste et rubriques de la personne, dans les droits par rubrique (même transaction :
       // un échec ne laisse ni comptes sans droits, ni droits sans comptes)
@@ -496,9 +590,9 @@ export class ComptesEssaiService {
   async supprimer(u: UtilisateurConnecte) {
     const ids = (
       await this.db.query<{ id: string }[]>(
-        // L'adresse d'essai ET le nom « Essai – … » : jamais un compte réel
-        `SELECT id FROM utilisateur WHERE lower(email) LIKE $1 AND nom LIKE $2 AND id <> $3`,
-        [MOTIF_EMAIL, NOM_ESSAI, u.id],
+        // L'adresse d'essai ET le nom « Testeur … » : jamais un compte réel
+        `SELECT id FROM utilisateur WHERE lower(email) LIKE $1 AND (nom LIKE $2 OR nom LIKE $3) AND id <> $4`,
+        [MOTIF_EMAIL, NOM_ESSAI, NOM_ESSAI_ANCIEN, u.id],
       )
     ).map((x) => x.id);
     if (!ids.length) return { supprimes: 0 };
@@ -585,7 +679,11 @@ export class ComptesEssaiService {
 
   /** Le Word remis aux testeurs : consignes, puis un tableau par groupe de comptes. */
   async word(
-    remis: (ProfilEssai & { motDePasse: string; code: string })[],
+    remis: (ProfilEssai & {
+      motDePasse: string;
+      code: string;
+      testeur: string;
+    })[],
     finAcces: string,
     adresse: string,
   ) {
@@ -623,12 +721,13 @@ export class ComptesEssaiService {
       });
     const COLS: [string, number][] = [
       ['N°', 4],
-      ['Poste', 26],
-      ['Structure', 20],
-      ['Adresse de connexion', 20],
-      ['Mot de passe', 12],
-      ['Code personnel', 10],
       ['Testeur', 12],
+      ['Poste', 21],
+      ['Structure', 16],
+      ['Adresse de connexion', 17],
+      ['Mot de passe', 11],
+      ['Code personnel', 9],
+      ['Remis à', 10],
     ];
     const cellule = (
       t: string,
@@ -660,12 +759,13 @@ export class ComptesEssaiService {
                 cantSplit: true,
                 children: [
                   cellule(String(depart + k + 1), 0),
-                  cellule(l.poste, 1),
-                  cellule(l.lieu, 2),
-                  cellule(l.email, 3, { fixe: true }),
-                  cellule(l.motDePasse, 4, { fixe: true, gras: true }),
-                  cellule(l.code, 5, { fixe: true, gras: true }),
-                  cellule('', 6),
+                  cellule(l.testeur, 1, { gras: true }),
+                  cellule(l.poste, 2),
+                  cellule(l.lieu, 3),
+                  cellule(l.email, 4, { fixe: true }),
+                  cellule(l.motDePasse, 5, { fixe: true, gras: true }),
+                  cellule(l.code, 6, { fixe: true, gras: true }),
+                  cellule('', 7),
                 ],
               }),
           ),
@@ -703,7 +803,8 @@ export class ComptesEssaiService {
       }),
       ...[
         `Ouvrez ${adresse} et connectez-vous avec l’adresse, le mot de passe puis le code personnel du compte (recopiez-les tels quels, majuscules comprises).`,
-        'Chaque compte est celui d’un vrai poste : il voit et fait exactement ce que ce poste verra et fera. Notez le nom du testeur dans la dernière colonne.',
+        'Chaque compte est celui d’un vrai poste : il voit et fait exactement ce que ce poste verra et fera.',
+        'Chaque compte porte le nom d’un testeur fictif (Testeur ALPHA, Testeur BRAVO…) : c’est ce nom qui apparaît dans les historiques, les visas et « qui peut agir ». Inscrivez dans la colonne « Remis à » le membre de la DGRHAS qui utilise le compte.',
         'Ces comptes travaillent sur les VRAIES données du système. Ne visez, ne validez et ne signez que des demandes d’essai, déposées au nom d’un membre de l’équipe d’essai, avec « ESSAI » au début de l’objet. Ne modifiez ni ne supprimez aucune fiche réelle du personnel.',
         'Pour chaque anomalie, notez le compte utilisé, la page, ce que vous avez fait et le message affiché : c’est ce qui permet de corriger.',
         'Plusieurs erreurs de mot de passe de suite bloquent la connexion un moment, pour tout le bureau s’il passe par la même connexion Internet : recopiez avec soin.',
