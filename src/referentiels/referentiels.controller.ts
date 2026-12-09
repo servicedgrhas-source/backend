@@ -9,6 +9,8 @@ import {
   Query,
 } from '@nestjs/common';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsInt,
   IsObject,
@@ -34,6 +36,15 @@ class ValeurDto {
   @IsOptional() @IsObject() donnees?: Record<string, unknown>;
   @IsOptional() @IsBoolean() actif?: boolean;
   @IsOptional() @IsInt() ordre?: number;
+}
+
+/** Le quota horaire d'un niveau, en un seul envoi (une ligne par matière du cycle). */
+class QuotaHoraireDto {
+  @IsString() @MaxLength(80) cycle: string;
+  @IsString() @MaxLength(60) niveau: string;
+  @IsArray()
+  @ArrayMaxSize(200)
+  lignes: { matiere: string; heures?: number | null; coefficient?: number | null }[];
 }
 
 /** Référentiels : listes de choix (avec recherche) et leur gestion dans l'Administration. */
@@ -88,6 +99,19 @@ export class ReferentielsController {
     @Body() dto: ValeurDto,
   ) {
     return this.service.enregistrer(u, id, dto);
+  }
+
+  /** Quota horaire d'un cycle : ses niveaux et, pour le niveau choisi, chaque matière. */
+  @Roles(...ROLES_TRAITEMENT, 'DDEPPSA')
+  @Get('quota-horaire')
+  quotaHoraire(@Query('cycle') cycle: string, @Query('niveau') niveau?: string) {
+    return this.service.quotaHoraire(String(cycle ?? ''), niveau || undefined);
+  }
+
+  @Roles('DG')
+  @Put('quota-horaire')
+  enregistrerQuotaHoraire(@Utilisateur() u: UtilisateurConnecte, @Body() dto: QuotaHoraireDto) {
+    return this.service.enregistrerQuotaHoraire(u, dto);
   }
 
   /** Reprise (ou complément) des référentiels de l'ancien système : n'écrase rien. */

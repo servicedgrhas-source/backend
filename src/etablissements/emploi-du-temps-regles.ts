@@ -562,7 +562,7 @@ export function genererEmploiDuTemps(e: {
         matiere: '',
         matiereLibelle: 'Programme',
         heures: 0,
-        raison: `aucun programme (heures par matière) pour le niveau « ${c.niveau} » : la classe n’a aucun cours ; ajoutez-le dans Administration › Référentiels › Programmes, ou corrigez le niveau de la classe`,
+        raison: `aucun programme (heures par matière) pour le niveau « ${c.niveau} » : la classe n’a aucun cours ; ajoutez-le dans Administration › Référentiels › Quota horaire, ou corrigez le niveau de la classe`,
       });
   nonPlaces.unshift(...manques);
   // Dans l'ordre des heures réelles (une plage à 07:00 avant le créneau de 07:30)

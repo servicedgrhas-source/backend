@@ -54,8 +54,8 @@ export const TYPES_REFERENTIEL: Record<
     aide: 'Générale, littéraire, scientifique, technique, sport, beaux-arts : le type se choisit sur chaque matière.',
   },
   PROGRAMME: {
-    libelle: 'Programmes (heures par semaine)',
-    aide: 'Pour chaque niveau et chaque matière : les heures par semaine et le coefficient. Ils servent au calcul de la masse horaire et du déficit d’enseignants.',
+    libelle: 'Quota horaire',
+    aide: 'Pour chaque niveau et chaque matière : les heures par semaine et le coefficient. Au collège et au lycée, elles servent au calcul de la masse horaire, du déficit d’enseignants et des emplois du temps.',
     parent: 'CYCLE',
   },
   POSTE: {
@@ -1222,5 +1222,145 @@ export class ReferentielsService implements OnApplicationBootstrap {
       parCode.set(l.code, x);
     }
     return bilan;
+  }
+
+  /* ------------------------- Quota horaire (référentiel PROGRAMME) ------------------------- */
+
+  /**
+   * Le quota horaire d'un cycle, en tableau (09/12/2026) : ses niveaux (avec le nombre de matières
+   * et le total d'heures déjà saisis) et, pour le niveau choisi, chaque matière du cycle avec ses
+   * heures par semaine et son coefficient. Une ligne de quota horaire = un niveau × une matière.
+   */
+  async quotaHoraire(cycle: string, niveau?: string) {
+    const [niveaux, matieres, lignes] = await Promise.all([
+      this.refs.find({
+        where: { type: 'NIVEAU', parent: cycle, actif: true },
+        order: { ordre: 'ASC', libelle: 'ASC' },
+      }),
+      this.refs.find({
+        where: { type: 'MATIERE', parent: cycle, actif: true },
+        order: { ordre: 'ASC', libelle: 'ASC' },
+      }),
+      this.refs.find({ where: { type: 'PROGRAMME', parent: cycle, actif: true } }),
+    ]);
+    const d = (r: Referentiel) =>
+      r.donnees as { niveau?: string; matiere?: string; heures?: number; coefficient?: number };
+    return {
+      cycle,
+      niveau: niveau ?? null,
+      niveaux: niveaux.map((n) => {
+        const l = lignes.filter((x) => d(x).niveau === n.code);
+        return {
+          code: n.code,
+          libelle: n.libelle,
+          matieres: l.length,
+          heures: Math.round(l.reduce((t, x) => t + (Number(d(x).heures) || 0), 0) * 100) / 100,
+        };
+      }),
+      matieres: matieres.map((m) => {
+        const l = niveau
+          ? lignes.find((x) => d(x).niveau === niveau && d(x).matiere === m.code)
+          : undefined;
+        return {
+          code: m.code,
+          libelle: m.libelle,
+          heures: l ? (Number(d(l).heures) || 0) : null,
+          coefficient: l ? (Number(d(l).coefficient) || null) : null,
+        };
+      }),
+    };
+  }
+
+  /**
+   * Enregistre d'un coup le quota horaire d'un niveau : une matière avec des heures est ajoutée ou
+   * mise à jour ; une matière laissée vide est retirée du niveau (désactivée, jamais effacée). Le
+   * niveau et les matières doivent appartenir au cycle. Une seule entrée au journal, avec le détail.
+   */
+  async enregistrerQuotaHoraire(
+    u: UtilisateurConnecte,
+    dto: {
+      cycle: string;
+      niveau: string;
+      lignes: { matiere: string; heures?: number | null; coefficient?: number | null }[];
+    },
+  ) {
+    const cycle = dto.cycle?.trim();
+    const niveau = await this.refs.findOne({
+      where: { type: 'NIVEAU', parent: cycle, code: dto.niveau },
+    });
+    if (!cycle || !niveau)
+      throw new BadRequestException('Choisissez un niveau de ce cycle.');
+    const matieres = new Map(
+      (await this.refs.find({ where: { type: 'MATIERE', parent: cycle } })).map((m) => [m.code, m]),
+    );
+    const inconnues = dto.lignes.filter((l) => !matieres.has(l.matiere)).map((l) => l.matiere);
+    if (inconnues.length)
+      throw new BadRequestException(
+        `Matière inconnue dans ce cycle : ${inconnues.join(', ')}. Ajoutez-la d’abord dans « Matières ».`,
+      );
+    const nombre = (v: unknown) => {
+      const n = Number(v);
+      return v === null || v === undefined || v === '' || !Number.isFinite(n) ? null : n;
+    };
+    for (const l of dto.lignes) {
+      const h = nombre(l.heures);
+      const c = nombre(l.coefficient);
+      if (h !== null && (h < 0 || h > 40))
+        throw new BadRequestException(
+          `${matieres.get(l.matiere)!.libelle} : ${h} h par semaine ? Écrivez un nombre entre 0 et 40.`,
+        );
+      if (c !== null && (c < 0 || c > 20))
+        throw new BadRequestException(
+          `${matieres.get(l.matiere)!.libelle} : coefficient ${c} ? Écrivez un nombre entre 0 et 20.`,
+        );
+    }
+    const changements: string[] = [];
+    await this.refs.manager.transaction(async (m) => {
+      const repo = m.getRepository(Referentiel);
+      for (const l of dto.lignes) {
+        const mat = matieres.get(l.matiere)!;
+        const code = `${niveau.code}|${mat.code}`.toUpperCase().slice(0, 60);
+        const ex = await repo.findOne({ where: { type: 'PROGRAMME', code } });
+        const h = nombre(l.heures);
+        const c = nombre(l.coefficient);
+        const avant = ex?.actif
+          ? { heures: Number(ex.donnees.heures) || 0, coefficient: Number(ex.donnees.coefficient) || null }
+          : null;
+        if (!h) {
+          // Vide (ou 0) : la matière n'est plus enseignée à ce niveau
+          if (avant) {
+            await repo.update(ex!.id, { actif: false });
+            changements.push(`${mat.libelle} : retirée (${avant.heures} h)`);
+          }
+          continue;
+        }
+        if (avant && avant.heures === h && avant.coefficient === c) continue;
+        const libelle = `${niveau.libelle} · ${mat.libelle}`;
+        const valeurs = {
+          type: 'PROGRAMME',
+          code,
+          libelle,
+          libelleNormalise: normaliser(libelle),
+          parent: cycle,
+          donnees: { ...(ex?.donnees ?? {}), niveau: niveau.code, matiere: mat.code, heures: h, coefficient: c },
+          actif: true,
+        };
+        if (ex) await repo.save({ ...ex, ...valeurs });
+        else await repo.save({ ...valeurs, departementId: null, ordre: 0, source: 'SAISIE' });
+        changements.push(
+          avant
+            ? `${mat.libelle} : ${avant.heures} h → ${h} h${avant.coefficient !== c ? ` (coef. ${avant.coefficient ?? '—'} → ${c ?? '—'})` : ''}`
+            : `${mat.libelle} : ${h} h${c ? ` (coef. ${c})` : ''}`,
+        );
+      }
+    });
+    if (changements.length)
+      await this.journal.log(u, 'QUOTA_HORAIRE_MODIFIE', 'referentiel', `${cycle}|${niveau.code}`, {
+        referentiel: 'Quota horaire',
+        cycle,
+        niveau: niveau.libelle,
+        changements,
+      });
+    return { ok: true, changements: changements.length, ...(await this.quotaHoraire(cycle, niveau.code)) };
   }
 }

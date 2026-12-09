@@ -1149,7 +1149,7 @@ export class EtablissementsService {
           ...(moyenne
             ? []
             : [
-                'Programme (heures par matière) manquant : à compléter dans Administration › Référentiels › Programmes.',
+                'Quota horaire (heures par matière) manquant : à compléter dans Administration › Référentiels › Quota horaire.',
               ]),
         ],
       };
@@ -1195,7 +1195,7 @@ export class EtablissementsService {
     if (!classes.length) alertes.push('Aucune classe saisie pour cette année.');
     if (sansProgramme.size)
       alertes.push(
-        `Programme (heures par matière) manquant pour : ${[...sansProgramme].join(', ')}. À compléter dans Administration › Référentiels › Programmes.`,
+        `Quota horaire (heures par matière) manquant pour : ${[...sansProgramme].join(', ')}. À compléter dans Administration › Référentiels › Quota horaire.`,
       );
     if (sansMatiere)
       alertes.push(
