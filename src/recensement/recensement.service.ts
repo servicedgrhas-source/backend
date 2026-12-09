@@ -694,11 +694,13 @@ export class RecensementService {
         statut: string;
         dateNaissance: string | null;
         matricule: string | null;
+        lieuNaissance: string | null;
         structureNom: string | null;
         total: number;
       }[]
     >(
       `SELECT a.id, a."nomComplet", a.statut, a."dateNaissance", a.matricule, s.nom AS "structureNom",
+              nullif(trim(a.donnees->>'LIEU_NAISSANCE'), '') AS "lieuNaissance",
               count(*) OVER ()::int AS total
          FROM agent_recense a LEFT JOIN structure s ON s.id = a."structureId"
         WHERE ${perimetre}

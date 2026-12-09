@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseIntPipe,
@@ -99,6 +100,15 @@ export class ReferentielsController {
     @Body() dto: ValeurDto,
   ) {
     return this.service.enregistrer(u, id, dto);
+  }
+
+  @Roles('DG')
+  @Delete('valeurs/:id')
+  supprimer(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.service.supprimer(u, id);
   }
 
   /** Quota horaire d'un cycle : ses niveaux et, pour le niveau choisi, chaque matière. */

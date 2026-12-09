@@ -1224,6 +1224,61 @@ export class ReferentielsService implements OnApplicationBootstrap {
     return bilan;
   }
 
+  /**
+   * Supprime une valeur (DG, 09/12/2026). Les fiches gardent ce qui y est écrit (le texte, pas un
+   * lien) ; une valeur dont dépend autre chose dans le système est refusée : on la désactive alors
+   * (elle n'est plus proposée, mais rien ne casse). La valeur complète va au journal.
+   */
+  async supprimer(u: UtilisateurConnecte, id: number) {
+    const r = await this.refs.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Valeur introuvable');
+    const desactiver = (raison: string) =>
+      new BadRequestException(
+        `« ${r.libelle} » ne peut pas être supprimé : ${raison}. Désactivez-le plutôt (Modifier › décocher « Active ») : il ne sera plus proposé.`,
+      );
+    const compter = async (sql: string, p: unknown[]) =>
+      Number((await this.refs.query<{ n: number }[]>(sql, p))[0]?.n ?? 0);
+    if (['ECHELLE', 'CATEGORIE_AGENT'].includes(r.type))
+      throw desactiver('les promotions et les retraites des agents se calculent avec lui');
+    if (r.type === 'CYCLE') {
+      const n =
+        (await compter(`SELECT count(*)::int n FROM referentiel WHERE parent = $1 AND type IN ('NIVEAU', 'MATIERE', 'PROGRAMME')`, [r.code])) +
+        (await compter(`SELECT count(*)::int n FROM structure WHERE cycle = $1`, [r.code]));
+      if (n) throw desactiver(`${n} niveau(x), matière(s), ligne(s) de quota horaire ou école(s) en dépendent`);
+    }
+    if (r.type === 'NIVEAU') {
+      const classes = await compter(
+        `SELECT count(*)::int n FROM classe c JOIN structure s ON s.id = c."structureId" WHERE c.niveau = $1 AND s.cycle = $2`,
+        [r.code, r.parent],
+      );
+      const lignes = await compter(
+        `SELECT count(*)::int n FROM referentiel WHERE type = 'PROGRAMME' AND actif AND parent = $1 AND donnees->>'niveau' = $2`,
+        [r.parent, r.code],
+      );
+      if (classes || lignes)
+        throw desactiver(
+          [classes && `${classes} classe(s) d’école portent ce niveau`, lignes && `il a ${lignes} matière(s) au quota horaire (videz-les d’abord)`]
+            .filter(Boolean)
+            .join(' et '),
+        );
+    }
+    if (r.type === 'MATIERE') {
+      const lignes = await compter(
+        `SELECT count(*)::int n FROM referentiel WHERE type = 'PROGRAMME' AND actif AND parent = $1 AND donnees->>'matiere' = $2`,
+        [r.parent, r.code],
+      );
+      if (lignes) throw desactiver(`elle a des heures à ${lignes} niveau(x) du quota horaire (videz-les d’abord)`);
+    }
+    await this.refs.delete(r.id);
+    await this.journal.log(u, 'REFERENTIEL_SUPPRIME', 'referentiel', String(r.id), {
+      type: r.type,
+      referentiel: TYPES_REFERENTIEL[r.type]?.libelle ?? r.type,
+      libelle: r.libelle,
+      valeur: { code: r.code, parent: r.parent, departementId: r.departementId, donnees: r.donnees, actif: r.actif, ordre: r.ordre, source: r.source },
+    });
+    return { supprime: true, libelle: r.libelle };
+  }
+
   /* ------------------------- Quota horaire (référentiel PROGRAMME) ------------------------- */
 
   /**

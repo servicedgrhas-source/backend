@@ -2191,6 +2191,10 @@ export class EvaluationAgent {
   @Column({ type: 'text', nullable: true }) commentaireSocial: string | null;
   @Column({ type: 'int', nullable: true }) structureId: number | null;
   @Column({ type: 'varchar', nullable: true }) evaluateur: string | null;
+  /** Fonction de l'évaluateur, écrite à l'évaluation (« Directeur d'école »…) (DG, 09/12/2026). */
+  @Column({ type: 'varchar', nullable: true }) fonctionEvaluateur: string | null;
+  /** Lieu de l'évaluation : l'école (ou la structure) de l'agent ce jour-là, en clair. */
+  @Column({ type: 'varchar', nullable: true }) lieu: string | null;
   /** Validée : l'évaluation est close et ne se modifie plus (avant, c'est un brouillon). */
   @Column({ type: 'timestamptz', nullable: true }) valideeLe: Date | null;
   @Column({ type: 'varchar', nullable: true }) valideePar: string | null;

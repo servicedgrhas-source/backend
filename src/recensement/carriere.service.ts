@@ -494,11 +494,16 @@ export class CarriereService {
         appreciation: string;
         decision: string | null;
         evaluateur: string | null;
+        fonctionEvaluateur: string | null;
+        lieu: string | null;
       }[]
     >(
-      `SELECT id, annee, to_char(date, 'YYYY-MM-DD') AS date, "competenceProfessionnelle" AS pro,
-              "competenceSociale" AS social, globale, appreciation, decision, evaluateur
-         FROM evaluation_agent WHERE "agentId" = $1 AND "valideeLe" IS NOT NULL`,
+      `SELECT e.id, e.annee, to_char(e.date, 'YYYY-MM-DD') AS date, e."competenceProfessionnelle" AS pro,
+              e."competenceSociale" AS social, e.globale, e.appreciation, e.decision, e.evaluateur,
+              e."fonctionEvaluateur", COALESCE(e.lieu, s.nom) AS lieu
+         FROM evaluation_agent e LEFT JOIN structure s ON s.id = e."structureId"
+        WHERE e."agentId" = $1 AND e."valideeLe" IS NOT NULL
+        ORDER BY e.date DESC, e.annee DESC`,
       [id],
     );
     for (const e of evaluations)
@@ -510,7 +515,7 @@ export class CarriereService {
         nature: 'Évaluation',
         intitule: `Évaluation ${e.annee} : ${e.appreciation.toLowerCase()} (${String(e.globale).replace('.', ',')}/5)`,
         acte: null,
-        lieu: null,
+        lieu: e.lieu,
         changements: [],
         commentaire: [
           `Compétence professionnelle ${e.pro}/5, compétence sociale ${e.social}/5`,
@@ -519,7 +524,9 @@ export class CarriereService {
           .filter(Boolean)
           .join(' · '),
         fichier: false,
-        origine: e.evaluateur ? `Évalué par ${e.evaluateur}` : null,
+        origine: e.evaluateur
+          ? `Évalué par ${e.evaluateur}${e.fonctionEvaluateur ? `, ${e.fonctionEvaluateur}` : ''}`
+          : null,
         modifiable: false,
       });
 
@@ -618,6 +625,19 @@ export class CarriereService {
             mere: texte(x.MERE),
           })),
       },
+      // Les cinq dernières évaluations validées (DG, 09/12/2026), pour la fiche imprimée
+      evaluations: evaluations.slice(0, 5).map((e) => ({
+        annee: e.annee,
+        date: e.date,
+        professionnelle: e.pro,
+        sociale: e.social,
+        globale: Number(e.globale),
+        appreciation: e.appreciation,
+        decision: e.decision,
+        evaluateur: e.evaluateur,
+        fonctionEvaluateur: e.fonctionEvaluateur,
+        lieu: e.lieu,
+      })),
       signature: {
         titre: this.params.get('DG_TITRE'),
         nom: this.params.get('DG_NOM') || null,

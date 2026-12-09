@@ -1190,14 +1190,55 @@ export class SuiviService implements OnApplicationBootstrap {
     };
   }
 
+  /**
+   * Lieu de l'évaluation (DG, 09/12/2026) : l'école ou la structure de l'agent ce jour-là, sinon
+   * le lieu de service écrit sur sa fiche.
+   */
+  private async lieuAgent(a: { structureId: number | null; donnees?: Record<string, unknown> | null }) {
+    if (a.structureId) {
+      const [s] = await this.evaluations.query<{ nom: string }[]>(
+        `SELECT nom FROM structure WHERE id = $1`,
+        [a.structureId],
+      );
+      if (s?.nom) return s.nom;
+    }
+    const l = a.donnees?.LIEU_SERVICE;
+    return typeof l === 'string' && l.trim() ? l.trim().slice(0, 250) : null;
+  }
+
+  /**
+   * Fonction proposée pour l'évaluateur : celle qu'il a écrite à sa dernière évaluation ; sinon,
+   * pour le compte d'une structure, la fonction écrite sur la fiche de son responsable.
+   */
+  private async fonctionProposee(u: UtilisateurConnecte) {
+    const [d] = await this.evaluations.query<{ f: string }[]>(
+      `SELECT "fonctionEvaluateur" AS f FROM evaluation_agent
+        WHERE evaluateur = $1 AND "fonctionEvaluateur" IS NOT NULL
+        ORDER BY "modifieLe" DESC LIMIT 1`,
+      [u.nom],
+    );
+    if (d?.f) return d.f;
+    if (u.role === 'STRUCTURE' && u.structureId) {
+      const [r] = await this.evaluations.query<{ f: string | null }[]>(
+        `SELECT a.donnees->>'FONCTION' AS f FROM structure s JOIN agent_recense a ON a.id = s."responsableId"
+          WHERE s.id = $1`,
+        [u.structureId],
+      );
+      if (r?.f) return r.f;
+    }
+    return null;
+  }
+
   async evaluationsAgent(u: UtilisateurConnecte, agentId: number) {
-    await this.rec.trouver(u, agentId);
+    const a = await this.rec.trouver(u, agentId);
     const liste = await this.evaluations.find({
       where: { agentId },
       order: { annee: 'DESC' },
     });
     return {
       evaluations: liste.map((e) => this.presenter(e)),
+      evaluateur: { nom: u.nom, fonction: await this.fonctionProposee(u) },
+      lieuActuel: await this.lieuAgent(a),
       anneeCourante: this.annee(),
       decisions: DECISIONS,
       appreciations: APPRECIATIONS.slice(1),
@@ -1219,6 +1260,7 @@ export class SuiviService implements OnApplicationBootstrap {
       decision?: string | null;
       commentaireProfessionnel?: string | null;
       commentaireSocial?: string | null;
+      fonctionEvaluateur?: string | null;
       valider?: boolean;
     },
   ) {
@@ -1243,6 +1285,12 @@ export class SuiviService implements OnApplicationBootstrap {
         );
     const date = dto.date && DATE.test(dto.date) ? dto.date : aujourdhui();
     const globale = (pro + social) / 2;
+    const fonctionEvaluateur =
+      texte(dto.fonctionEvaluateur, 200) ?? (await this.fonctionProposee(u));
+    if (dto.valider && !fonctionEvaluateur)
+      throw new BadRequestException(
+        'Écrivez votre fonction (« Directeur d’école », « Chef de service »…) : elle figure sur la fiche de l’agent.',
+      );
     const e = existante ?? this.evaluations.create({ agentId, annee });
     Object.assign(e, {
       date,
@@ -1254,7 +1302,9 @@ export class SuiviService implements OnApplicationBootstrap {
       commentaireProfessionnel: texte(dto.commentaireProfessionnel, 1000),
       commentaireSocial: texte(dto.commentaireSocial, 1000),
       structureId: a.structureId,
+      lieu: await this.lieuAgent(a),
       evaluateur: u.nom,
+      fonctionEvaluateur,
       valideeLe: dto.valider ? new Date() : null,
       valideePar: dto.valider ? u.nom : null,
     });
