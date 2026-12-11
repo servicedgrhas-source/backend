@@ -28,7 +28,9 @@ import {
   cycleCompatible,
   LIBELLE_CYCLE,
   NOTES_AFFECTATION,
+  TYPES_NOTE_AFFECTATION,
   type Cycle,
+  type TypeNoteAffectation,
 } from '../common/referentiels';
 
 import {
@@ -1115,16 +1117,18 @@ export class AffectationService {
   }
 
   /**
-   * Changer de département après la signature (DG, 11/12/2026) : la personne quitte la note
-   * signée (le papier signé ne change pas, la note quittée est gardée dans « notesQuittees ») et
-   * redevient prête : elle entre dans la note de son lot en préparation, ou dans une nouvelle note.
-   * Déjà déportée dans la base du personnel, sa fiche suivra quand la nouvelle note sera signée.
+   * Changer de département ou de note après la signature (DG, 11/12/2026) : la personne quitte la
+   * note signée (le papier signé ne change pas, la note quittée est gardée dans « notesQuittees »)
+   * et redevient prête : elle entre dans la note de son lot en préparation (celle de son nouveau
+   * type, ex. personnel administratif), ou dans une nouvelle note. Déjà déportée dans la base du
+   * personnel, sa fiche suivra quand la nouvelle note sera signée.
    */
   async changerDepartement(
     u: UtilisateurConnecte,
     id: string,
     dto: {
-      departementId: number;
+      departementId?: number | null;
+      typeNote?: string | null;
       etablissement?: string | null;
       structure?: string | null;
       motif: string;
@@ -1133,7 +1137,7 @@ export class AffectationService {
     const aff = await this.obtenir(id);
     if (aff.statut !== 'AFFECTE' || !aff.noteId)
       throw new BadRequestException(
-        'Cette personne n’est dans aucune note validée : changez son département avec « Régler le problème » ou une recommandation.',
+        'Cette personne n’est dans aucune note validée : changez son département ou sa note avec « Régler le problème » ou une recommandation.',
       );
     const [note] = await this.affectations.query<
       { numero: string | null; statut: string; date: string | null }[]
@@ -1143,32 +1147,44 @@ export class AffectationService {
     );
     if (note && note.statut !== 'SIGNEE')
       throw new BadRequestException(
-        'Sa note est validée mais pas encore signée : rouvrez-la (bouton « Rouvrir » de la note), puis changez son département avant de la soumettre à nouveau.',
+        'Sa note est validée mais pas encore signée : rouvrez-la (bouton « Rouvrir » de la note), faites le changement, puis soumettez-la à nouveau.',
       );
     const motif = (dto.motif ?? '').trim();
     if (motif.length < 5)
       throw new BadRequestException(
         'Écrivez le motif du changement (il reste dans son dossier).',
       );
+    const typeNote = dto.typeNote || aff.typeNote;
+    if (!(TYPES_NOTE_AFFECTATION as readonly string[]).includes(typeNote))
+      throw new BadRequestException('Choisissez la nouvelle note.');
     const dep = await this.deps.findOne({
-      where: { id: Number(dto.departementId) },
+      where: { id: Number(dto.departementId || aff.departementId || -1) },
     });
-    if (!dep) throw new BadRequestException('Choisissez le nouveau département.');
-    if (dep.id === aff.departementId)
+    if (!dep)
+      throw new BadRequestException('Choisissez le nouveau département.');
+    if (dep.id === aff.departementId && typeNote === aff.typeNote)
       throw new BadRequestException(
-        `Elle est déjà affectée dans le département ${dep.nom} : choisissez un autre département.`,
+        `Elle est déjà dans la note « ${NOTES_AFFECTATION[typeNote as TypeNoteAffectation]?.libelle ?? typeNote} » du département ${dep.nom} : choisissez un autre département ou une autre note.`,
       );
+    // Personnel administratif : une structure (par défaut la DDEPPSA du département) ; les autres notes n'en ont pas
     const structure =
-      aff.typeNote === 'PERS_ADM'
+      typeNote === 'PERS_ADM'
         ? structureAbregee(
-            (dto.structure ?? '').trim() || `DDEPPSA ${dep.nom}`,
+            (dto.structure ?? '').trim() ||
+              (aff.typeNote === 'PERS_ADM' && dep.id === aff.departementId
+                ? (aff.structure ?? '')
+                : '') ||
+              `DDEPPSA ${dep.nom}`,
             await siglesDesDirections(this.affectations),
           )
-        : aff.structure;
+        : null;
+    const libelle = (t: string) =>
+      NOTES_AFFECTATION[t as TypeNoteAffectation]?.libelle ?? t;
     const quittee = {
       noteId: aff.noteId,
       numero: note?.numero ?? null,
       dateSignature: note?.date ?? null,
+      typeNote: libelle(aff.typeNote),
       departement: aff.departement?.nom ?? null,
       etablissement: aff.etablissement ?? aff.structure ?? null,
       motif,
@@ -1178,6 +1194,7 @@ export class AffectationService {
     await this.affectations.update(id, {
       statut: 'A_TRAITER',
       noteId: null,
+      typeNote,
       departementId: dep.id,
       etablissement: (dto.etablissement ?? '').trim() || null,
       structure,
@@ -1186,18 +1203,23 @@ export class AffectationService {
     });
     await this.journal.log(
       u,
-      'AFFECTATION_CHANGEMENT_DEPARTEMENT',
+      'AFFECTATION_CHANGEMENT_APRES_SIGNATURE',
       'affectation',
       id,
       {
         personne: aff.agent?.nomComplet,
         noteQuittee: quittee.numero,
-        avant: quittee.departement,
-        apres: dep.nom,
+        avant: `${quittee.typeNote} – ${quittee.departement ?? '?'}`,
+        apres: `${libelle(typeNote)} – ${dep.nom}`,
         motif,
       },
     );
-    return { ok: true, departement: dep.nom, noteQuittee: quittee.numero };
+    return {
+      ok: true,
+      departement: dep.nom,
+      note: libelle(typeNote),
+      noteQuittee: quittee.numero,
+    };
   }
 
   /* ------------------------- Recommandations -------------------------- */

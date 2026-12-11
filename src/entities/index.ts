@@ -126,6 +126,8 @@ export class EvenementSecurite {
 }
 
 @Entity('journal')
+// Historique d'un dossier (« les 30 dernières actions sur cette fiche ») : sans index, tout le journal est lu
+@Index('IDX_journal_entite_date', ['entiteId', 'date'])
 export class Journal {
   @PrimaryGeneratedColumn() id: number;
   @Index() @CreateDateColumn() date: Date;
@@ -429,6 +431,8 @@ export class Affectation {
     noteId: string;
     numero: string | null;
     dateSignature: string | null;
+    /** Libellé de la note quittée (Primaire, Personnel administratif…). */
+    typeNote?: string;
     departement: string | null;
     etablissement: string | null;
     motif: string;
@@ -1752,6 +1756,8 @@ export class ModificationRecensement {
 @Entity('agent_recense')
 // (index sur contentieux->>'etat' : créé par la migration IndexAgentsAjoutes, à ne pas supprimer)
 @Index('IDX_agent_recense_contentieux_etat', { synchronize: false })
+// Retrouver une fiche par sa date de naissance (dossier d'un recruté, rapprochements)
+@Index('IDX_agent_recense_date_naissance', ['dateNaissance'])
 export class AgentRecense {
   @PrimaryGeneratedColumn() id: number;
   /** N° de fiche donné automatiquement (REC-000123). */

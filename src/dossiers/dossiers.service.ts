@@ -319,79 +319,94 @@ export class DossiersService {
   async dossier(id: string, voirInterne: boolean) {
     const a = await this.agents.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Dossier introuvable');
-    const regles = await this.affSvc.reglesParCode();
     const p = this.affSvc.parametresCalcul();
+    // Note de la personne : sans son contenu figé (toute la note, des centaines de lignes)
+    const champsNote = {
+      id: true,
+      statut: true,
+      numero: true,
+      dateSignature: true,
+      typeNote: true,
+    } as const;
+    const cle = normaliser(a.nomComplet);
+    // Lectures indépendantes lancées ensemble (DG 11/12/2026 : la fiche mettait du temps à s'ouvrir)
+    const [regles, aff, paquet, membre, historique, toutesMutations, horsSysteme, ficheId] =
+      await Promise.all([
+        this.affSvc.reglesParCode(),
+        this.affectations.findOne({
+          where: { agentId: id },
+          relations: { departement: true },
+          loadEagerRelations: false,
+        }),
+        a.lotPublication?.paquetId
+          ? this.paquets.findOne({ where: { id: a.lotPublication.paquetId } })
+          : null,
+        a.membreCommissionId
+          ? this.membres.findOne({ where: { id: a.membreCommissionId } })
+          : null,
+        this.journal.find({
+          where: { entiteId: id },
+          order: { date: 'DESC' },
+          take: 30,
+        }),
+        // Demandes de mutation au même nom (peut être un homonyme)
+        this.mutations.find({
+          select: [
+            'id',
+            'nomComplet',
+            'motif',
+            'numeroEnregistrement',
+            'instructionMinistre',
+            'retiree',
+            'noteId',
+          ],
+        }),
+        // Notes signées hors du système (fichier de contrôle des affectations)
+        this.refsNotes.find({
+          where: { agentId: id },
+          order: { date: 'ASC' },
+        }),
+        this.ficheDuPersonnel(a.nomComplet, a.dateNaissance),
+      ]);
     const r = regleDeLAgent(a, regles);
     const c = estContractuel(a, p, r?.categorie);
-    const aff = await this.affectations.findOne({
-      where: { agentId: id },
-      relations: { departement: true },
-      loadEagerRelations: false,
-    });
-    const note = aff?.noteId
-      ? await this.notes.findOne({ where: { id: aff.noteId } })
-      : // Pas encore dans une note validée : note ouverte de son lot et de son type
-        aff
-        ? await this.notes.findOne({
+    // Pas encore dans une note validée : note ouverte (à soumettre, sinon soumise) de son lot et de son type
+    const ouverte = (statut: 'BROUILLON' | 'SOUMISE') =>
+      aff
+        ? this.notes.findOne({
+            select: champsNote,
             where: {
               module: 'AFFECTATION',
               lotPublicationId: aff.lotPublicationId,
               typeNote: aff.typeNote,
-              statut: 'BROUILLON',
+              statut,
             },
           })
-        : null;
-    const noteSoumise =
-      !note && aff && aff.statut === 'A_TRAITER'
-        ? await this.notes.findOne({
-            where: {
-              module: 'AFFECTATION',
-              lotPublicationId: aff.lotPublicationId,
-              typeNote: aff.typeNote,
-              statut: 'SOUMISE',
-            },
-          })
-        : null;
+        : Promise.resolve(null);
+    const [note, noteSoumise] = aff?.noteId
+      ? [
+          await this.notes.findOne({
+            select: champsNote,
+            where: { id: aff.noteId },
+          }),
+          null,
+        ]
+      : await Promise.all([
+          ouverte('BROUILLON'),
+          aff?.statut === 'A_TRAITER' ? ouverte('SOUMISE') : null,
+        ]);
     const n = note ?? noteSoumise;
-    const paquet = a.lotPublication?.paquetId
-      ? await this.paquets.findOne({ where: { id: a.lotPublication.paquetId } })
-      : null;
-    const membre = a.membreCommissionId
-      ? await this.membres.findOne({ where: { id: a.membreCommissionId } })
-      : null;
-    const historique = await this.journal.find({
-      where: { entiteId: id },
-      order: { date: 'DESC' },
-      take: 30,
-    });
-    // Demandes de mutation au même nom (peut être un homonyme)
-    const cle = normaliser(a.nomComplet);
-    const mutations = (
-      await this.mutations.find({
-        select: [
-          'id',
-          'nomComplet',
-          'motif',
-          'numeroEnregistrement',
-          'instructionMinistre',
-          'retiree',
-          'noteId',
-        ],
-      })
-    ).filter((m) => normaliser(m.nomComplet) === cle);
+    const mutations = toutesMutations.filter(
+      (m) => normaliser(m.nomComplet) === cle,
+    );
     const { reference } = referenceTexte(a);
 
     const etapes = this.etapes(a, aff, n);
-    // Notes signées hors du système (fichier de contrôle des affectations)
-    const horsSysteme = await this.refsNotes.find({
-      where: { agentId: id },
-      order: { date: 'ASC' },
-    });
     const etape = etapes.filter((e) => e.fait).at(-1)?.titre ?? 'Saisi';
     return {
       id: a.id,
       // Sa fiche dans la Base du personnel (bouton « Voir sa fiche »)
-      ficheId: await this.ficheDuPersonnel(a.nomComplet, a.dateNaissance),
+      ficheId,
       etape:
         horsSysteme.length && aff?.statut !== 'AFFECTE'
           ? 'Affecté (note signée hors du système)'

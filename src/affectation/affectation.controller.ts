@@ -156,7 +156,8 @@ class RecommandationDto {
 }
 
 class ChangerDepartementDto {
-  @IsInt() departementId: number;
+  @IsOptional() @IsInt() departementId?: number | null;
+  @IsOptional() @IsString() @MaxLength(40) typeNote?: string | null;
   @IsOptional() @IsString() @MaxLength(300) etablissement?: string | null;
   @IsOptional() @IsString() @MaxLength(300) structure?: string | null;
   @IsString() @MaxLength(2000) motif: string;
