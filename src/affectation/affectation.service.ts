@@ -833,6 +833,21 @@ export class AffectationService {
       }))
         dejaAffectes.set(r.agentId, r.brut);
     const doublons = await this.doublonsActifs(liste);
+    // Note où chaque affecté figure (n°, statut) : changer de département n'est offert qu'après signature
+    const noteIds = [
+      ...new Set(liste.map((x) => x.noteId).filter((x): x is string => !!x)),
+    ];
+    const notes = new Map(
+      (noteIds.length
+        ? await this.affectations.query<
+            { id: string; numero: string | null; statut: string; date: string | null }[]
+          >(
+            `SELECT id, numero, statut, to_char("dateSignature", 'YYYY-MM-DD') AS date FROM note_service WHERE id = ANY($1::uuid[])`,
+            [noteIds],
+          )
+        : []
+      ).map((n) => [n.id, n] as const),
+    );
     return liste.map((aff) => {
       const d = deriver(aff, regles, p);
       const doublon = doublons.get(aff.agentId);
@@ -850,6 +865,14 @@ export class AffectationService {
         ...aff,
         derive: d,
         recommandationEnAttente: attente.has(aff.id),
+        note: aff.noteId
+          ? (() => {
+              const n = notes.get(aff.noteId);
+              return n
+                ? { numero: n.numero, statut: n.statut, dateSignature: n.date }
+                : null;
+            })()
+          : null,
       };
     });
   }
@@ -1089,6 +1112,92 @@ export class AffectationService {
     });
     await this.journal.log(u, 'REINTEGRATION_AFFECTATION', 'affectation', id);
     return { ok: true };
+  }
+
+  /**
+   * Changer de département après la signature (DG, 11/12/2026) : la personne quitte la note
+   * signée (le papier signé ne change pas, la note quittée est gardée dans « notesQuittees ») et
+   * redevient prête : elle entre dans la note de son lot en préparation, ou dans une nouvelle note.
+   * Déjà déportée dans la base du personnel, sa fiche suivra quand la nouvelle note sera signée.
+   */
+  async changerDepartement(
+    u: UtilisateurConnecte,
+    id: string,
+    dto: {
+      departementId: number;
+      etablissement?: string | null;
+      structure?: string | null;
+      motif: string;
+    },
+  ) {
+    const aff = await this.obtenir(id);
+    if (aff.statut !== 'AFFECTE' || !aff.noteId)
+      throw new BadRequestException(
+        'Cette personne n’est dans aucune note validée : changez son département avec « Régler le problème » ou une recommandation.',
+      );
+    const [note] = await this.affectations.query<
+      { numero: string | null; statut: string; date: string | null }[]
+    >(
+      `SELECT numero, statut, to_char("dateSignature", 'YYYY-MM-DD') AS date FROM note_service WHERE id = $1`,
+      [aff.noteId],
+    );
+    if (note && note.statut !== 'SIGNEE')
+      throw new BadRequestException(
+        'Sa note est validée mais pas encore signée : rouvrez-la (bouton « Rouvrir » de la note), puis changez son département avant de la soumettre à nouveau.',
+      );
+    const motif = (dto.motif ?? '').trim();
+    if (motif.length < 5)
+      throw new BadRequestException(
+        'Écrivez le motif du changement (il reste dans son dossier).',
+      );
+    const dep = await this.deps.findOne({
+      where: { id: Number(dto.departementId) },
+    });
+    if (!dep) throw new BadRequestException('Choisissez le nouveau département.');
+    if (dep.id === aff.departementId)
+      throw new BadRequestException(
+        `Elle est déjà affectée dans le département ${dep.nom} : choisissez un autre département.`,
+      );
+    const structure =
+      aff.typeNote === 'PERS_ADM'
+        ? structureAbregee(
+            (dto.structure ?? '').trim() || `DDEPPSA ${dep.nom}`,
+            await siglesDesDirections(this.affectations),
+          )
+        : aff.structure;
+    const quittee = {
+      noteId: aff.noteId,
+      numero: note?.numero ?? null,
+      dateSignature: note?.date ?? null,
+      departement: aff.departement?.nom ?? null,
+      etablissement: aff.etablissement ?? aff.structure ?? null,
+      motif,
+      le: new Date().toISOString(),
+      par: u.nom,
+    };
+    await this.affectations.update(id, {
+      statut: 'A_TRAITER',
+      noteId: null,
+      departementId: dep.id,
+      etablissement: (dto.etablissement ?? '').trim() || null,
+      structure,
+      traitePar: u.initiales ?? u.nom,
+      notesQuittees: [...(aff.notesQuittees ?? []), quittee],
+    });
+    await this.journal.log(
+      u,
+      'AFFECTATION_CHANGEMENT_DEPARTEMENT',
+      'affectation',
+      id,
+      {
+        personne: aff.agent?.nomComplet,
+        noteQuittee: quittee.numero,
+        avant: quittee.departement,
+        apres: dep.nom,
+        motif,
+      },
+    );
+    return { ok: true, departement: dep.nom, noteQuittee: quittee.numero };
   }
 
   /* ------------------------- Recommandations -------------------------- */

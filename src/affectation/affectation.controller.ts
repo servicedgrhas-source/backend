@@ -155,6 +155,13 @@ class RecommandationDto {
   @IsOptional() @IsString() @MaxLength(1000) motif?: string | null;
 }
 
+class ChangerDepartementDto {
+  @IsInt() departementId: number;
+  @IsOptional() @IsString() @MaxLength(300) etablissement?: string | null;
+  @IsOptional() @IsString() @MaxLength(300) structure?: string | null;
+  @IsString() @MaxLength(2000) motif: string;
+}
+
 class MotifDto {
   @IsString() motif: string;
 }
@@ -659,6 +666,16 @@ export class AffectationController {
     @Body() dto: MotifDto,
   ) {
     return this.service.exclure(u, id, dto.motif);
+  }
+
+  @Roles(...ROLES_TRAITEMENT)
+  @Post('affectations/:id/changer-departement')
+  changerDepartement(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id') id: string,
+    @Body() dto: ChangerDepartementDto,
+  ) {
+    return this.service.changerDepartement(u, id, dto);
   }
 
   @Roles(...ROLES_TRAITEMENT)

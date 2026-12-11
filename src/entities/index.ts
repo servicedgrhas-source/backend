@@ -420,6 +420,21 @@ export class Affectation {
    */
   @Column({ type: 'timestamptz', nullable: true }) deporteLe: Date | null;
   @Column({ type: 'varchar', nullable: true }) deportePar: string | null;
+  /**
+   * Notes signées que la personne a quittées pour changer de département (DG, 11/12/2026) : le
+   * papier signé ne change pas, la personne entre dans une nouvelle note ; la trace reste ici.
+   */
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  notesQuittees: {
+    noteId: string;
+    numero: string | null;
+    dateSignature: string | null;
+    departement: string | null;
+    etablissement: string | null;
+    motif: string;
+    le: string;
+    par: string;
+  }[];
   @CreateDateColumn() creeLe: Date;
   @UpdateDateColumn() modifieLe: Date;
 }
