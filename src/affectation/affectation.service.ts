@@ -1132,6 +1132,7 @@ export class AffectationService {
       etablissement?: string | null;
       structure?: string | null;
       motif: string;
+      gradeCode?: string | null;
     },
   ) {
     const aff = await this.obtenir(id);
@@ -1178,6 +1179,40 @@ export class AffectationService {
             await siglesDesDirections(this.affectations),
           )
         : null;
+    // Grade (DG, 11/12/2026) : au personnel administratif, il est choisi parmi ceux que permet le
+    // diplôme (ex. BAC : Inst., SPA, ASP) ; vers une note d'enseignants, retour au grade du diplôme
+    const agent = aff.agent
+      ? await this.agents.findOne({ where: { id: aff.agent.id }, loadEagerRelations: false })
+      : null;
+    const regle = agent?.diplomeCode
+      ? await this.regles.findOne({ where: { code: agent.diplomeCode } })
+      : null;
+    const gradeAvant = agent ? regleDeLAgent(agent, new Map(regle ? [[regle.code, regle]] : [])) : null;
+    let gradeChoisi: Agent['gradeChoisi'] | undefined;
+    if (typeNote === 'PERS_ADM') {
+      const permis = [regle?.gradeCode, ...(regle?.gradesAutres ?? [])].filter(Boolean) as string[];
+      const code = (dto.gradeCode ?? '').trim();
+      if (!code)
+        throw new BadRequestException(
+          'Choisissez son grade au personnel administratif (parmi ceux que permet son diplôme).',
+        );
+      if (!permis.includes(code))
+        throw new BadRequestException(
+          'Ce grade n’est pas permis pour son diplôme : rattachez-le au diplôme dans Règles des diplômes et grades.',
+        );
+      if (code === regle?.gradeCode) gradeChoisi = null;
+      else {
+        const g = await this.agents.manager.findOne(Grade, { where: { code } });
+        if (!g) throw new NotFoundException('Grade introuvable');
+        gradeChoisi = copieGrade(g, u.nom);
+      }
+    } else if (aff.typeNote === 'PERS_ADM' && agent?.gradeChoisi) gradeChoisi = null;
+    const gradeApres =
+      gradeChoisi === undefined
+        ? gradeAvant
+        : agent
+          ? regleDeLAgent({ ...agent, gradeChoisi }, new Map(regle ? [[regle.code, regle]] : []))
+          : null;
     const libelle = (t: string) =>
       NOTES_AFFECTATION[t as TypeNoteAffectation]?.libelle ?? t;
     const quittee = {
@@ -1201,6 +1236,8 @@ export class AffectationService {
       traitePar: u.initiales ?? u.nom,
       notesQuittees: [...(aff.notesQuittees ?? []), quittee],
     });
+    if (agent && gradeChoisi !== undefined)
+      await this.agents.update(agent.id, { gradeChoisi });
     await this.journal.log(
       u,
       'AFFECTATION_CHANGEMENT_APRES_SIGNATURE',
@@ -1211,6 +1248,9 @@ export class AffectationService {
         noteQuittee: quittee.numero,
         avant: `${quittee.typeNote} – ${quittee.departement ?? '?'}`,
         apres: `${libelle(typeNote)} – ${dep.nom}`,
+        ...(gradeAvant?.grade !== gradeApres?.grade
+          ? { grade: `${gradeAvant?.grade ?? '?'} → ${gradeApres?.grade ?? '?'}` }
+          : {}),
         motif,
       },
     );
@@ -1219,6 +1259,7 @@ export class AffectationService {
       departement: dep.nom,
       note: libelle(typeNote),
       noteQuittee: quittee.numero,
+      grade: gradeApres?.grade ?? null,
     };
   }
 

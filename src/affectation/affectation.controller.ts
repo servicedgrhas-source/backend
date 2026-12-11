@@ -161,6 +161,8 @@ class ChangerDepartementDto {
   @IsOptional() @IsString() @MaxLength(300) etablissement?: string | null;
   @IsOptional() @IsString() @MaxLength(300) structure?: string | null;
   @IsString() @MaxLength(2000) motif: string;
+  /** Grade choisi quand la personne passe au personnel administratif (parmi ceux de son diplôme). */
+  @IsOptional() @IsString() @MaxLength(40) gradeCode?: string | null;
 }
 
 class MotifDto {
