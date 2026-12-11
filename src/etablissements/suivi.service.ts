@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -1307,6 +1308,10 @@ export class SuiviService implements OnApplicationBootstrap {
       fonctionEvaluateur,
       valideeLe: dto.valider ? new Date() : null,
       valideePar: dto.valider ? u.nom : null,
+      // Une nouvelle validation attend un nouvel avis de la DGRHAS
+      avisDgrhas: null,
+      viseeLe: null,
+      viseePar: null,
     });
     const r = await this.evaluations.save(e);
     await this.journal.log(
@@ -1379,6 +1384,69 @@ export class SuiviService implements OnApplicationBootstrap {
     return { supprime: true };
   }
 
+  /** La DGRHAS (ses agents, chefs de service, directeurs, DG) : avis et annulation des évaluations. */
+  private verifierDgrhas(u: UtilisateurConnecte) {
+    if (!['ADMIN', 'AGENT', 'CHEF_SERVICE', 'DIRECTEUR', 'BUREAU_ETUDES', 'DG'].includes(u.role))
+      throw new ForbiddenException('Seule la DGRHAS donne son avis sur une évaluation ou l’annule.');
+  }
+
+  private async evaluationValidee(u: UtilisateurConnecte, agentId: number, id: string) {
+    this.verifierDgrhas(u);
+    await this.rec.trouver(u, agentId);
+    const e = await this.evaluations.findOne({ where: { id, agentId } });
+    if (!e) throw new NotFoundException('Évaluation introuvable');
+    if (!e.valideeLe)
+      throw new BadRequestException(
+        `L’évaluation ${e.annee} est encore un brouillon : le chef de la structure la valide d’abord.`,
+      );
+    return e;
+  }
+
+  /**
+   * Avis de la DGRHAS sur une évaluation validée par le chef de la structure (DG, 11/12/2026).
+   * Il peut être redonné (corrigé) tant que l'évaluation n'est pas annulée.
+   */
+  async viserEvaluation(u: UtilisateurConnecte, agentId: number, id: string, dto: { avis?: string | null }) {
+    const e = await this.evaluationValidee(u, agentId, id);
+    const avis = texte(dto.avis, 2000);
+    if (!avis) throw new BadRequestException('Écrivez l’avis de la DGRHAS.');
+    Object.assign(e, { avisDgrhas: avis, viseeLe: new Date(), viseePar: u.nom });
+    const r = await this.evaluations.save(e);
+    await this.journal.log(u, 'PERSONNEL_EVALUATION_AVIS_DGRHAS', 'agent_recense', agentId, { annee: e.annee, avis });
+    return this.presenter(r);
+  }
+
+  /**
+   * Annulation d'une évaluation validée par la DGRHAS, avec un avis motivé (DG, 11/12/2026) : un
+   * chef peut mal noter par colère ou par règlement de compte. L'évaluation redevient un brouillon
+   * (les notes restent, l'évaluateur les reprend) ; l'annulation et les notes annulées sont gardées.
+   */
+  async annulerEvaluation(u: UtilisateurConnecte, agentId: number, id: string, dto: { motif?: string | null }) {
+    const e = await this.evaluationValidee(u, agentId, id);
+    const motif = texte(dto.motif, 2000);
+    if (!motif || motif.length < 15)
+      throw new BadRequestException(
+        'Motivez l’annulation (au moins une phrase) : l’évaluateur la lira avant de reprendre l’évaluation.',
+      );
+    e.annulations = [
+      ...(e.annulations ?? []),
+      {
+        le: new Date().toISOString(),
+        par: u.nom,
+        motif,
+        professionnelle: e.competenceProfessionnelle,
+        sociale: e.competenceSociale,
+        globale: e.globale,
+        valideePar: e.valideePar,
+        valideeLe: e.valideeLe ? new Date(e.valideeLe).toISOString() : null,
+      },
+    ];
+    Object.assign(e, { valideeLe: null, valideePar: null, avisDgrhas: null, viseeLe: null, viseePar: null });
+    const r = await this.evaluations.save(e);
+    await this.journal.log(u, 'PERSONNEL_EVALUATION_ANNULEE', 'agent_recense', agentId, { annee: e.annee, motif });
+    return this.presenter(r);
+  }
+
   /** Campagne d'une année : agents du périmètre, leur évaluation, et la répartition. */
   async campagne(
     u: UtilisateurConnecte,
@@ -1391,6 +1459,8 @@ export class SuiviService implements OnApplicationBootstrap {
       /** Une barre de la répartition : « Faible », « Bon »… (validées seulement). */
       appreciation?: string;
       page?: number;
+      /** Agents évalués pendant la séance : gardés à leur place, même hors du filtre (DG, 11/12/2026). */
+      garder?: number[];
     },
   ) {
     const p = await this.rec.perimetre(u);
@@ -1429,6 +1499,7 @@ export class SuiviService implements OnApplicationBootstrap {
         relations: number;
         metier: number;
         aSuivre: number;
+        aViser: number;
       }[]
     >(
       // Seules les évaluations validées comptent ; les brouillons sont comptés à part
@@ -1443,7 +1514,8 @@ export class SuiviService implements OnApplicationBootstrap {
               count(*) FILTER (WHERE ${V} AND ${APPRECIATION_SQL} = 'Excellent')::int AS ex,
               count(*) FILTER (WHERE ${V} AND e."competenceProfessionnelle" >= ${MOYENNE} AND e."competenceSociale" < ${MOYENNE})::int AS relations,
               count(*) FILTER (WHERE ${V} AND e."competenceProfessionnelle" < ${MOYENNE} AND e."competenceSociale" >= ${MOYENNE})::int AS metier,
-              count(*) FILTER (WHERE ${V} AND e.globale < ${MOYENNE})::int AS "aSuivre"
+              count(*) FILTER (WHERE ${V} AND e.globale < ${MOYENNE})::int AS "aSuivre",
+              count(*) FILTER (WHERE ${V} AND e."viseeLe" IS NULL)::int AS "aViser"
          ${base}`,
       params,
     );
@@ -1456,12 +1528,17 @@ export class SuiviService implements OnApplicationBootstrap {
             ? ` AND ${V}`
             : f.etat === 'A_SUIVRE'
               ? ` AND ${V} AND e.globale < ${MOYENNE}`
-              : '') +
+              : f.etat === 'A_VISER'
+                ? ` AND ${V} AND e."viseeLe" IS NULL`
+                : '') +
       // Barre de la répartition cliquée : les agents de cette appréciation (valeur connue seulement)
       (APPRECIATIONS.includes(f.appreciation ?? '') && f.appreciation
         ? ` AND ${V} AND ${APPRECIATION_SQL} = '${f.appreciation.replace(/'/g, "''")}'`
         : '');
     const page = Math.max(1, f.page ?? 1);
+    // Les agents évalués pendant la séance restent dans la liste, à leur place
+    const garder = (f.garder ?? []).filter((x) => Number.isInteger(x) && x > 0).slice(0, 200);
+    const filtre = filtreEtat && garder.length ? ` AND (TRUE${filtreEtat} OR a.id = ANY($${params.length + 1}::int[]))` : filtreEtat;
     const lignes = await this.evaluations.query<
       {
         id: number;
@@ -1481,13 +1558,18 @@ export class SuiviService implements OnApplicationBootstrap {
         commentaireSocial: string | null;
         valideeLe: Date | null;
         valideePar: string | null;
+        avisDgrhas: string | null;
+        viseeLe: Date | null;
+        viseePar: string | null;
+        annulations: unknown[] | null;
       }[]
     >(
       `SELECT a.id, a."nomComplet", a.statut, a.donnees->>'FONCTION' AS fonction, s.nom AS structure,
               e.id AS "evaluationId", e."competenceProfessionnelle", e."competenceSociale", e.globale, e.appreciation, e.decision, e.evaluateur,
-              to_char(e.date, 'YYYY-MM-DD') AS date, e."commentaireProfessionnel", e."commentaireSocial", e."valideeLe", e."valideePar"
-         ${base}${filtreEtat} ORDER BY e.globale ASC NULLS FIRST, a."nomComplet" LIMIT 50 OFFSET ${(page - 1) * 50}`,
-      params,
+              to_char(e.date, 'YYYY-MM-DD') AS date, e."commentaireProfessionnel", e."commentaireSocial", e."valideeLe", e."valideePar",
+              e."avisDgrhas", e."viseeLe", e."viseePar", e.annulations
+         ${base}${filtre} ORDER BY a."nomComplet", a.id LIMIT 50 OFFSET ${(page - 1) * 50}`,
+      filtre !== filtreEtat ? [...params, garder] : params,
     );
     return { annee, stats, page, lignes, decisions: DECISIONS };
   }

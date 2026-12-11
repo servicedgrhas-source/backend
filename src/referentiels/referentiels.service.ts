@@ -41,8 +41,12 @@ export const TYPES_REFERENTIEL: Record<
   },
   NIVEAU: {
     libelle: 'Niveaux',
-    aide: 'Les années d’études de chaque cycle (CP1, 6e, seconde C…).',
+    aide: 'Les années d’études de chaque cycle, dans l’ordre (6e, 5e, 4e, 3e au collège ; seconde, première, terminale au lycée). Un seul niveau par année d’études : au lycée, un par année et par série.',
     parent: 'CYCLE',
+  },
+  SERIE: {
+    libelle: 'Séries',
+    aide: 'Les séries du lycée (A2, A4, C, D…). Au lycée, chaque niveau est une année d’études dans une série : Seconde C, Première D, Terminale A4…',
   },
   MATIERE: {
     libelle: 'Matières',
@@ -54,7 +58,7 @@ export const TYPES_REFERENTIEL: Record<
     aide: 'Générale, littéraire, scientifique, technique, sport, beaux-arts : le type se choisit sur chaque matière.',
   },
   PROGRAMME: {
-    libelle: 'Quota horaire',
+    libelle: 'Quotas horaires',
     aide: 'Pour chaque niveau et chaque matière : les heures par semaine et le coefficient. Au collège et au lycée, elles servent au calcul de la masse horaire, du déficit d’enseignants et des emplois du temps.',
     parent: 'CYCLE',
   },
@@ -624,6 +628,8 @@ export class ReferentielsService implements OnApplicationBootstrap {
       throw new BadRequestException('Référentiel inconnu.');
     const qb = this.refs
       .createQueryBuilder('r')
+      // Les cycles dans leur ordre (préscolaire, primaire, collège, lycée…), pas par ordre alphabétique
+      .leftJoin(Referentiel, 'cy', `cy.type = 'CYCLE' AND cy.code = r.parent`)
       .where('r.type = :type', { type });
     for (const [i, m] of normaliser(q ?? '')
       .split(/\s+/)
@@ -638,10 +644,11 @@ export class ReferentielsService implements OnApplicationBootstrap {
       );
     if (parent) qb.andWhere('r.parent = :parent', { parent });
     return qb
-      .orderBy('r.parent', 'ASC', 'NULLS FIRST')
+      .orderBy('cy.ordre', 'ASC', 'NULLS FIRST')
+      .addOrderBy('r.parent', 'ASC', 'NULLS FIRST')
       .addOrderBy('r.ordre', 'ASC')
       .addOrderBy('r.libelle', 'ASC')
-      .take(2000)
+      .limit(2000)
       .getMany();
   }
 
@@ -682,6 +689,7 @@ export class ReferentielsService implements OnApplicationBootstrap {
       actif: dto.actif ?? true,
       ordre: Number.isFinite(dto.ordre) ? Number(dto.ordre) : 0,
     };
+    if (valeurs.type === 'NIVEAU') await this.verifierNiveau(id, valeurs);
     let r: Referentiel;
     let avant: Record<string, unknown> | null = null;
     if (id) {
@@ -728,6 +736,63 @@ export class ReferentielsService implements OnApplicationBootstrap {
       },
     );
     return r;
+  }
+
+  /**
+   * Un niveau = une année d'études de son cycle (DG, 11/12/2026), et au lycée une série. Deux
+   * écritures d'une même année (« 5e » et « Cinquième ») ne font qu'un niveau : le doublon est
+   * refusé. L'ordre d'affichage en découle (6e, 5e, 4e, 3e ; seconde, première, terminale) : c'est
+   * le rang de l'année dans la numérotation des cycles (collège 7 à 10, lycée 11 à 13…).
+   */
+  private async verifierNiveau(
+    id: number | null,
+    v: { parent: string | null; libelle: string; donnees: Record<string, unknown>; actif: boolean; ordre: number },
+  ) {
+    if (!v.parent) throw new BadRequestException('Choisissez le cycle du niveau.');
+    const cycle = await this.refs.findOne({ where: { type: 'CYCLE', code: v.parent } });
+    if (!cycle) throw new BadRequestException(`Cycle inconnu : ${v.parent}.`);
+    const annee = Number(v.donnees.annee);
+    if (!Number.isInteger(annee) || annee < 1 || annee > 12)
+      throw new BadRequestException(
+        `Choisissez l’année d’études de « ${v.libelle} » dans le cycle (1re année, 2e année…) : c’est elle qui range les niveaux et évite les doublons.`,
+      );
+    const serie = String(v.donnees.serie ?? '').trim().toUpperCase() || null;
+    const avecSeries = cycle.donnees?.avecSeries === true;
+    if (serie && !avecSeries)
+      throw new BadRequestException(
+        `Le cycle « ${cycle.libelle} » n’a pas de séries : laissez la série vide (ou cochez « Ce cycle a des séries » dans l’onglet Cycles).`,
+      );
+    if (serie && !(await this.refs.findOne({ where: { type: 'SERIE', code: serie } })))
+      throw new BadRequestException(`Série inconnue : ${serie}. Ajoutez-la d’abord dans l’onglet « Séries ».`);
+    v.donnees = { ...v.donnees, annee, serie };
+    const min = Number(cycle.donnees?.niveauMin);
+    v.ordre = (Number.isFinite(min) && min > 0 ? min - 1 : 0) + annee;
+    if (!v.actif) return;
+    const memes = (
+      await this.refs.find({ where: { type: 'NIVEAU', parent: v.parent, actif: true } })
+    ).filter(
+      (n) =>
+        n.id !== id &&
+        Number(n.donnees?.annee) === annee &&
+        (String(n.donnees?.serie ?? '').toUpperCase() || null) === serie,
+    );
+    if (memes.length)
+      throw new BadRequestException(
+        `« ${v.libelle} » ferait double emploi avec « ${memes[0].libelle} » : c’est déjà la ${annee === 1 ? '1re' : `${annee}e`} année du cycle ${cycle.libelle}${serie ? ` en série ${serie}` : ''}. Un seul niveau par année d’études${avecSeries ? ' et par série' : ''} : modifiez « ${memes[0].libelle} », ou supprimez-le en reportant ses classes sur l’autre.`,
+      );
+  }
+
+  /** Ce qui dépend d'un niveau : classes des écoles et matières du quota horaire. */
+  async usageNiveau(id: number) {
+    const r = await this.refs.findOne({ where: { id, type: 'NIVEAU' } });
+    if (!r) throw new NotFoundException('Niveau introuvable');
+    const [u] = await this.refs.query<{ classes: number; ecoles: number; matieres: number }[]>(
+      `SELECT (SELECT count(*)::int FROM classe c JOIN structure s ON s.id = c."structureId" WHERE c.niveau = $1 AND s.cycle = $2) AS classes,
+              (SELECT count(DISTINCT c."structureId")::int FROM classe c JOIN structure s ON s.id = c."structureId" WHERE c.niveau = $1 AND s.cycle = $2) AS ecoles,
+              (SELECT count(*)::int FROM referentiel WHERE type = 'PROGRAMME' AND actif AND parent = $2 AND donnees->>'niveau' = $1) AS matieres`,
+      [r.code, r.parent],
+    );
+    return u;
   }
 
   /* ------------------------------ Reprise de l'ancien système ------------------------------ */
@@ -1229,7 +1294,7 @@ export class ReferentielsService implements OnApplicationBootstrap {
    * lien) ; une valeur dont dépend autre chose dans le système est refusée : on la désactive alors
    * (elle n'est plus proposée, mais rien ne casse). La valeur complète va au journal.
    */
-  async supprimer(u: UtilisateurConnecte, id: number) {
+  async supprimer(u: UtilisateurConnecte, id: number, remplacerPar?: number) {
     const r = await this.refs.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Valeur introuvable');
     const desactiver = (raison: string) =>
@@ -1246,21 +1311,62 @@ export class ReferentielsService implements OnApplicationBootstrap {
         (await compter(`SELECT count(*)::int n FROM structure WHERE cycle = $1`, [r.code]));
       if (n) throw desactiver(`${n} niveau(x), matière(s), ligne(s) de quota horaire ou école(s) en dépendent`);
     }
+    if (r.type === 'SERIE') {
+      const n = await compter(`SELECT count(*)::int n FROM referentiel WHERE type = 'NIVEAU' AND upper(donnees->>'serie') = $1`, [r.code]);
+      if (n) throw desactiver(`${n} niveau(x) sont dans cette série (supprimez-les ou changez leur série d’abord)`);
+    }
+    // Niveau (DG, 11/12/2026) : le chef remplace les niveaux. Ses classes passent au niveau choisi
+    // pour le remplacer ; ses heures au quota horaire aussi, là où le remplaçant n'en a pas encore.
+    let report: Record<string, unknown> | null = null;
     if (r.type === 'NIVEAU') {
-      const classes = await compter(
-        `SELECT count(*)::int n FROM classe c JOIN structure s ON s.id = c."structureId" WHERE c.niveau = $1 AND s.cycle = $2`,
-        [r.code, r.parent],
-      );
-      const lignes = await compter(
-        `SELECT count(*)::int n FROM referentiel WHERE type = 'PROGRAMME' AND actif AND parent = $1 AND donnees->>'niveau' = $2`,
-        [r.parent, r.code],
-      );
-      if (classes || lignes)
-        throw desactiver(
-          [classes && `${classes} classe(s) d’école portent ce niveau`, lignes && `il a ${lignes} matière(s) au quota horaire (videz-les d’abord)`]
-            .filter(Boolean)
-            .join(' et '),
+      const u0 = await this.usageNiveau(r.id);
+      const cible = remplacerPar
+        ? await this.refs.findOne({ where: { id: remplacerPar, type: 'NIVEAU', parent: r.parent ?? '' } })
+        : null;
+      if (remplacerPar && (!cible || cible.id === r.id))
+        throw new BadRequestException('Choisissez, pour le remplacer, un autre niveau du même cycle.');
+      if (u0.classes && !cible)
+        throw new BadRequestException(
+          `${u0.classes} classe(s) de ${u0.ecoles} école(s) portent le niveau « ${r.libelle} » : choisissez le niveau qui le remplace, leurs classes y passeront.`,
         );
+      report = await this.refs.manager.transaction(async (m) => {
+        let classes = 0;
+        let reportees = 0;
+        let retirees = 0;
+        if (cible) {
+          classes = Number(
+            (
+              await m.query<[unknown, number]>(
+                `UPDATE classe c SET niveau = $1 FROM structure s WHERE s.id = c."structureId" AND c.niveau = $2 AND s.cycle = $3`,
+                [cible.code, r.code, r.parent],
+              )
+            )[1] ?? 0,
+          );
+        }
+        const lignes = await m.find(Referentiel, { where: { type: 'PROGRAMME', parent: r.parent ?? '' } });
+        const deCible = new Set(
+          lignes.filter((l) => cible && l.actif && l.donnees?.niveau === cible.code).map((l) => String(l.donnees?.matiere)),
+        );
+        for (const l of lignes.filter((x) => x.donnees?.niveau === r.code)) {
+          const mat = String(l.donnees?.matiere ?? '');
+          const code = cible ? `${cible.code}|${mat}`.toUpperCase().slice(0, 60) : '';
+          if (cible && l.actif && !deCible.has(mat) && !lignes.some((x) => x.code === code && x.id !== l.id)) {
+            const libelle = `${cible.libelle} · ${l.libelle.split(' · ')[1] ?? mat}`;
+            await m.update(Referentiel, l.id, {
+              code,
+              libelle,
+              libelleNormalise: normaliser(libelle),
+              donnees: { ...l.donnees, niveau: cible.code },
+            });
+            deCible.add(mat);
+            reportees++;
+          } else {
+            await m.delete(Referentiel, l.id);
+            if (l.actif) retirees++;
+          }
+        }
+        return { remplacePar: cible?.libelle ?? null, classes, heuresReportees: reportees, heuresRetirees: retirees };
+      });
     }
     if (r.type === 'MATIERE') {
       const lignes = await compter(
@@ -1275,8 +1381,9 @@ export class ReferentielsService implements OnApplicationBootstrap {
       referentiel: TYPES_REFERENTIEL[r.type]?.libelle ?? r.type,
       libelle: r.libelle,
       valeur: { code: r.code, parent: r.parent, departementId: r.departementId, donnees: r.donnees, actif: r.actif, ordre: r.ordre, source: r.source },
+      ...(report ?? {}),
     });
-    return { supprime: true, libelle: r.libelle };
+    return { supprime: true, libelle: r.libelle, ...(report ?? {}) };
   }
 
   /* ------------------------- Quota horaire (référentiel PROGRAMME) ------------------------- */
@@ -1306,8 +1413,11 @@ export class ReferentielsService implements OnApplicationBootstrap {
       niveaux: niveaux.map((n) => {
         const l = lignes.filter((x) => d(x).niveau === n.code);
         return {
+          id: n.id,
           code: n.code,
           libelle: n.libelle,
+          annee: Number(n.donnees?.annee) || null,
+          serie: (n.donnees?.serie as string | null) ?? null,
           matieres: l.length,
           heures: Math.round(l.reduce((t, x) => t + (Number(d(x).heures) || 0), 0) * 100) / 100,
         };

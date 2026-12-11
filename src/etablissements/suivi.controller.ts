@@ -142,6 +142,7 @@ export class SuiviController {
       etat: q.etat,
       appreciation: q.appreciation,
       page: nombre(q.page),
+      garder: (q.garder ?? '').split(',').map(Number).filter((x) => x > 0),
     });
   }
 
@@ -169,6 +170,28 @@ export class SuiviController {
     @Body() dto: Parameters<SuiviService['evaluer']>[2],
   ) {
     return this.service.evaluer(u, id, dto);
+  }
+
+  /** Avis de la DGRHAS, après la validation par le chef de la structure (DG, 11/12/2026). */
+  @Post('evaluations/agents/:id/:ev/avis')
+  viser(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('ev') ev: string,
+    @Body() dto: { avis?: string | null },
+  ) {
+    return this.service.viserEvaluation(u, id, ev, dto);
+  }
+
+  /** Annulation par la DGRHAS, avec un avis motivé : l'évaluation redevient un brouillon. */
+  @Post('evaluations/agents/:id/:ev/annuler')
+  annuler(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('ev') ev: string,
+    @Body() dto: { motif?: string | null },
+  ) {
+    return this.service.annulerEvaluation(u, id, ev, dto);
   }
 
   @Delete('evaluations/agents/:id/:ev')

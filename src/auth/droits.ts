@@ -199,6 +199,7 @@ export const RUBRIQUES_API: Record<string, string[]> = {
     'referentiels/valeurs',
     'referentiels/import-ancien',
     'referentiels/quota-horaire',
+    'referentiels/niveaux',
   ],
   '/administration/prestations': ['prestations'],
   '/administration/origines': ['origines'],

@@ -2198,6 +2198,24 @@ export class EvaluationAgent {
   /** Validée : l'évaluation est close et ne se modifie plus (avant, c'est un brouillon). */
   @Column({ type: 'timestamptz', nullable: true }) valideeLe: Date | null;
   @Column({ type: 'varchar', nullable: true }) valideePar: string | null;
+  /** Avis de la DGRHAS, donné après la validation par le chef de la structure (DG, 11/12/2026). */
+  @Column({ type: 'text', nullable: true }) avisDgrhas: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) viseeLe: Date | null;
+  @Column({ type: 'varchar', nullable: true }) viseePar: string | null;
+  /**
+   * Annulations par la DGRHAS, avec leur avis motivé : l'évaluation validée redevient un brouillon
+   * que l'évaluateur reprend. Les notes annulées sont gardées ici.
+   */
+  @Column({ type: 'jsonb', default: () => "'[]'" }) annulations: {
+    le: string;
+    par: string;
+    motif: string;
+    professionnelle: number;
+    sociale: number;
+    globale: number;
+    valideePar: string | null;
+    valideeLe: string | null;
+  }[];
   @CreateDateColumn() creeLe: Date;
   @UpdateDateColumn() modifieLe: Date;
 }

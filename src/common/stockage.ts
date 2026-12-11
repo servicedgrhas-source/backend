@@ -25,10 +25,15 @@ import type { Readable } from 'node:stream';
  * Dossiers des fichiers gardés par le système (tous des scans) :
  * - pieces : scans des textes de la FP et autres pièces des dossiers de recrutement ;
  * - justificatifs : pièces des demandes de mutation (portail, saisie, ancien justificatif unique) ;
- * - notes-signees : scans PDF des notes signées par le ministre (archives).
+ * - notes-signees : scans PDF des notes signées par le ministre (archives) ;
+ * - portail : images des actualités du site public (publiques, 09/12/2026).
  */
 export type DossierStockage =
-  'pieces' | 'justificatifs' | 'notes-signees' | 'recensement';
+  | 'pieces'
+  | 'justificatifs'
+  | 'notes-signees'
+  | 'recensement'
+  | 'portail';
 
 /** Fichiers envoyés en même temps au stockage : plus vite qu'un à un, sans saturer le lien. */
 export const ENVOIS_SIMULTANES = 4;
@@ -61,7 +66,7 @@ export async function parallele<T, R>(
 }
 
 /** Nom neutre (uuid + extension) : jamais le nom d'origine, qui reste en base. */
-const NOM_SUR = /^[0-9a-f-]{36}\.[a-z0-9]{1,5}$/;
+export const NOM_SUR = /^[0-9a-f-]{36}\.[a-z0-9]{1,5}$/;
 
 /**
  * Types gardés et rendus (audit du 03/12/2026) : un document scanné ou sa photo, rien qui
@@ -250,7 +255,12 @@ export class StockageService implements OnModuleInit {
     res: Response,
     dossier: DossierStockage,
     nom: string,
-    o: { mime?: string | null; nomAffiche?: string | null } = {},
+    o: {
+      mime?: string | null;
+      nomAffiche?: string | null;
+      /** Fichier public (image du site) : gardé en cache par le navigateur. */
+      public?: boolean;
+    } = {},
   ) {
     if (!NOM_SUR.test(nom)) throw new NotFoundException('Fichier introuvable');
     const entetes = (type: string | undefined, taille?: number) => {
@@ -266,7 +276,11 @@ export class StockageService implements OnModuleInit {
         );
       // Ouvert directement à son adresse : aucun script ne s'y exécute
       res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
-      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader(
+        'Cache-Control',
+        // Le nom d'une image du site ne resservira jamais à une autre : gardée un an
+        o.public ? 'public, max-age=31536000, immutable' : 'private, no-store',
+      );
     };
 
     // Fichier encore sur le disque (d'avant le passage à R2) : lu tout de suite, sans réseau

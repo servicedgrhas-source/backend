@@ -107,8 +107,16 @@ export class ReferentielsController {
   supprimer(
     @Utilisateur() u: UtilisateurConnecte,
     @Param('id', ParseIntPipe) id: number,
+    @Query('remplacerPar') remplacerPar?: string,
   ) {
-    return this.service.supprimer(u, id);
+    return this.service.supprimer(u, id, Number(remplacerPar) || undefined);
+  }
+
+  /** Ce qui dépend d'un niveau (classes, quota horaire) : dit avant de le supprimer. */
+  @Roles(...ROLES_TRAITEMENT, 'DDEPPSA')
+  @Get('niveaux/:id/usage')
+  usageNiveau(@Param('id', ParseIntPipe) id: number) {
+    return this.service.usageNiveau(id);
   }
 
   /** Quota horaire d'un cycle : ses niveaux et, pour le niveau choisi, chaque matière. */
