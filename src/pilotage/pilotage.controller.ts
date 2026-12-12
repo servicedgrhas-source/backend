@@ -65,6 +65,16 @@ class ApplicationDto {
   }[];
 }
 
+class CampagneDto {
+  @IsInt() annee: number;
+  @IsOptional() @IsString() @MaxLength(20) anneeScolaire?: string | null;
+  @IsOptional() @IsBoolean() cloturerAutres?: boolean;
+}
+
+class OuvertureDto {
+  @IsBoolean() ouverte: boolean;
+}
+
 /** Module de pilotage : réservé au DG (et à l'administrateur). */
 @Roles('DG')
 @Controller('pilotage')
@@ -137,6 +147,30 @@ export class PilotageController {
   @Get('perimetres')
   perimetres() {
     return this.service.perimetres();
+  }
+
+  /* ------------- Campagnes de recrutement (DG, 12/12/2026) ------------- */
+
+  @Get('campagnes')
+  campagnes() {
+    return this.service.campagnes();
+  }
+
+  @Post('campagnes')
+  creerCampagne(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Body() dto: CampagneDto,
+  ) {
+    return this.service.creerCampagne(u, dto);
+  }
+
+  @Put('campagnes/:annee')
+  ouvrirCampagne(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('annee', ParseIntPipe) annee: number,
+    @Body() dto: OuvertureDto,
+  ) {
+    return this.service.ouvrirCampagne(u, annee, dto.ouverte);
   }
 
   /** Budget d'un quota, en bref : pour qui prépare l'envoi à la FP. */

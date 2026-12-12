@@ -24,6 +24,7 @@ import {
   cleCompacte,
   codeCategorie,
   enTexte,
+  nettoyerNomPersonne,
   normaliser,
 } from '../common/texte';
 import { JournalService, ParametresService } from '../core/core.service';
@@ -987,7 +988,10 @@ export class RecensementService {
    */
   async colonnes(donnees: Record<string, unknown>) {
     deduire(this.config.get(), donnees);
-    const nom = enTexte(donnees.NOMS_PRENOMS).replace(/\s+/g, ' ').trim();
+    // Ni numéro de ligne ni « Mme » devant le nom (DG, 12/12/2026)
+    const nom = nettoyerNomPersonne(donnees.NOMS_PRENOMS, donnees.GENRE);
+    if (nom !== enTexte(donnees.NOMS_PRENOMS).replace(/\s+/g, ' ').trim())
+      donnees.NOMS_PRENOMS = nom;
     const dep = donnees.DEPARTEMENT
       ? ((await this.departements()).parCode.get(
           enTexte(donnees.DEPARTEMENT),

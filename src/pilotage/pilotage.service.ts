@@ -70,11 +70,132 @@ export class PilotageService {
   /* ------------------------ Incidences et enveloppe ------------------------ */
 
   /** Quotas présents dans la base (« 2026 », « 2025 »…) et le quota « Autres ». */
+  /** Quotas : ceux des campagnes créées (même vides) et ceux des dossiers, du plus récent au plus ancien. */
   async perimetres() {
     const r = await this.agents.query<{ quota: number }[]>(
-      `SELECT DISTINCT quota FROM agent WHERE feuille = 'MEPPSA' AND quota IS NOT NULL ORDER BY quota DESC`,
+      `SELECT quota FROM agent WHERE feuille = 'MEPPSA' AND quota IS NOT NULL
+       UNION SELECT annee FROM campagne_recrutement ORDER BY 1 DESC`,
     );
     return [...r.map((x) => String(x.quota)), 'AUTRES'];
+  }
+
+  /* --------------------- Campagnes de recrutement (12/12/2026) --------------------- */
+
+  /** Campagnes avec leurs compteurs : dossiers saisis, envoyés, textes reçus, enveloppe et places. */
+  async campagnes() {
+    return this.agents.query<
+      {
+        annee: number;
+        anneeScolaire: string | null;
+        ouverte: boolean;
+        creePar: string | null;
+        creeLe: string;
+        clotureLe: string | null;
+        cloturePar: string | null;
+        dossiers: number;
+        envoyes: number;
+        textesRecus: number;
+        enveloppe: number | null;
+        places: number;
+      }[]
+    >(
+      `SELECT c.annee, c."anneeScolaire", c.ouverte, c."creePar", c."creeLe", c."clotureLe", c."cloturePar",
+              count(a.id)::int AS dossiers,
+              count(a.id) FILTER (WHERE a."transmisLe" IS NOT NULL)::int AS envoyes,
+              count(a.id) FILTER (WHERE a."numeroTexte" IS NOT NULL)::int AS "textesRecus",
+              (SELECT e."montantAnnuel"::float FROM enveloppe e WHERE e.perimetre = c.annee::text) AS enveloppe,
+              coalesce((SELECT sum(p.places) FROM place_beneficiaire p WHERE p.perimetre = c.annee::text), 0)::int AS places
+         FROM campagne_recrutement c
+         LEFT JOIN agent a ON a.feuille = 'MEPPSA' AND a.quota = c.annee
+        GROUP BY c.annee ORDER BY c.annee DESC`,
+    );
+  }
+
+  /** Nouvelle campagne : le quota de l'année existe tout de suite, compteurs à zéro. */
+  async creerCampagne(
+    u: UtilisateurConnecte,
+    dto: {
+      annee: number;
+      anneeScolaire?: string | null;
+      cloturerAutres?: boolean;
+    },
+  ) {
+    const annee = Number(dto.annee);
+    if (!Number.isInteger(annee) || annee < 2000 || annee > 2100)
+      throw new BadRequestException(
+        'Écrivez l’année du quota sur 4 chiffres (exemple : 2026).',
+      );
+    const deja = await this.agents.query<{ n: number }[]>(
+      `SELECT count(*)::int AS n FROM campagne_recrutement WHERE annee = $1`,
+      [annee],
+    );
+    if (deja[0].n)
+      throw new BadRequestException(
+        `La campagne ${annee} existe déjà : choisissez-la dans la liste.`,
+      );
+    const scolaire =
+      (dto.anneeScolaire ?? '').trim() || `${annee}-${annee + 1}`;
+    if (!/^\d{4}-\d{4}$/.test(scolaire))
+      throw new BadRequestException(
+        'Écrivez l’année scolaire comme « 2026-2027 ».',
+      );
+    const fermees = dto.cloturerAutres
+      ? await this.agents.query<{ annee: number }[]>(
+          `UPDATE campagne_recrutement SET ouverte = false, "clotureLe" = now(), "cloturePar" = $1
+            WHERE ouverte RETURNING annee`,
+          [u.nom],
+        )
+      : [];
+    await this.agents.query(
+      `INSERT INTO campagne_recrutement (annee, "anneeScolaire", ouverte, "creePar") VALUES ($1, $2, true, $3)`,
+      [annee, scolaire, u.nom],
+    );
+    // UPDATE … RETURNING rend [lignes, nombre] avec le pilote pg
+    const liste = (Array.isArray(fermees[0]) ? fermees[0] : fermees) as {
+      annee: number;
+    }[];
+    await this.journal.log(
+      u,
+      'CAMPAGNE_RECRUTEMENT_CREEE',
+      'campagne_recrutement',
+      String(annee),
+      {
+        anneeScolaire: scolaire,
+        cloturees: liste.map((x) => x.annee),
+      },
+    );
+    return {
+      annee,
+      anneeScolaire: scolaire,
+      cloturees: liste.map((x) => x.annee),
+    };
+  }
+
+  /** Clôturer (ranger) ou rouvrir une campagne ; ses dossiers et ses chiffres ne bougent pas. */
+  async ouvrirCampagne(
+    u: UtilisateurConnecte,
+    annee: number,
+    ouverte: boolean,
+  ) {
+    const r = await this.agents.query<unknown[]>(
+      `UPDATE campagne_recrutement
+          SET ouverte = $2, "clotureLe" = CASE WHEN $2 THEN NULL ELSE now() END,
+              "cloturePar" = CASE WHEN $2 THEN NULL ELSE $3 END
+        WHERE annee = $1 RETURNING annee`,
+      [annee, ouverte, u.nom],
+    );
+    const lignes = Array.isArray(r[0]) ? (r[0] as unknown[]) : r;
+    if (!lignes.length) throw new NotFoundException('Campagne introuvable');
+    await this.journal.log(
+      u,
+      ouverte
+        ? 'CAMPAGNE_RECRUTEMENT_ROUVERTE'
+        : 'CAMPAGNE_RECRUTEMENT_CLOTUREE',
+      'campagne_recrutement',
+      String(annee),
+      {},
+    );
+    return { annee, ouverte };
   }
 
   /** Agents d'un périmètre qui pèsent sur l'enveloppe (hors rejetés et exclus). */

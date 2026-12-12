@@ -23,6 +23,27 @@ export function normaliser(s: unknown): string {
     .trim();
 }
 
+/** Numéro de ligne (« 01 ») ou civilité (« Mme », « Madame », « Mlle »…) recopiés devant un nom depuis un fichier. */
+const AVANT_NOM =
+  /^(?:\d{1,3}\s*[-.)°]?\s+|(?:mme|madame|mlle|melle|mademoiselle|monsieur|mr|mm)\.?\s+)+/i;
+
+/**
+ * Nom d'une personne sans ce qui le précède à tort (DG, 12/12/2026 : « 01 Mme OKOTON née… »
+ * faussait le classement). Un « M » seul reste : c'est souvent une initiale (« M P O K O »).
+ * Quand un numéro de ligne est retiré, la lettre du genre glissée dans le nom par le même
+ * fichier (« … Evriche M Brichner » pour un homme) l'est aussi.
+ */
+export function nettoyerNomPersonne(nom: unknown, genre?: unknown): string {
+  const net = enTexte(nom).replace(/\s+/g, ' ').trim();
+  const m = AVANT_NOM.exec(net);
+  if (!m) return net;
+  let reste = net.slice(m[0].length);
+  const g = enTexte(genre).trim().toUpperCase();
+  if (/\d/.test(m[0]) && (g === 'M' || g === 'F'))
+    reste = reste.replace(new RegExp(`\\s${g}(?=\\s)`), '');
+  return reste.trim() || net;
+}
+
 /** Clé compacte : uniquement lettres et chiffres. */
 export function cleCompacte(s: unknown): string {
   return normaliser(s).replace(/[^A-Z0-9]/g, '');

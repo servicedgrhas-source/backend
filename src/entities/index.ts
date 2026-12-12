@@ -798,6 +798,24 @@ export class Enveloppe {
   @UpdateDateColumn() modifieLe: Date;
 }
 
+/**
+ * Campagne de recrutement à la Fonction Publique (vocal du DG, 12/12/2026) : le quota d'une année
+ * existe dès sa création, compteurs à zéro, avant le premier dossier. Clôturer une campagne la
+ * range : ses dossiers et ses chiffres restent consultables.
+ */
+@Entity('campagne_recrutement')
+export class CampagneRecrutement {
+  /** Année du quota (« 2026 »), la même que la colonne quota des dossiers. */
+  @PrimaryColumn({ type: 'int' }) annee: number;
+  /** Année scolaire inscrite sur les listes (« 2026-2027 »). */
+  @Column({ type: 'varchar', nullable: true }) anneeScolaire: string | null;
+  @Column({ type: 'boolean', default: true }) ouverte: boolean;
+  @Column({ type: 'varchar', nullable: true }) creePar: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) creeLe: Date;
+  @Column({ type: 'timestamptz', nullable: true }) clotureLe: Date | null;
+  @Column({ type: 'varchar', nullable: true }) cloturePar: string | null;
+}
+
 /** Membre de la commission de recrutement et nombre de dossiers qu'il peut apporter (par quota). */
 @Entity('membre_commission')
 export class MembreCommission {
@@ -1316,7 +1334,8 @@ export class Enrole {
   /** La spécialité telle qu'elle était écrite avant l'écriture unique (migration du 07/12/2026). */
   @Column({ type: 'varchar', nullable: true }) specialiteSaisie: string | null;
   /** Le lieu de naissance tel qu'il était écrit avant l'écriture unique (08/12/2026). */
-  @Column({ type: 'varchar', nullable: true }) lieuNaissanceSaisie: string | null;
+  @Column({ type: 'varchar', nullable: true }) lieuNaissanceSaisie:
+    string | null;
   /** Trois départements souhaités, dans l'ordre. */
   @Column({ type: 'jsonb', default: () => "'[]'" })
   departementsSouhaites: number[];
@@ -2213,7 +2232,8 @@ export class EvaluationAgent {
   @Column({ type: 'int', nullable: true }) structureId: number | null;
   @Column({ type: 'varchar', nullable: true }) evaluateur: string | null;
   /** Fonction de l'évaluateur, écrite à l'évaluation (« Directeur d'école »…) (DG, 09/12/2026). */
-  @Column({ type: 'varchar', nullable: true }) fonctionEvaluateur: string | null;
+  @Column({ type: 'varchar', nullable: true }) fonctionEvaluateur:
+    string | null;
   /** Lieu de l'évaluation : l'école (ou la structure) de l'agent ce jour-là, en clair. */
   @Column({ type: 'varchar', nullable: true }) lieu: string | null;
   /** Validée : l'évaluation est close et ne se modifie plus (avant, c'est un brouillon). */
@@ -2485,6 +2505,7 @@ export const ENTITES = [
   NoteService,
   DemandeMutation,
   Enveloppe,
+  CampagneRecrutement,
   Repartition,
   MembreCommission,
   PaquetReception,
