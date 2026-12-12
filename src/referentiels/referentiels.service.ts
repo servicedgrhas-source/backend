@@ -765,9 +765,16 @@ export class ReferentielsService implements OnApplicationBootstrap {
     });
     if (!cycle) throw new BadRequestException(`Cycle inconnu : ${v.parent}.`);
     const annee = Number(v.donnees.annee);
-    if (!Number.isInteger(annee) || annee < 1 || annee > 12)
+    // 0 : classe d'avant la 1re année (CPP, classe pré-primaire : DG, 12/12/2026)
+    if (
+      v.donnees.annee == null ||
+      v.donnees.annee === '' ||
+      !Number.isInteger(annee) ||
+      annee < 0 ||
+      annee > 12
+    )
       throw new BadRequestException(
-        `Choisissez l’année d’études de « ${v.libelle} » dans le cycle (1re année, 2e année…) : c’est elle qui range les niveaux et évite les doublons.`,
+        `Choisissez l’année d’études de « ${v.libelle} » dans le cycle (niveau 0, 1re année, 2e année…) : c’est elle qui range les niveaux et évite les doublons.`,
       );
     const serie =
       String(v.donnees.serie ?? '')
@@ -796,12 +803,13 @@ export class ReferentielsService implements OnApplicationBootstrap {
     ).filter(
       (n) =>
         n.id !== id &&
-        Number(n.donnees?.annee) === annee &&
+        n.donnees?.annee != null &&
+        Number(n.donnees.annee) === annee &&
         (String(n.donnees?.serie ?? '').toUpperCase() || null) === serie,
     );
     if (memes.length)
       throw new BadRequestException(
-        `« ${v.libelle} » ferait double emploi avec « ${memes[0].libelle} » : c’est déjà la ${annee === 1 ? '1re' : `${annee}e`} année du cycle ${cycle.libelle}${serie ? ` en série ${serie}` : ''}. Un seul niveau par année d’études${avecSeries ? ' et par série' : ''} : modifiez « ${memes[0].libelle} », ou supprimez-le en reportant ses classes sur l’autre.`,
+        `« ${v.libelle} » ferait double emploi avec « ${memes[0].libelle} » : c’est déjà ${annee === 0 ? 'le niveau 0' : `la ${annee === 1 ? '1re' : `${annee}e`} année`} du cycle ${cycle.libelle}${serie ? ` en série ${serie}` : ''}. Un seul niveau par année d’études${avecSeries ? ' et par série' : ''} : modifiez « ${memes[0].libelle} », ou supprimez-le en reportant ses classes sur l’autre.`,
       );
   }
 
@@ -1502,7 +1510,10 @@ export class ReferentielsService implements OnApplicationBootstrap {
           id: n.id,
           code: n.code,
           libelle: n.libelle,
-          annee: Number(n.donnees?.annee) || null,
+          annee:
+            n.donnees?.annee == null || n.donnees.annee === ''
+              ? null
+              : Number(n.donnees.annee),
           serie: (n.donnees?.serie as string | null) ?? null,
           matieres: l.length,
           heures:

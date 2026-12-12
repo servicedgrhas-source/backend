@@ -694,6 +694,14 @@ function champsDefaut(): ChampFiche[] {
     c('RATTACHEMENT', 'DIRECTION_CENTRALE', 'Direction centrale', 'TEXTE', [], {
       referentiel: 'STRUCTURE',
     }),
+    // Administration centrale : le service et le bureau, lus dans l'organigramme au-dessus de la
+    // structure choisie ; un chef de service n'a pas de bureau (DG, 12/12/2026)
+    c('RATTACHEMENT', 'SERVICE', 'Service', 'TEXTE', [], {
+      aide: 'Administration centrale seulement : repris de la structure de rattachement.',
+    }),
+    c('RATTACHEMENT', 'BUREAU', 'Bureau', 'TEXTE', [], {
+      aide: 'Administration centrale seulement : repris de la structure de rattachement ; vide pour un chef de service.',
+    }),
     c('RATTACHEMENT', 'DEPARTEMENT', 'Département', 'DEPARTEMENT', TOUS, {
       exemple: 'Niari',
     }),

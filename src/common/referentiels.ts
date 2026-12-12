@@ -226,7 +226,8 @@ export const NOTES_AFFECTATION: Record<
   PERS_ADM: {
     libelle: 'Personnel administratif',
     introduction: `Les agents dont les noms et prénoms suivent, ${INTRO_DEBUT} en qualité de personnel administratif, au titre de l’année scolaire {annee}, conformément au tableau ci-après :`,
-    parDepartement: false,
+    // Un tableau par département, comme les autres notes d’affectation (12/12/2026)
+    parDepartement: true,
     colonnes: ['STRUCTURE'],
     libelleRef: 'Réf. Arrêté',
     piedDePage: 'Affectation/Administration/{annee}',

@@ -1062,14 +1062,29 @@ export class RecensementService {
     // que le nom développé de la direction départementale (DG, 24/10/2026). La base fait de même
     // pour tout enregistrement (déclencheur lieu_suit_structure).
     d.LIEU_SERVICE = lieuDeLaStructure(s);
-    let insp: Structure | null = s.type === 'INSPECTION' ? s : null;
-    if (!insp && s.parentId) {
+    // La structure et celles au-dessus d'elle dans l'organigramme
+    const chaine: Structure[] = [s];
+    for (let x = s; x.parentId && chaine.length < 12;) {
       const parent = await this.structures.findOne({
-        where: { id: s.parentId },
+        where: { id: x.parentId },
       });
-      if (parent?.type === 'INSPECTION') insp = parent;
+      if (!parent) break;
+      chaine.push(parent);
+      x = parent;
     }
-    if (insp && existe('INSPECTION')) d.INSPECTION = insp.nom;
+    const dans = (...types: string[]) =>
+      chaine.find((x) => types.includes(x.type))?.nom ?? null;
+    // L'inspection est celle de l'école, jamais saisie à part : pas de contradiction (DG, 12/12/2026).
+    // Sans inspection au-dessus : vide dans l'administration centrale, gardée ailleurs.
+    const centrale = s.departementId == null;
+    const inspection = dans('INSPECTION');
+    if (existe('INSPECTION') && (inspection || centrale))
+      d.INSPECTION = inspection;
+    // Administration centrale : service et bureau (un chef de service n'a pas de bureau)
+    if (existe('SERVICE'))
+      d.SERVICE = centrale ? dans('SERVICE', 'SERVICE_DGRHAS') : null;
+    if (existe('BUREAU'))
+      d.BUREAU = centrale ? dans('BUREAU', 'BUREAU_DGRHAS') : null;
     if (s.localite && existe('VILLE')) d.VILLE = s.localite;
     if (s.departementId) {
       const dep = (await this.departements()).parId.get(s.departementId);
