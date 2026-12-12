@@ -215,6 +215,10 @@ export interface OptionChoix {
   detail?: string;
 }
 
+/** Quota horaire : au plus 12 h par semaine pour une matière, 40 h pour tout un niveau (12/12/2026). */
+const QUOTA_MAX_MATIERE = 12;
+const QUOTA_MAX_NIVEAU = 40;
+
 @Injectable()
 export class ReferentielsService implements OnApplicationBootstrap {
   private readonly log = new Logger('Référentiels');
@@ -746,30 +750,49 @@ export class ReferentielsService implements OnApplicationBootstrap {
    */
   private async verifierNiveau(
     id: number | null,
-    v: { parent: string | null; libelle: string; donnees: Record<string, unknown>; actif: boolean; ordre: number },
+    v: {
+      parent: string | null;
+      libelle: string;
+      donnees: Record<string, unknown>;
+      actif: boolean;
+      ordre: number;
+    },
   ) {
-    if (!v.parent) throw new BadRequestException('Choisissez le cycle du niveau.');
-    const cycle = await this.refs.findOne({ where: { type: 'CYCLE', code: v.parent } });
+    if (!v.parent)
+      throw new BadRequestException('Choisissez le cycle du niveau.');
+    const cycle = await this.refs.findOne({
+      where: { type: 'CYCLE', code: v.parent },
+    });
     if (!cycle) throw new BadRequestException(`Cycle inconnu : ${v.parent}.`);
     const annee = Number(v.donnees.annee);
     if (!Number.isInteger(annee) || annee < 1 || annee > 12)
       throw new BadRequestException(
         `Choisissez l’année d’études de « ${v.libelle} » dans le cycle (1re année, 2e année…) : c’est elle qui range les niveaux et évite les doublons.`,
       );
-    const serie = String(v.donnees.serie ?? '').trim().toUpperCase() || null;
+    const serie =
+      String(v.donnees.serie ?? '')
+        .trim()
+        .toUpperCase() || null;
     const avecSeries = cycle.donnees?.avecSeries === true;
     if (serie && !avecSeries)
       throw new BadRequestException(
         `Le cycle « ${cycle.libelle} » n’a pas de séries : laissez la série vide (ou cochez « Ce cycle a des séries » dans l’onglet Cycles).`,
       );
-    if (serie && !(await this.refs.findOne({ where: { type: 'SERIE', code: serie } })))
-      throw new BadRequestException(`Série inconnue : ${serie}. Ajoutez-la d’abord dans l’onglet « Séries ».`);
+    if (
+      serie &&
+      !(await this.refs.findOne({ where: { type: 'SERIE', code: serie } }))
+    )
+      throw new BadRequestException(
+        `Série inconnue : ${serie}. Ajoutez-la d’abord dans l’onglet « Séries ».`,
+      );
     v.donnees = { ...v.donnees, annee, serie };
     const min = Number(cycle.donnees?.niveauMin);
     v.ordre = (Number.isFinite(min) && min > 0 ? min - 1 : 0) + annee;
     if (!v.actif) return;
     const memes = (
-      await this.refs.find({ where: { type: 'NIVEAU', parent: v.parent, actif: true } })
+      await this.refs.find({
+        where: { type: 'NIVEAU', parent: v.parent, actif: true },
+      })
     ).filter(
       (n) =>
         n.id !== id &&
@@ -786,7 +809,9 @@ export class ReferentielsService implements OnApplicationBootstrap {
   async usageNiveau(id: number) {
     const r = await this.refs.findOne({ where: { id, type: 'NIVEAU' } });
     if (!r) throw new NotFoundException('Niveau introuvable');
-    const [u] = await this.refs.query<{ classes: number; ecoles: number; matieres: number }[]>(
+    const [u] = await this.refs.query<
+      { classes: number; ecoles: number; matieres: number }[]
+    >(
       `SELECT (SELECT count(*)::int FROM classe c JOIN structure s ON s.id = c."structureId" WHERE c.niveau = $1 AND s.cycle = $2) AS classes,
               (SELECT count(DISTINCT c."structureId")::int FROM classe c JOIN structure s ON s.id = c."structureId" WHERE c.niveau = $1 AND s.cycle = $2) AS ecoles,
               (SELECT count(*)::int FROM referentiel WHERE type = 'PROGRAMME' AND actif AND parent = $2 AND donnees->>'niveau' = $1) AS matieres`,
@@ -1304,16 +1329,33 @@ export class ReferentielsService implements OnApplicationBootstrap {
     const compter = async (sql: string, p: unknown[]) =>
       Number((await this.refs.query<{ n: number }[]>(sql, p))[0]?.n ?? 0);
     if (['ECHELLE', 'CATEGORIE_AGENT'].includes(r.type))
-      throw desactiver('les promotions et les retraites des agents se calculent avec lui');
+      throw desactiver(
+        'les promotions et les retraites des agents se calculent avec lui',
+      );
     if (r.type === 'CYCLE') {
       const n =
-        (await compter(`SELECT count(*)::int n FROM referentiel WHERE parent = $1 AND type IN ('NIVEAU', 'MATIERE', 'PROGRAMME')`, [r.code])) +
-        (await compter(`SELECT count(*)::int n FROM structure WHERE cycle = $1`, [r.code]));
-      if (n) throw desactiver(`${n} niveau(x), matière(s), ligne(s) de quota horaire ou école(s) en dépendent`);
+        (await compter(
+          `SELECT count(*)::int n FROM referentiel WHERE parent = $1 AND type IN ('NIVEAU', 'MATIERE', 'PROGRAMME')`,
+          [r.code],
+        )) +
+        (await compter(
+          `SELECT count(*)::int n FROM structure WHERE cycle = $1`,
+          [r.code],
+        ));
+      if (n)
+        throw desactiver(
+          `${n} niveau(x), matière(s), ligne(s) de quota horaire ou école(s) en dépendent`,
+        );
     }
     if (r.type === 'SERIE') {
-      const n = await compter(`SELECT count(*)::int n FROM referentiel WHERE type = 'NIVEAU' AND upper(donnees->>'serie') = $1`, [r.code]);
-      if (n) throw desactiver(`${n} niveau(x) sont dans cette série (supprimez-les ou changez leur série d’abord)`);
+      const n = await compter(
+        `SELECT count(*)::int n FROM referentiel WHERE type = 'NIVEAU' AND upper(donnees->>'serie') = $1`,
+        [r.code],
+      );
+      if (n)
+        throw desactiver(
+          `${n} niveau(x) sont dans cette série (supprimez-les ou changez leur série d’abord)`,
+        );
     }
     // Niveau (DG, 11/12/2026) : le chef remplace les niveaux. Ses classes passent au niveau choisi
     // pour le remplacer ; ses heures au quota horaire aussi, là où le remplaçant n'en a pas encore.
@@ -1321,10 +1363,14 @@ export class ReferentielsService implements OnApplicationBootstrap {
     if (r.type === 'NIVEAU') {
       const u0 = await this.usageNiveau(r.id);
       const cible = remplacerPar
-        ? await this.refs.findOne({ where: { id: remplacerPar, type: 'NIVEAU', parent: r.parent ?? '' } })
+        ? await this.refs.findOne({
+            where: { id: remplacerPar, type: 'NIVEAU', parent: r.parent ?? '' },
+          })
         : null;
       if (remplacerPar && (!cible || cible.id === r.id))
-        throw new BadRequestException('Choisissez, pour le remplacer, un autre niveau du même cycle.');
+        throw new BadRequestException(
+          'Choisissez, pour le remplacer, un autre niveau du même cycle.',
+        );
       if (u0.classes && !cible)
         throw new BadRequestException(
           `${u0.classes} classe(s) de ${u0.ecoles} école(s) portent le niveau « ${r.libelle} » : choisissez le niveau qui le remplace, leurs classes y passeront.`,
@@ -1343,14 +1389,25 @@ export class ReferentielsService implements OnApplicationBootstrap {
             )[1] ?? 0,
           );
         }
-        const lignes = await m.find(Referentiel, { where: { type: 'PROGRAMME', parent: r.parent ?? '' } });
+        const lignes = await m.find(Referentiel, {
+          where: { type: 'PROGRAMME', parent: r.parent ?? '' },
+        });
         const deCible = new Set(
-          lignes.filter((l) => cible && l.actif && l.donnees?.niveau === cible.code).map((l) => String(l.donnees?.matiere)),
+          lignes
+            .filter((l) => cible && l.actif && l.donnees?.niveau === cible.code)
+            .map((l) => String(l.donnees?.matiere)),
         );
         for (const l of lignes.filter((x) => x.donnees?.niveau === r.code)) {
           const mat = String(l.donnees?.matiere ?? '');
-          const code = cible ? `${cible.code}|${mat}`.toUpperCase().slice(0, 60) : '';
-          if (cible && l.actif && !deCible.has(mat) && !lignes.some((x) => x.code === code && x.id !== l.id)) {
+          const code = cible
+            ? `${cible.code}|${mat}`.toUpperCase().slice(0, 60)
+            : '';
+          if (
+            cible &&
+            l.actif &&
+            !deCible.has(mat) &&
+            !lignes.some((x) => x.code === code && x.id !== l.id)
+          ) {
             const libelle = `${cible.libelle} · ${l.libelle.split(' · ')[1] ?? mat}`;
             await m.update(Referentiel, l.id, {
               code,
@@ -1365,7 +1422,12 @@ export class ReferentielsService implements OnApplicationBootstrap {
             if (l.actif) retirees++;
           }
         }
-        return { remplacePar: cible?.libelle ?? null, classes, heuresReportees: reportees, heuresRetirees: retirees };
+        return {
+          remplacePar: cible?.libelle ?? null,
+          classes,
+          heuresReportees: reportees,
+          heuresRetirees: retirees,
+        };
       });
     }
     if (r.type === 'MATIERE') {
@@ -1373,16 +1435,33 @@ export class ReferentielsService implements OnApplicationBootstrap {
         `SELECT count(*)::int n FROM referentiel WHERE type = 'PROGRAMME' AND actif AND parent = $1 AND donnees->>'matiere' = $2`,
         [r.parent, r.code],
       );
-      if (lignes) throw desactiver(`elle a des heures à ${lignes} niveau(x) du quota horaire (videz-les d’abord)`);
+      if (lignes)
+        throw desactiver(
+          `elle a des heures à ${lignes} niveau(x) du quota horaire (videz-les d’abord)`,
+        );
     }
     await this.refs.delete(r.id);
-    await this.journal.log(u, 'REFERENTIEL_SUPPRIME', 'referentiel', String(r.id), {
-      type: r.type,
-      referentiel: TYPES_REFERENTIEL[r.type]?.libelle ?? r.type,
-      libelle: r.libelle,
-      valeur: { code: r.code, parent: r.parent, departementId: r.departementId, donnees: r.donnees, actif: r.actif, ordre: r.ordre, source: r.source },
-      ...(report ?? {}),
-    });
+    await this.journal.log(
+      u,
+      'REFERENTIEL_SUPPRIME',
+      'referentiel',
+      String(r.id),
+      {
+        type: r.type,
+        referentiel: TYPES_REFERENTIEL[r.type]?.libelle ?? r.type,
+        libelle: r.libelle,
+        valeur: {
+          code: r.code,
+          parent: r.parent,
+          departementId: r.departementId,
+          donnees: r.donnees,
+          actif: r.actif,
+          ordre: r.ordre,
+          source: r.source,
+        },
+        ...(report ?? {}),
+      },
+    );
     return { supprime: true, libelle: r.libelle, ...(report ?? {}) };
   }
 
@@ -1403,10 +1482,17 @@ export class ReferentielsService implements OnApplicationBootstrap {
         where: { type: 'MATIERE', parent: cycle, actif: true },
         order: { ordre: 'ASC', libelle: 'ASC' },
       }),
-      this.refs.find({ where: { type: 'PROGRAMME', parent: cycle, actif: true } }),
+      this.refs.find({
+        where: { type: 'PROGRAMME', parent: cycle, actif: true },
+      }),
     ]);
     const d = (r: Referentiel) =>
-      r.donnees as { niveau?: string; matiere?: string; heures?: number; coefficient?: number };
+      r.donnees as {
+        niveau?: string;
+        matiere?: string;
+        heures?: number;
+        coefficient?: number;
+      };
     return {
       cycle,
       niveau: niveau ?? null,
@@ -1419,18 +1505,23 @@ export class ReferentielsService implements OnApplicationBootstrap {
           annee: Number(n.donnees?.annee) || null,
           serie: (n.donnees?.serie as string | null) ?? null,
           matieres: l.length,
-          heures: Math.round(l.reduce((t, x) => t + (Number(d(x).heures) || 0), 0) * 100) / 100,
+          heures:
+            Math.round(
+              l.reduce((t, x) => t + (Number(d(x).heures) || 0), 0) * 100,
+            ) / 100,
         };
       }),
       matieres: matieres.map((m) => {
         const l = niveau
-          ? lignes.find((x) => d(x).niveau === niveau && d(x).matiere === m.code)
+          ? lignes.find(
+              (x) => d(x).niveau === niveau && d(x).matiere === m.code,
+            )
           : undefined;
         return {
           code: m.code,
           libelle: m.libelle,
-          heures: l ? (Number(d(l).heures) || 0) : null,
-          coefficient: l ? (Number(d(l).coefficient) || null) : null,
+          heures: l ? Number(d(l).heures) || 0 : null,
+          coefficient: l ? Number(d(l).coefficient) || null : null,
         };
       }),
     };
@@ -1446,7 +1537,11 @@ export class ReferentielsService implements OnApplicationBootstrap {
     dto: {
       cycle: string;
       niveau: string;
-      lignes: { matiere: string; heures?: number | null; coefficient?: number | null }[];
+      lignes: {
+        matiere: string;
+        heures?: number | null;
+        coefficient?: number | null;
+      }[];
     },
   ) {
     const cycle = dto.cycle?.trim();
@@ -1456,27 +1551,39 @@ export class ReferentielsService implements OnApplicationBootstrap {
     if (!cycle || !niveau)
       throw new BadRequestException('Choisissez un niveau de ce cycle.');
     const matieres = new Map(
-      (await this.refs.find({ where: { type: 'MATIERE', parent: cycle } })).map((m) => [m.code, m]),
+      (await this.refs.find({ where: { type: 'MATIERE', parent: cycle } })).map(
+        (m) => [m.code, m],
+      ),
     );
-    const inconnues = dto.lignes.filter((l) => !matieres.has(l.matiere)).map((l) => l.matiere);
+    const inconnues = dto.lignes
+      .filter((l) => !matieres.has(l.matiere))
+      .map((l) => l.matiere);
     if (inconnues.length)
       throw new BadRequestException(
         `Matière inconnue dans ce cycle : ${inconnues.join(', ')}. Ajoutez-la d’abord dans « Matières ».`,
       );
     const nombre = (v: unknown) => {
       const n = Number(v);
-      return v === null || v === undefined || v === '' || !Number.isFinite(n) ? null : n;
+      return v === null || v === undefined || v === '' || !Number.isFinite(n)
+        ? null
+        : n;
     };
     for (const l of dto.lignes) {
       const h = nombre(l.heures);
       const c = nombre(l.coefficient);
-      if (h !== null && (h < 0 || h > 40))
+      // Règles du quota horaire (DG, 12/12/2026) : les mêmes que dans la fenêtre de saisie
+      const nom = matieres.get(l.matiere)!.libelle;
+      if (h !== null && (h < 0 || h > QUOTA_MAX_MATIERE))
         throw new BadRequestException(
-          `${matieres.get(l.matiere)!.libelle} : ${h} h par semaine ? Écrivez un nombre entre 0 et 40.`,
+          `${nom} : ${h} h par semaine ? Une matière a de 1 minute à ${QUOTA_MAX_MATIERE} h par semaine.`,
         );
-      if (c !== null && (c < 0 || c > 20))
+      if (h !== null && Math.abs(h * 60 - Math.round(h * 60)) > 0.01)
         throw new BadRequestException(
-          `${matieres.get(l.matiere)!.libelle} : coefficient ${c} ? Écrivez un nombre entre 0 et 20.`,
+          `${nom} : la durée doit tomber sur une minute entière.`,
+        );
+      if (c !== null && (c < 0 || c > 10 || !Number.isInteger(c)))
+        throw new BadRequestException(
+          `${nom} : coefficient ${c} ? Écrivez un nombre entier de 1 à 10.`,
         );
     }
     const changements: string[] = [];
@@ -1489,7 +1596,10 @@ export class ReferentielsService implements OnApplicationBootstrap {
         const h = nombre(l.heures);
         const c = nombre(l.coefficient);
         const avant = ex?.actif
-          ? { heures: Number(ex.donnees.heures) || 0, coefficient: Number(ex.donnees.coefficient) || null }
+          ? {
+              heures: Number(ex.donnees.heures) || 0,
+              coefficient: Number(ex.donnees.coefficient) || null,
+            }
           : null;
         if (!h) {
           // Vide (ou 0) : la matière n'est plus enseignée à ce niveau
@@ -1507,25 +1617,58 @@ export class ReferentielsService implements OnApplicationBootstrap {
           libelle,
           libelleNormalise: normaliser(libelle),
           parent: cycle,
-          donnees: { ...(ex?.donnees ?? {}), niveau: niveau.code, matiere: mat.code, heures: h, coefficient: c },
+          donnees: {
+            ...(ex?.donnees ?? {}),
+            niveau: niveau.code,
+            matiere: mat.code,
+            heures: h,
+            coefficient: c,
+          },
           actif: true,
         };
         if (ex) await repo.save({ ...ex, ...valeurs });
-        else await repo.save({ ...valeurs, departementId: null, ordre: 0, source: 'SAISIE' });
+        else
+          await repo.save({
+            ...valeurs,
+            departementId: null,
+            ordre: 0,
+            source: 'SAISIE',
+          });
         changements.push(
           avant
             ? `${mat.libelle} : ${avant.heures} h → ${h} h${avant.coefficient !== c ? ` (coef. ${avant.coefficient ?? '—'} → ${c ?? '—'})` : ''}`
             : `${mat.libelle} : ${h} h${c ? ` (coef. ${c})` : ''}`,
         );
       }
+      const total = (
+        await repo.find({
+          where: { type: 'PROGRAMME', parent: cycle, actif: true },
+        })
+      )
+        .filter((x) => x.donnees?.niveau === niveau.code)
+        .reduce((t, x) => t + (Number(x.donnees?.heures) || 0), 0);
+      if (total > QUOTA_MAX_NIVEAU + 0.001)
+        throw new BadRequestException(
+          `${niveau.libelle} aurait ${Math.round(total * 100) / 100} h par semaine : pas plus de ${QUOTA_MAX_NIVEAU} h pour tout un niveau.`,
+        );
     });
     if (changements.length)
-      await this.journal.log(u, 'QUOTA_HORAIRE_MODIFIE', 'referentiel', `${cycle}|${niveau.code}`, {
-        referentiel: 'Quota horaire',
-        cycle,
-        niveau: niveau.libelle,
-        changements,
-      });
-    return { ok: true, changements: changements.length, ...(await this.quotaHoraire(cycle, niveau.code)) };
+      await this.journal.log(
+        u,
+        'QUOTA_HORAIRE_MODIFIE',
+        'referentiel',
+        `${cycle}|${niveau.code}`,
+        {
+          referentiel: 'Quota horaire',
+          cycle,
+          niveau: niveau.libelle,
+          changements,
+        },
+      );
+    return {
+      ok: true,
+      changements: changements.length,
+      ...(await this.quotaHoraire(cycle, niveau.code)),
+    };
   }
 }
