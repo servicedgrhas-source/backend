@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Ip,
@@ -37,6 +38,7 @@ import { Not, Repository } from 'typeorm';
 import { SessionService } from '../auth/session.service';
 import { estCompteDeDepart, peutGererDroits } from '../auth/compte-depart';
 import { validerDroits } from '../auth/droits';
+import { modifierDroitsDesComptes } from '../auth/comptes-essai';
 import { SecuriteService } from '../securite/securite.service';
 import {
   Public,
@@ -534,6 +536,68 @@ export class CoreController {
       { email: u.email, role: u.role },
     );
     return this.users.findOne({ where: { id } });
+  }
+
+  /**
+   * Supprimer définitivement un compte (12/12/2026) : seulement un compte déjà désactivé, avec les
+   * mêmes règles que la désactivation (jamais le compte de départ ni le sien ; un administrateur,
+   * seulement par le compte de départ ou le DG). Le journal garde tout ce qu'il a fait, sous son
+   * nom. Refusé si un travail de recensement porte sa signature : il reste alors désactivé.
+   */
+  @Roles('ADMIN', 'DG')
+  @Delete('utilisateurs/:id')
+  async supprimerUtilisateur(
+    @Moi() moi: UtilisateurConnecte,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('Compte introuvable.');
+    if (id === moi.id)
+      throw new BadRequestException(
+        'Vous ne pouvez pas supprimer votre propre compte.',
+      );
+    if (u.actif)
+      throw new BadRequestException(
+        `Désactivez d’abord le compte de ${u.nom} : seul un compte désactivé se supprime.`,
+      );
+    this.verifierBascule(moi, u);
+    const [{ n }] = await this.users.query<{ n: number }[]>(
+      `SELECT ((SELECT count(*) FROM constat_agent WHERE "utilisateurId" = $1)
+              + (SELECT count(*) FROM constat_ecole WHERE "utilisateurId" = $1)
+              + (SELECT count(*) FROM recenseur WHERE "utilisateurId" = $1))::int AS n`,
+      [id],
+    );
+    if (n)
+      throw new BadRequestException(
+        `${u.nom} est recenseur ou a fait des constats de recensement (${n}) : le compte reste désactivé pour garder leur auteur.`,
+      );
+    await this.users.manager.transaction(async (m) => {
+      await m.query(
+        `UPDATE utilisateur SET "delegueId" = NULL, "delegationFin" = NULL WHERE "delegueId" = $1`,
+        [id],
+      );
+      await m.query(`DELETE FROM alerte_lue WHERE "utilisateurId" = $1`, [id]);
+      await m.query(`DELETE FROM cle_terrain WHERE "utilisateurId" = $1`, [id]);
+      await m.query(
+        `DELETE FROM position_recenseur WHERE "utilisateurId" = $1`,
+        [id],
+      );
+      await modifierDroitsDesComptes(m, (d) => {
+        delete d.attributions[id];
+        delete d.utilisateurs[id];
+        d.gestionnaires = d.gestionnaires.filter((g) => g !== id);
+      });
+      await m.query(`DELETE FROM utilisateur WHERE id = $1`, [id]);
+    });
+    await this.sessions.fermerSessions([id]);
+    await this.params.charger();
+    await this.journal.log(moi, 'COMPTE_SUPPRIME', 'utilisateur', id, {
+      nom: u.nom,
+      email: u.email,
+      role: u.role,
+      structureId: u.structureId,
+    });
+    return { supprime: true, nom: u.nom };
   }
 
   /** Lève le blocage d'un compte après trop d'essais ratés. */

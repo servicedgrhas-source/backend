@@ -128,6 +128,57 @@ const ROLE_BOTTIN = 'PERSO_POINTAGE_DU_BOTTIN';
 /** Au plus 3 mois : un compte d'essai ne doit pas devenir un compte permanent. */
 const DUREE_MAX_JOURS = 92;
 
+/**
+ * Droits par rubrique : retire ou change des comptes sans rien toucher d'autre (texte relu en base
+ * et verrouillé ; des droits illisibles arrêtent tout). Sert aussi à la suppression d'un compte.
+ */
+export async function modifierDroitsDesComptes(
+  m: EntityManager,
+  modifier: (d: {
+    attributions: Record<string, string>;
+    utilisateurs: Record<string, Record<string, Niveau>>;
+    gestionnaires: string[];
+  }) => void,
+) {
+  const [ligne] = await m.query<{ valeur: string }[]>(
+    `SELECT valeur FROM parametre WHERE cle = $1 FOR UPDATE`,
+    [CLE_DROITS],
+  );
+  let brut: Record<string, unknown>;
+  try {
+    brut = JSON.parse(ligne?.valeur || '{}') as Record<string, unknown>;
+    validerDroits(brut);
+  } catch {
+    throw new BadRequestException(
+      'Les droits par rubrique enregistrés sont illisibles : rien n’a été fait. Ouvrez Administration › Droits et enregistrez-les une fois.',
+    );
+  }
+  const objet = <T>(v: unknown, vide: T): T =>
+    v && typeof v === 'object' ? ({ ...v } as T) : vide;
+  const d = {
+    attributions: objet<Record<string, string>>(brut.attributions, {}),
+    utilisateurs: objet<Record<string, Record<string, Niveau>>>(
+      brut.utilisateurs,
+      {},
+    ),
+    gestionnaires: Array.isArray(brut.gestionnaires)
+      ? (brut.gestionnaires as string[])
+      : [],
+  };
+  modifier(d);
+  const nouveau = { ...brut, ...d };
+  validerDroits(nouveau);
+  await m.query(
+    `INSERT INTO parametre (cle, valeur, description) VALUES ($1, $2, $3)
+     ON CONFLICT (cle) DO UPDATE SET valeur = EXCLUDED.valeur`,
+    [
+      CLE_DROITS,
+      JSON.stringify(nouveau),
+      'Droits par rubrique, par rôle et par personne (Administration › Droits)',
+    ],
+  );
+}
+
 export interface ProfilEssai {
   cle: string;
   groupe: 'DGRHAS' | 'HORS_DGRHAS' | 'PARTICULIERS';
@@ -630,51 +681,11 @@ export class ComptesEssaiService {
    * les rubriques par personne et les gestionnaires changent, le reste est réécrit tel quel.
    * Des droits illisibles arrêtent tout (jamais réécrits à vide).
    */
-  private async modifierDroits(
+  private modifierDroits(
     m: EntityManager,
-    modifier: (d: {
-      attributions: Record<string, string>;
-      utilisateurs: Record<string, Record<string, Niveau>>;
-      gestionnaires: string[];
-    }) => void,
+    modifier: Parameters<typeof modifierDroitsDesComptes>[1],
   ) {
-    const [ligne] = await m.query<{ valeur: string }[]>(
-      `SELECT valeur FROM parametre WHERE cle = $1 FOR UPDATE`,
-      [CLE_DROITS],
-    );
-    let brut: Record<string, unknown>;
-    try {
-      brut = JSON.parse(ligne?.valeur || '{}') as Record<string, unknown>;
-      validerDroits(brut);
-    } catch {
-      throw new BadRequestException(
-        'Les droits par rubrique enregistrés sont illisibles : rien n’a été fait. Ouvrez Administration › Droits et enregistrez-les une fois.',
-      );
-    }
-    const objet = <T>(v: unknown, vide: T): T =>
-      v && typeof v === 'object' ? ({ ...v } as T) : vide;
-    const d = {
-      attributions: objet<Record<string, string>>(brut.attributions, {}),
-      utilisateurs: objet<Record<string, Record<string, Niveau>>>(
-        brut.utilisateurs,
-        {},
-      ),
-      gestionnaires: Array.isArray(brut.gestionnaires)
-        ? (brut.gestionnaires as string[])
-        : [],
-    };
-    modifier(d);
-    const nouveau = { ...brut, ...d };
-    validerDroits(nouveau);
-    await m.query(
-      `INSERT INTO parametre (cle, valeur, description) VALUES ($1, $2, $3)
-       ON CONFLICT (cle) DO UPDATE SET valeur = EXCLUDED.valeur`,
-      [
-        CLE_DROITS,
-        JSON.stringify(nouveau),
-        'Droits par rubrique, par rôle et par personne (Administration › Droits)',
-      ],
-    );
+    return modifierDroitsDesComptes(m, modifier);
   }
 
   /** Le Word remis aux testeurs : consignes, puis un tableau par groupe de comptes. */
