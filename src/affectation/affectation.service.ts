@@ -594,6 +594,55 @@ export class AffectationService {
         });
       }
     }
+    // Cycle « Administration » sur la fiche : la personne va dans la note du personnel
+    // administratif (avec la DDEPPSA de son département), même si son diplôme mène ailleurs ;
+    // cycle d'enseignement remis : retour à la note de son diplôme. Seulement hors note.
+    if (
+      aff &&
+      aff.statut === 'A_TRAITER' &&
+      (dto.cycleBrut !== undefined || dto.diplomeCode !== undefined)
+    ) {
+      const actuelle = await this.affectations.findOne({
+        where: { id: aff.id },
+        loadEagerRelations: false,
+      });
+      const cycle = codeCycle(
+        maj.cycleBrut !== undefined ? maj.cycleBrut : a.cycleBrut,
+      );
+      const regle = await this.regles.findOne({
+        where: { code: dto.diplomeCode ?? a.diplomeCode ?? '' },
+      });
+      if (
+        actuelle &&
+        cycle === 'ADMINISTRATION' &&
+        actuelle.typeNote !== 'PERS_ADM'
+      ) {
+        const dep = actuelle.departementId
+          ? await this.deps.findOne({ where: { id: actuelle.departementId } })
+          : null;
+        await this.affectations.update(aff.id, {
+          typeNote: 'PERS_ADM',
+          ...(dep && !actuelle.structure
+            ? { structure: `DDEPPSA ${dep.nom}` }
+            : {}),
+        });
+      } else if (
+        actuelle &&
+        dto.cycleBrut !== undefined &&
+        cycle !== 'ADMINISTRATION' &&
+        cycle !== null &&
+        actuelle.typeNote === 'PERS_ADM' &&
+        regle &&
+        regle.typeNote !== 'PERS_ADM'
+      )
+        await this.affectations.update(aff.id, {
+          typeNote: regle.typeNote,
+          // La DDEPPSA mise par défaut ne vaut que pour le personnel administratif
+          ...(actuelle.structure?.startsWith('DDEPPSA ')
+            ? { structure: null }
+            : {}),
+        });
+    }
     // Spécialité corrigée sur la fiche : l'affectation pas encore dans une note validée la reprend
     if (aff && aff.statut === 'A_TRAITER' && dto.specialite !== undefined)
       await this.affectations.update(aff.id, {
@@ -842,7 +891,12 @@ export class AffectationService {
     const notes = new Map(
       (noteIds.length
         ? await this.affectations.query<
-            { id: string; numero: string | null; statut: string; date: string | null }[]
+            {
+              id: string;
+              numero: string | null;
+              statut: string;
+              date: string | null;
+            }[]
           >(
             `SELECT id, numero, statut, to_char("dateSignature", 'YYYY-MM-DD') AS date FROM note_service WHERE id = ANY($1::uuid[])`,
             [noteIds],
@@ -1182,15 +1236,22 @@ export class AffectationService {
     // Grade (DG, 11/12/2026) : au personnel administratif, il est choisi parmi ceux que permet le
     // diplôme (ex. BAC : Inst., SPA, ASP) ; vers une note d'enseignants, retour au grade du diplôme
     const agent = aff.agent
-      ? await this.agents.findOne({ where: { id: aff.agent.id }, loadEagerRelations: false })
+      ? await this.agents.findOne({
+          where: { id: aff.agent.id },
+          loadEagerRelations: false,
+        })
       : null;
     const regle = agent?.diplomeCode
       ? await this.regles.findOne({ where: { code: agent.diplomeCode } })
       : null;
-    const gradeAvant = agent ? regleDeLAgent(agent, new Map(regle ? [[regle.code, regle]] : [])) : null;
+    const gradeAvant = agent
+      ? regleDeLAgent(agent, new Map(regle ? [[regle.code, regle]] : []))
+      : null;
     let gradeChoisi: Agent['gradeChoisi'] | undefined;
     if (typeNote === 'PERS_ADM') {
-      const permis = [regle?.gradeCode, ...(regle?.gradesAutres ?? [])].filter(Boolean) as string[];
+      const permis = [regle?.gradeCode, ...(regle?.gradesAutres ?? [])].filter(
+        Boolean,
+      ) as string[];
       const code = (dto.gradeCode ?? '').trim();
       if (!code)
         throw new BadRequestException(
@@ -1206,12 +1267,16 @@ export class AffectationService {
         if (!g) throw new NotFoundException('Grade introuvable');
         gradeChoisi = copieGrade(g, u.nom);
       }
-    } else if (aff.typeNote === 'PERS_ADM' && agent?.gradeChoisi) gradeChoisi = null;
+    } else if (aff.typeNote === 'PERS_ADM' && agent?.gradeChoisi)
+      gradeChoisi = null;
     const gradeApres =
       gradeChoisi === undefined
         ? gradeAvant
         : agent
-          ? regleDeLAgent({ ...agent, gradeChoisi }, new Map(regle ? [[regle.code, regle]] : []))
+          ? regleDeLAgent(
+              { ...agent, gradeChoisi },
+              new Map(regle ? [[regle.code, regle]] : []),
+            )
           : null;
     const libelle = (t: string) =>
       NOTES_AFFECTATION[t as TypeNoteAffectation]?.libelle ?? t;
@@ -1249,7 +1314,9 @@ export class AffectationService {
         avant: `${quittee.typeNote} – ${quittee.departement ?? '?'}`,
         apres: `${libelle(typeNote)} – ${dep.nom}`,
         ...(gradeAvant?.grade !== gradeApres?.grade
-          ? { grade: `${gradeAvant?.grade ?? '?'} → ${gradeApres?.grade ?? '?'}` }
+          ? {
+              grade: `${gradeAvant?.grade ?? '?'} → ${gradeApres?.grade ?? '?'}`,
+            }
           : {}),
         motif,
       },
