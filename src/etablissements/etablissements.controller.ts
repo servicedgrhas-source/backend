@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -10,7 +11,11 @@ import {
   Put,
   Query,
   Res,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { StockageService } from '../common/stockage';
 import type { Response } from 'express';
 import {
   excelListe,
@@ -72,6 +77,7 @@ export class EtablissementsController {
   constructor(
     private readonly service: EtablissementsService,
     private readonly edt: EmploisDuTempsService,
+    private readonly stockage: StockageService,
   ) {}
 
   /** Emploi du temps de l'année (général et par enseignant). */
@@ -210,6 +216,43 @@ export class EtablissementsController {
     @Query('annee') annee?: string,
   ) {
     return this.service.fiche(u, id, annee);
+  }
+
+  /** Photo de l'école ou de la structure (bandeau de sa page) : une image, jamais un téléchargement. */
+  @Get(':id/photo')
+  async photo(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Res() res: Response,
+  ) {
+    const s = await this.service.photo(u, id);
+    await this.stockage.servir(res, 'structures', s.photo!, {
+      mime: s.photoMime,
+    });
+  }
+
+  @Roles(...ROLES_TRAITEMENT, 'DDEPPSA', 'STRUCTURE', 'RECENSEUR')
+  @Post(':id/photo')
+  @UseInterceptors(
+    FileInterceptor('fichier', { limits: { fileSize: 10 * 1024 * 1024 } }),
+  )
+  mettrePhoto(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @UploadedFile() fichier?: Express.Multer.File,
+  ) {
+    if (!fichier)
+      throw new BadRequestException('Choisissez une photo (10 Mo au plus).');
+    return this.service.mettrePhoto(u, id, fichier);
+  }
+
+  @Roles(...ROLES_TRAITEMENT, 'DDEPPSA', 'STRUCTURE', 'RECENSEUR')
+  @Delete(':id/photo')
+  retirerPhoto(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.service.retirerPhoto(u, id);
   }
 
   /** Position GPS de l'école (mission de terrain) ; null / null l'efface. */

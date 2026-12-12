@@ -185,7 +185,22 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
     );
     expect(promo.obligatoirePour).toEqual([]);
     expect(m.ageRetraite).toBeNull();
-    expect(m.revision).toBe(5);
+    expect(m.revision).toBe(6);
+  });
+
+  it('révision 6 : la photo d’identité n’est plus exigée (12/12/2026)', () => {
+    const ancienne = {
+      ...configDefaut(),
+      revision: 5,
+      pieces: configDefaut().pieces.map((x) =>
+        x.code === 'PHOTO' ? { ...x, exigeePour: ['FONCTIONNAIRE'] } : x,
+      ),
+    };
+    const m = mettreAJour(ancienne, 5);
+    expect(m.pieces.find((x) => x.code === 'PHOTO')?.exigeePour).toEqual([]);
+    expect(
+      m.pieces.find((x) => x.code === 'CNI')?.exigeePour.length,
+    ).toBeGreaterThan(0);
   });
 });
 

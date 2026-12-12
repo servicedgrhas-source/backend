@@ -113,6 +113,7 @@ export class BeneficiairesService implements OnModuleInit {
             'origineBrute',
             'diplomeCode',
             'contentieuxAge',
+            'departementId',
           ],
           loadEagerRelations: false,
         })
@@ -124,9 +125,22 @@ export class BeneficiairesService implements OnModuleInit {
     const conso = new Map<number, Record<string, PlacesCycle>>(
       benefs.map((b) => [b.id, vide()]),
     );
+    // Le même détail par département (clé '' : département non précisé)
+    const parDep = new Map<number, Map<string, Record<string, PlacesCycle>>>(
+      benefs.map((b) => [b.id, new Map()]),
+    );
+    const caseDep = (b: number, dep: number | null, cycle: string) => {
+      const m = parDep.get(b);
+      if (!m) return null;
+      const k = dep === null ? '' : String(dep);
+      if (!m.has(k)) m.set(k, vide());
+      return m.get(k)![cycle] ?? null;
+    };
     for (const p of places) {
       const c = conso.get(p.beneficiaireId)?.[p.cycle];
       if (c) c.prevues += p.places;
+      const d = caseDep(p.beneficiaireId, p.departementId, p.cycle);
+      if (d) d.prevues += p.places;
     }
     const sans = new Map<string, number>();
     let sansCycle = 0;
@@ -148,6 +162,8 @@ export class BeneficiairesService implements OnModuleInit {
         continue;
       }
       conso.get(b)![cycle].utilisees++;
+      const d = caseDep(b, f.departementId, cycle);
+      if (d) d.utilisees++;
     }
     const membres = Number.isInteger(quota)
       ? await this.membres.find({ where: { quota } })
@@ -175,6 +191,10 @@ export class BeneficiairesService implements OnModuleInit {
                 .filter((o) => o.beneficiaireId === b.id)
                 .map((o) => ({ id: o.id, libelle: o.libelle })),
           cycles,
+          departements: [...parDep.get(b.id)!.entries()].map(([k, c]) => ({
+            departementId: k ? Number(k) : null,
+            cycles: c,
+          })),
           prevues,
           utilisees,
           // Commission : places données à ses membres (pour ce quota)
@@ -335,6 +355,9 @@ export class BeneficiairesService implements OnModuleInit {
     const benefs = await this.liste();
     const places = await this.places.find({ where: { perimetre } });
     const conso = await this.consommation(perimetre);
+    const departements = await this.enveloppes.query<
+      { id: number; nom: string }[]
+    >(`SELECT id, nom FROM departement ORDER BY ordre, nom`);
     const lignes = benefs.map((b) => {
       const p = Object.fromEntries(
         CYCLES.map((c) => [
@@ -361,6 +384,18 @@ export class BeneficiairesService implements OnModuleInit {
           CYCLES.map((x) => [x, c.cycles[x].utilisees]),
         ),
         totalUtilisees: c.utilisees,
+        // Places et fiches de chaque département (seulement ceux qui en ont)
+        departements: c.departements
+          .map((x) => ({
+            departementId: x.departementId,
+            places: Object.fromEntries(
+              CYCLES.map((cy) => [cy, x.cycles[cy].prevues]),
+            ),
+            utilisees: Object.fromEntries(
+              CYCLES.map((cy) => [cy, x.cycles[cy].utilisees]),
+            ),
+          }))
+          .filter((x) => CYCLES.some((cy) => x.places[cy] || x.utilisees[cy])),
         total: Object.values(p).reduce((t, x) => t + x, 0),
         incidence,
       };
@@ -378,6 +413,7 @@ export class BeneficiairesService implements OnModuleInit {
           }
         : null,
       cycles,
+      departements,
       lignes,
       originesSansBeneficiaire: conso.originesSansBeneficiaire,
       fichesSansBeneficiaire: conso.fichesSansBeneficiaire,
@@ -396,28 +432,54 @@ export class BeneficiairesService implements OnModuleInit {
     };
   }
 
-  /** Enregistre le quota réajusté ; refusé s'il dépasse l'enveloppe accordée. */
-  async repartir(
+  /**
+   * Enregistre les places d'un bénéficiaire, par département et par cycle (12/12/2026).
+   * Les autres bénéficiaires ne bougent pas. Refusé si le total dépasse l'enveloppe accordée.
+   */
+  async repartirBeneficiaire(
     u: UtilisateurConnecte,
     perimetre: string,
-    lignes: { beneficiaireId: number; cycle: string; places: number }[],
+    beneficiaireId: number,
+    lignes: { departementId: number | null; cycle: string; places: number }[],
   ) {
-    const cycles = await this.couts();
-    const cout = new Map<string, number>(
-      cycles.map((c) => [c.cycle, c.coutAnnuel]),
+    const b = await this.beneficiaires.findOne({
+      where: { id: beneficiaireId },
+    });
+    if (!b) throw new NotFoundException('Bénéficiaire introuvable');
+    const deps = new Set(
+      (
+        await this.enveloppes.query<{ id: number }[]>(
+          `SELECT id FROM departement`,
+        )
+      ).map((d) => d.id),
     );
+    const vues = new Set<string>();
     for (const l of lignes) {
       if (!CYCLES.includes(l.cycle as Cycle))
         throw new BadRequestException('Cycle inconnu.');
+      if (l.departementId !== null && !deps.has(l.departementId))
+        throw new BadRequestException('Département inconnu.');
       if (!Number.isInteger(l.places) || l.places < 0)
         throw new BadRequestException(
           'Le nombre de places doit être un entier positif.',
         );
+      const k = `${l.departementId}|${l.cycle}`;
+      if (vues.has(k))
+        throw new BadRequestException(
+          'Une même case (département et cycle) est envoyée deux fois.',
+        );
+      vues.add(k);
     }
-    const incidence = lignes.reduce(
-      (t, l) => t + l.places * (cout.get(l.cycle) ?? 0),
-      0,
+    const cout = new Map<string, number>(
+      (await this.couts()).map((c) => [c.cycle, c.coutAnnuel]),
     );
+    const autres = (await this.places.find({ where: { perimetre } })).filter(
+      (p) => p.beneficiaireId !== beneficiaireId,
+    );
+    const incidence =
+      autres.reduce((t, p) => t + p.places * (cout.get(p.cycle) ?? 0), 0) +
+      lignes.reduce((t, l) => t + l.places * (cout.get(l.cycle) ?? 0), 0);
+    const f = (n: number) => new Intl.NumberFormat('fr-FR').format(n);
     const env = await this.enveloppes.findOne({ where: { perimetre } });
     if (
       env &&
@@ -425,36 +487,33 @@ export class BeneficiairesService implements OnModuleInit {
       incidence > Number(env.montantAnnuel)
     )
       throw new BadRequestException(
-        `La répartition consomme ${new Intl.NumberFormat('fr-FR').format(incidence)} F par an : elle dépasse l’enveloppe de ${new Intl.NumberFormat('fr-FR').format(Number(env.montantAnnuel))} F. Retirez des places, ou échangez des places chères contre des places moins chères.`,
+        `Avec ces places, le quota consomme ${f(incidence)} F par an : c’est plus que l’enveloppe de ${f(Number(env.montantAnnuel))} F. Retirez des places, ou mettez des places moins chères à la place des plus chères.`,
       );
-    const commission = await this.beneficiaires.findOne({
-      where: { commission: true },
-    });
-    if (commission && Number.isInteger(Number(perimetre))) {
-      const pourCommission = lignes
-        .filter((l) => l.beneficiaireId === commission.id)
-        .reduce((t, l) => t + l.places, 0);
+    const total = lignes.reduce((t, l) => t + l.places, 0);
+    if (b.commission && Number.isInteger(Number(perimetre))) {
       const auxMembres = (
         await this.membres.find({ where: { quota: Number(perimetre) } })
       ).reduce((t, m) => t + m.places, 0);
-      if (auxMembres > pourCommission)
+      if (auxMembres > total)
         throw new BadRequestException(
-          `La commission aurait ${pourCommission} place(s), mais ${auxMembres} place(s) sont déjà données à ses membres (« Membres de la commission »). Donnez au moins ${auxMembres} place(s) à la commission, ou diminuez d’abord les places des membres.`,
+          `La commission aurait ${total} place(s), mais ${auxMembres} place(s) sont déjà données à ses membres (« Membres de la commission »). Donnez au moins ${auxMembres} place(s) à la commission, ou diminuez d’abord les places des membres.`,
         );
     }
-    await this.places.delete({ perimetre });
+    await this.places.delete({ perimetre, beneficiaireId });
     const aGarder = lignes.filter((l) => l.places > 0);
     if (aGarder.length)
       await this.places.insert(
         aGarder.map((l) => ({
           perimetre,
-          beneficiaireId: l.beneficiaireId,
+          beneficiaireId,
+          departementId: l.departementId,
           cycle: l.cycle,
           places: l.places,
         })),
       );
     await this.journal.log(u, 'QUOTA_REAJUSTE', 'enveloppe', perimetre, {
-      places: aGarder.reduce((t, l) => t + l.places, 0),
+      beneficiaire: b.nom,
+      places: total,
       incidence,
     });
     return this.planification(perimetre);

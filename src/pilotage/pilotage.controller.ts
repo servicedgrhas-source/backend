@@ -30,9 +30,10 @@ class BeneficiaireDto {
   @IsOptional() @IsBoolean() actif?: boolean;
 }
 
-class RepartitionQuotaDto {
+/** Places d'un bénéficiaire : département (null = non précisé) × cycle. */
+class PlacesBeneficiaireDto {
   @IsArray() @ArrayMaxSize(2000) lignes: {
-    beneficiaireId: number;
+    departementId: number | null;
     cycle: string;
     places: number;
   }[];
@@ -135,13 +136,19 @@ export class PilotageController {
     return this.beneficiaires.planification(perimetre);
   }
 
-  @Put('planification/:perimetre')
-  repartir(
+  @Put('planification/:perimetre/beneficiaires/:id')
+  repartirBeneficiaire(
     @Utilisateur() u: UtilisateurConnecte,
     @Param('perimetre') perimetre: string,
-    @Body() dto: RepartitionQuotaDto,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: PlacesBeneficiaireDto,
   ) {
-    return this.beneficiaires.repartir(u, perimetre, dto.lignes);
+    return this.beneficiaires.repartirBeneficiaire(
+      u,
+      perimetre,
+      id,
+      dto.lignes,
+    );
   }
 
   @Get('perimetres')

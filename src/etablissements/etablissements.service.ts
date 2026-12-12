@@ -15,6 +15,7 @@ import {
 } from '../common/etablissement-nom';
 import { matiereEnseignant, reconnaitreMatiere } from './matieres';
 import type { ListeExportee } from '../common/export-liste';
+import { StockageService } from '../common/stockage';
 import { normaliser } from '../common/texte';
 import {
   gradeAbrege,
@@ -162,6 +163,7 @@ export class EtablissementsService {
     private readonly rec: RecensementService,
     private readonly params: ParametresService,
     private readonly journal: JournalService,
+    private readonly stockage: StockageService,
   ) {}
 
   /** Nom d'une école tel qu'affiché : l'abréviation du cycle devant (« EP Moungali 3 »), réglée dans les paramètres. */
@@ -275,6 +277,8 @@ export class EtablissementsService {
         posteResponsable: posteResponsable(s),
         responsable: responsable[0] ?? null,
         responsableInterim: s.responsableInterim,
+        // Date de la photo du bandeau (null : pas de photo) ; elle sert aussi à recharger l'image
+        photoLe: s.photo ? s.photoLe : null,
       },
       chemin,
       dessous: [...autres.sort(parPreseance), ...etabs],
@@ -337,6 +341,59 @@ export class EtablissementsService {
    * mission de terrain (bouton « Prélever la localisation ») ou saisie à la main. Une position hors du
    * Congo est refusée (erreur de saisie) ; null efface la position.
    */
+  /** Photo de l'école ou de la structure, affichée en bandeau sur sa page. */
+  async photo(u: UtilisateurConnecte, id: number) {
+    const s = await this.structure(u, id);
+    if (!s.photo) throw new NotFoundException('Pas de photo');
+    return s;
+  }
+
+  /** Nouvelle photo (une seule par structure : elle remplace la précédente). */
+  async mettrePhoto(
+    u: UtilisateurConnecte,
+    id: number,
+    f: Express.Multer.File,
+  ) {
+    const s = await this.structure(u, id);
+    const nom = await this.stockage.enregistrer('structures', f);
+    if (!/^image\//.test(f.mimetype)) {
+      await this.stockage.supprimer('structures', nom);
+      throw new BadRequestException('Envoyez une photo (JPEG, PNG ou WebP).');
+    }
+    const ancienne = s.photo;
+    await this.structures.update(s.id, {
+      photo: nom,
+      photoMime: f.mimetype,
+      photoLe: new Date(),
+      photoPar: u.nom,
+    });
+    await this.stockage.supprimer('structures', ancienne);
+    await this.journal.log(u, 'STRUCTURE_PHOTO', 'structure', String(s.id), {
+      nom: s.nom,
+    });
+    return { ok: true };
+  }
+
+  async retirerPhoto(u: UtilisateurConnecte, id: number) {
+    const s = await this.structure(u, id);
+    if (!s.photo) return { ok: true };
+    await this.structures.update(s.id, {
+      photo: null,
+      photoMime: null,
+      photoLe: null,
+      photoPar: null,
+    });
+    await this.stockage.supprimer('structures', s.photo);
+    await this.journal.log(
+      u,
+      'STRUCTURE_PHOTO_RETIREE',
+      'structure',
+      String(s.id),
+      { nom: s.nom },
+    );
+    return { ok: true };
+  }
+
   async localiser(
     u: UtilisateurConnecte,
     id: number,
@@ -868,6 +925,7 @@ export class EtablissementsService {
         precisionGps: s.precisionGps,
         localiseLe: s.localiseLe,
         localisePar: s.localisePar,
+        photoLe: s.photo ? s.photoLe : null,
         // « Directeur(trice) d'école » (DG, 21/11/2026)
         posteResponsable: posteResponsable(s).replace(
           /^Directeur\b/,

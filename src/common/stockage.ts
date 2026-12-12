@@ -26,9 +26,11 @@ import type { Readable } from 'node:stream';
  * - pieces : scans des textes de la FP et autres pièces des dossiers de recrutement ;
  * - justificatifs : pièces des demandes de mutation (portail, saisie, ancien justificatif unique) ;
  * - notes-signees : scans PDF des notes signées par le ministre (archives) ;
- * - portail : images des actualités du site public (publiques, 09/12/2026).
+ * - portail : images des actualités du site public (publiques, 09/12/2026) ;
+ * - structures : photos des écoles et des structures (bandeau de leur page, 12/12/2026).
  */
 export type DossierStockage =
+  | 'structures'
   | 'pieces'
   | 'justificatifs'
   | 'notes-signees'

@@ -448,6 +448,17 @@ export class RecensementController {
     );
   }
 
+  /** Photo de profil, affichée dans la fiche (une image, jamais un téléchargement). */
+  @Get('agents/:id/photo')
+  async photo(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Res() res: Response,
+  ) {
+    const p = await this.rec.photo(u, id);
+    await this.stockage.servir(res, 'recensement', p.fichier, { mime: p.mime });
+  }
+
   @Get('agents/:id/pieces/:piece')
   async piece(
     @Utilisateur() u: UtilisateurConnecte,

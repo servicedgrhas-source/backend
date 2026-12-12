@@ -173,9 +173,10 @@ export const CHAMPS_SYSTEME = ['NOMS_PRENOMS', 'DATE_NAISSANCE', 'DEPARTEMENT'];
 const CLE = 'RECENSEMENT_CONFIG';
 /**
  * Révision des valeurs par défaut (2 : réunion du DG du 24/10/2026 ; 3 : en-têtes des bases de
- * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…).
+ * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…) ;
+ * 6 : la photo d'identité devient facultative (12/12/2026).
  */
-const REVISION = 5;
+const REVISION = 6;
 
 /* ------------------------------ Valeurs par défaut ------------------------------ */
 
@@ -802,7 +803,8 @@ export function configDefaut(): ConfigRecensement {
     pieces: [
       pe('ACTE_NAISSANCE', 'Acte de naissance', TOUS),
       pe('CNI', 'CNI ou autre pièce d’identité valide', TOUS),
-      pe('PHOTO', 'Photo d’identité en couleur', TOUS),
+      // Facultative (12/12/2026) : prise au recensement si possible, elle sert de photo de profil
+      pe('PHOTO', 'Photo d’identité en couleur', []),
       pe('ACTE_MARIAGE', 'Acte de mariage', TOUS, {
         si: { champ: 'SITUATION_MATRIMONIALE', valeurs: ['MARIE'] },
       }),
@@ -920,10 +922,20 @@ function placer(
  * (rubrique obligatoire ou non, active ou non, en-têtes reconnus).
  */
 export function mettreAJour(
-  c: ConfigRecensement,
+  enregistree: ConfigRecensement,
   depuis: number,
 ): ConfigRecensement {
-  if (depuis >= REVISION) return { ...c, revision: REVISION };
+  if (depuis >= REVISION) return { ...enregistree, revision: REVISION };
+  // Révision 6 (12/12/2026) : la photo d'identité n'est plus exigée (elle reste demandée)
+  const c =
+    depuis < 6
+      ? {
+          ...enregistree,
+          pieces: (enregistree.pieces ?? []).map((x) =>
+            x.code === 'PHOTO' ? { ...x, exigeePour: [] } : x,
+          ),
+        }
+      : enregistree;
   const defaut = configDefaut();
   // Révisions 3 et 4 : chaque rubrique reçoit les en-têtes reconnus par défaut et les autres
   // écritures de ses valeurs (« PRESOLAIRE »…) ; ceux du DG sont gardés

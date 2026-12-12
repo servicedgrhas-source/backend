@@ -241,6 +241,45 @@ export class RecensementService {
     this.tableauMemorise(this.filtrePerimetre({ tous: true }), {
       role: 'ADMIN',
     } as UtilisateurConnecte).memoire.prechauffer(90_000);
+    // Règles des pièces revues : ce qui manque à chaque fiche est recalculé une fois, en arrière-plan
+    setTimeout(() => void this.reevaluerApresRevision(), 120_000).unref();
+  }
+
+  /**
+   * Révision 6 (12/12/2026) : la photo d'identité n'est plus exigée. Les fiches gardent ce qui leur
+   * manque : on le recalcule une seule fois pour toutes, puis on le note dans les paramètres.
+   */
+  private async reevaluerApresRevision() {
+    const CLE_FAIT = 'RECENSEMENT_REEVALUE';
+    const REVISION_PIECES = 6;
+    try {
+      const fait = await this.agents.query<{ valeur: string }[]>(
+        `SELECT valeur FROM parametre WHERE cle = $1`,
+        [CLE_FAIT],
+      );
+      if (Number(fait[0]?.valeur ?? 0) >= REVISION_PIECES) return;
+      // Seules les fiches à qui la photo manquait changent ; par lots, avec une pause, sans charger le serveur
+      const ids = (
+        await this.agents.query<{ id: number }[]>(
+          `SELECT id FROM agent_recense WHERE manques->'pieces' @> '[{"code":"PHOTO"}]'::jsonb ORDER BY id`,
+        )
+      ).map((x) => x.id);
+      for (let i = 0; i < ids.length; i += 500) {
+        await this.reevaluer(ids.slice(i, i + 500));
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await this.agents.query(
+        `INSERT INTO parametre (cle, valeur, description) VALUES ($1, $2, $3)
+         ON CONFLICT (cle) DO UPDATE SET valeur = EXCLUDED.valeur`,
+        [
+          CLE_FAIT,
+          String(REVISION_PIECES),
+          'Dernière révision des pièces pour laquelle les fiches ont été recalculées',
+        ],
+      );
+    } catch (e) {
+      console.error('Recalcul des fiches après révision', e);
+    }
   }
 
   /** Le recensement ouvert : ce que le recensement produit est rangé sous lui. */
@@ -2628,11 +2667,32 @@ export class RecensementService {
       await this.pieces.delete(ancienne.id);
       await this.stockage.supprimer('recensement', ancienne.fichier);
     }
+    // Une seule photo d'identité : la nouvelle remplace l'ancienne (c'est la photo de profil)
+    if (tp.code === 'PHOTO')
+      for (const x of await this.pieces.find({
+        where: { agentId: id, type: 'PHOTO' },
+      }))
+        if (x.id !== p.id) {
+          await this.pieces.delete(x.id);
+          await this.stockage.supprimer('recensement', x.fichier);
+        }
     await this.reevaluer([a.id]);
     await this.journal.log(u, 'RECENSEMENT_PIECE', 'agent_recense', id, {
       piece: tp.libelle,
       fichier: f.originalname,
     });
+    return p;
+  }
+
+  /** Photo de profil : la photo d'identité de la fiche, si c'est une image. */
+  async photo(u: UtilisateurConnecte, id: number) {
+    await this.trouver(u, id);
+    const p = await this.pieces.findOne({
+      where: { agentId: id, type: 'PHOTO' },
+      order: { creeLe: 'DESC' },
+    });
+    if (!p || !/^image\/(jpeg|png|webp)$/.test(p.mime))
+      throw new NotFoundException('Pas de photo');
     return p;
   }
 

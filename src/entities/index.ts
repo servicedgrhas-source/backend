@@ -988,6 +988,8 @@ export class PlaceBeneficiaire {
   @Column({ type: 'int' }) beneficiaireId: number;
   @Column() cycle: string;
   @Column({ type: 'int' }) places: number;
+  /** Département des places (null : saisies avant le 12/12/2026, « non précisé »). */
+  @Column({ type: 'int', nullable: true }) departementId: number | null;
 }
 
 /* ===================== Circuits d'approbation des demandes ===================== */
@@ -1045,6 +1047,11 @@ export class Structure {
   @Column({ type: 'real', nullable: true }) precisionGps: number | null;
   @Column({ type: 'timestamptz', nullable: true }) localiseLe: Date | null;
   @Column({ type: 'varchar', nullable: true }) localisePar: string | null;
+  /** Photo de l'école ou de la structure (bandeau de sa page) : nom du fichier dans le stockage. */
+  @Column({ type: 'varchar', nullable: true }) photo: string | null;
+  @Column({ type: 'varchar', nullable: true }) photoMime: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) photoLe: Date | null;
+  @Column({ type: 'varchar', nullable: true }) photoPar: string | null;
   @Column({ type: 'boolean', default: true }) actif: boolean;
   /** Rang parmi les structures du même niveau (flèches « monter / descendre »). */
   @Column({ type: 'int', default: 0 }) ordre: number;
