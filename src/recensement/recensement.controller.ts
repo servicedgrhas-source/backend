@@ -76,6 +76,10 @@ function filtres(q: Record<string, string | undefined>): FiltresAgents {
     statut: q.statut || undefined,
     departement: nombre(q.departement),
     departements: nombres(q.departement),
+    structures:
+      q.structures === 'CENTRALE' || q.structures === 'DEPARTEMENTALE'
+        ? q.structures
+        : undefined,
     structure: nombre(q.structure),
     complet: q.complet === 'oui' || q.complet === 'non' ? q.complet : undefined,
     manque: q.manque || undefined,

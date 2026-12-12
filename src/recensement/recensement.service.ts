@@ -92,6 +92,11 @@ export interface FiltresAgents extends CriteresAgents {
   /** Un statut, ou plusieurs séparés par des virgules (l'un ou l'autre). */
   statut?: string;
   departement?: number;
+  /**
+   * Administration départementale (DDEPPSA, services départementaux, inspections, écoles) ou
+   * administration centrale (qu'aucune DDEPPSA ne gère) : DG, 12/12/2026.
+   */
+  structures?: 'CENTRALE' | 'DEPARTEMENTALE';
   /** Plusieurs départements à la fois (assistant du DG, 05/12/2026). */
   departements?: number[];
   structure?: number;
@@ -515,6 +520,11 @@ export class RecensementService {
     if (f.campagne) ajouter('a."campagneRecensementId" = $X', f.campagne);
     if (f.statut) ajouter(`a.statut = ANY(string_to_array($X, ','))`, f.statut);
     if (f.departement) ajouter('a."departementId" = $X', f.departement);
+    // Administration centrale ou départementale (DG, 12/12/2026)
+    if (f.structures)
+      ajouter(
+        `EXISTS (SELECT 1 FROM structure sc WHERE sc.id = a."structureId" AND sc."departementId" IS ${f.structures === 'DEPARTEMENTALE' ? 'NOT NULL' : 'NULL'})`,
+      );
     if (f.departements?.length)
       ajouter('a."departementId" = ANY($X::int[])', f.departements);
     if (f.structure) ajouter('a."structureId" = $X', f.structure);
@@ -1038,7 +1048,9 @@ export class RecensementService {
       s = await this.structures.findOne({ where: { id: sid } });
       if (!s) throw new BadRequestException('Structure inconnue.');
     }
-    const dep = s?.departementId ?? depId ?? null;
+    // Rattachée à une structure : le département de la structure ; aucun pour l'administration
+    // centrale, qu'aucune DDEPPSA ne gère (DG, 12/12/2026)
+    const dep = s ? s.departementId : (depId ?? null);
     if ('departementId' in p && dep !== p.departementId)
       throw new ForbiddenException(
         'Vous ne gérez que les agents de votre département.',
@@ -1081,6 +1093,9 @@ export class RecensementService {
     if (existe('INSPECTION') && (inspection || centrale))
       d.INSPECTION = inspection;
     // Administration centrale : service et bureau (un chef de service n'a pas de bureau)
+    // Centrale : la rubrique Département dit où l'agent travaille (Brazzaville si rien n'est écrit)
+    if (centrale && existe('DEPARTEMENT') && estVide(d.DEPARTEMENT))
+      d.DEPARTEMENT = 'BRAZZAVILLE';
     if (existe('SERVICE'))
       d.SERVICE = centrale ? dans('SERVICE', 'SERVICE_DGRHAS') : null;
     if (existe('BUREAU'))
@@ -3299,9 +3314,10 @@ export class RecensementService {
       // Où sont rattachées les fiches (DG, 24/11/2026 : « je ne sais même pas combien de fiches ont
       // des structures de rattachement ») : par type de structure, puis les fiches sans structure,
       // avec ou sans lieu de service écrit
+      // Département 0 : administration centrale, qu'aucune DDEPPSA ne gère (DG, 12/12/2026)
       `SELECT grouping(statut, "departementId", rattachement)::int AS g, statut, "departementId", rattachement,
               count(*)::int AS n, count(*) FILTER (WHERE complet)::int AS complets, round(avg(taux))::int AS taux
-         FROM (SELECT a.statut, a."departementId", a.complet, a.taux,
+         FROM (SELECT a.statut, coalesce(a."departementId", CASE WHEN s.id IS NOT NULL AND s."departementId" IS NULL THEN 0 END) AS "departementId", a.complet, a.taux,
                       coalesce(s.type, CASE WHEN coalesce(trim(a.donnees->>'LIEU_SERVICE'), '') <> '' THEN 'SANS_LIEU' ELSE 'SANS_RIEN' END) AS rattachement
                  FROM agent_recense a LEFT JOIN structure s ON s.id = a."structureId"
                 WHERE ${w}) f
