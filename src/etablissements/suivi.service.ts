@@ -623,18 +623,30 @@ export class SuiviService implements OnApplicationBootstrap {
         pointages: number;
       }[]
     >(
-      `SELECT s.id, s.nom, s.type, d.nom AS departement,
-              (SELECT count(*)::int FROM agent_recense a WHERE a."structureId" = s.id AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND a.retrait IS NULL) AS agents,
-              count(p.*) FILTER (WHERE p.statut = 'PRESENT')::int AS presents,
-              count(p.*) FILTER (WHERE p.statut = 'RETARD')::int AS retards,
-              count(p.*) FILTER (WHERE p.statut = 'ABSENT_JUSTIFIE')::int AS justifies,
-              count(p.*) FILTER (WHERE p.statut = 'ABSENT')::int AS absents,
-              count(p.*)::int AS pointages
-         FROM structure s
-         LEFT JOIN departement d ON d.id = s."departementId"
-         LEFT JOIN presence p ON p."structureId" = s.id AND p.date BETWEEN $1 AND $2
-        WHERE ${conds.join(' AND ')} AND EXISTS (SELECT 1 FROM agent_recense a WHERE a."structureId" = s.id AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND a.retrait IS NULL)
-        GROUP BY s.id, d.nom ORDER BY s.nom`,
+      // Chaque table n'est lue qu'une fois (agents puis pointages regroupés par structure) :
+      // une sous-requête par structure coûtait plus d'une demi-seconde
+      `WITH ag AS (
+              SELECT "structureId" AS id, count(*)::int AS agents FROM agent_recense
+               WHERE "structureId" IS NOT NULL AND coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND retrait IS NULL
+               GROUP BY 1),
+            pr AS (
+              SELECT "structureId" AS id,
+                     count(*) FILTER (WHERE statut = 'PRESENT')::int AS presents,
+                     count(*) FILTER (WHERE statut = 'RETARD')::int AS retards,
+                     count(*) FILTER (WHERE statut = 'ABSENT_JUSTIFIE')::int AS justifies,
+                     count(*) FILTER (WHERE statut = 'ABSENT')::int AS absents,
+                     count(*)::int AS pointages
+                FROM presence WHERE date BETWEEN $1 AND $2 GROUP BY 1)
+      SELECT s.id, s.nom, s.type, d.nom AS departement, ag.agents,
+             coalesce(pr.presents, 0) AS presents, coalesce(pr.retards, 0) AS retards,
+             coalesce(pr.justifies, 0) AS justifies, coalesce(pr.absents, 0) AS absents,
+             coalesce(pr.pointages, 0) AS pointages
+        FROM structure s
+        JOIN ag ON ag.id = s.id
+        LEFT JOIN pr ON pr.id = s.id
+        LEFT JOIN departement d ON d.id = s."departementId"
+       WHERE ${conds.join(' AND ')}
+       ORDER BY s.nom`,
       params,
     );
     // Mise en service de la présence : le premier pointage enregistré dans le système
@@ -650,13 +662,17 @@ export class SuiviService implements OnApplicationBootstrap {
     const r = this.reglages();
     const [horaires, coursDe, crees] = await Promise.all([
       idsAgents.length
-        ? this.horaires.find({ where: { agentId: In(idsAgents) } })
-        : Promise.resolve([] as HoraireAgent[]),
+        ? this.horaires.query<Pick<HoraireAgent, 'agentId' | 'jours'>[]>(
+            `SELECT h."agentId", h.jours FROM horaire_agent h JOIN agent_recense a ON a.id = h."agentId"
+              WHERE a."structureId" = ANY($1)`,
+            [ids],
+          )
+        : Promise.resolve([] as Pick<HoraireAgent, 'agentId' | 'jours'>[]),
       this.coursParAgent(ids),
       idsAgents.length
         ? this.presences.query<{ id: number; d: string }[]>(
-            `SELECT id, to_char("creeLe", 'YYYY-MM-DD') AS d FROM agent_recense WHERE id = ANY($1)`,
-            [idsAgents],
+            `SELECT id, to_char("creeLe", 'YYYY-MM-DD') AS d FROM agent_recense WHERE "structureId" = ANY($1)`,
+            [ids],
           )
         : Promise.resolve([] as { id: number; d: string }[]),
     ]);
@@ -673,17 +689,27 @@ export class SuiviService implements OnApplicationBootstrap {
         if (j <= 6) jours.push({ d, j });
       }
     const attendues = new Map<number, { agents: number; journees: number }>();
+    // 69 000 agents : le cas courant (ni horaire ni emploi du temps) est calculé une fois, et les
+    // journées de chaque jour de la semaine sont comptées d'avance (2 s gagnées sur la base entière)
+    const parDefaut = joursAttendus(
+      horaireEffectif(undefined, undefined, r).jours,
+    );
+    const parJour = new Map<number, number>();
+    for (const x of jours) parJour.set(x.j, (parJour.get(x.j) ?? 0) + 1);
+    const premier = jours[0]?.d ?? '';
     for (const [sid, l] of parStructure) {
       let journees = 0;
       const poste = l.filter((a) => a.enPoste);
       for (const a of poste) {
-        const att = joursAttendus(
-          horaireEffectif(hDe.get(a.id), coursDe.get(a.id), r).jours,
-        );
+        const h = hDe.get(a.id);
+        const c = coursDe.get(a.id);
+        const att =
+          h || c ? joursAttendus(horaireEffectif(h, c, r).jours) : parDefaut;
         const depuis = creeLe.get(a.id) ?? '';
-        journees += jours.filter(
-          (x) => x.d >= depuis && att.includes(x.j),
-        ).length;
+        journees +=
+          depuis <= premier
+            ? att.reduce((t, j) => t + (parJour.get(j) ?? 0), 0)
+            : jours.filter((x) => x.d >= depuis && att.includes(x.j)).length;
       }
       attendues.set(sid, { agents: poste.length, journees });
     }
@@ -819,14 +845,16 @@ export class SuiviService implements OnApplicationBootstrap {
       ).map((x) => x.id);
     }
     const parStructure = await this.etab.agentsDe(structures);
-    const nomsStructures = new Map(
-      (structures.length
-        ? await this.presences.query<{ id: number; nom: string }[]>(
-            `SELECT id, nom FROM structure WHERE id = ANY($1)`,
-            [structures],
-          )
-        : []
-      ).map((x) => [x.id, x.nom]),
+    const lus = structures.length
+      ? await this.presences.query<{ id: number; nom: string; type: string }[]>(
+          `SELECT id, nom, type FROM structure WHERE id = ANY($1)`,
+          [structures],
+        )
+      : [];
+    const nomsStructures = new Map(lus.map((x) => [x.id, x.nom]));
+    // École ou administration : pour le filtre « Scolaires / Administratives » de l'écran
+    const ecoles = new Set(
+      lus.filter((x) => x.type === 'ETABLISSEMENT').map((x) => x.id),
     );
     const agents = [...parStructure.entries()]
       .flatMap(([sid, l]) =>
@@ -1020,6 +1048,7 @@ export class SuiviService implements OnApplicationBootstrap {
         enseignant: a.enseignant,
         structureId: a.structureId,
         structure: nomsStructures.get(a.structureId) ?? '',
+        scolaire: ecoles.has(a.structureId),
         source: eff.source,
         sourceLibelle: SOURCES[eff.source],
         ...st,
@@ -1195,7 +1224,10 @@ export class SuiviService implements OnApplicationBootstrap {
    * Lieu de l'évaluation (DG, 09/12/2026) : l'école ou la structure de l'agent ce jour-là, sinon
    * le lieu de service écrit sur sa fiche.
    */
-  private async lieuAgent(a: { structureId: number | null; donnees?: Record<string, unknown> | null }) {
+  private async lieuAgent(a: {
+    structureId: number | null;
+    donnees?: Record<string, unknown> | null;
+  }) {
     if (a.structureId) {
       const [s] = await this.evaluations.query<{ nom: string }[]>(
         `SELECT nom FROM structure WHERE id = $1`,
@@ -1386,11 +1418,26 @@ export class SuiviService implements OnApplicationBootstrap {
 
   /** La DGRHAS (ses agents, chefs de service, directeurs, DG) : avis et annulation des évaluations. */
   private verifierDgrhas(u: UtilisateurConnecte) {
-    if (!['ADMIN', 'AGENT', 'CHEF_SERVICE', 'DIRECTEUR', 'BUREAU_ETUDES', 'DG'].includes(u.role))
-      throw new ForbiddenException('Seule la DGRHAS donne son avis sur une évaluation ou l’annule.');
+    if (
+      ![
+        'ADMIN',
+        'AGENT',
+        'CHEF_SERVICE',
+        'DIRECTEUR',
+        'BUREAU_ETUDES',
+        'DG',
+      ].includes(u.role)
+    )
+      throw new ForbiddenException(
+        'Seule la DGRHAS donne son avis sur une évaluation ou l’annule.',
+      );
   }
 
-  private async evaluationValidee(u: UtilisateurConnecte, agentId: number, id: string) {
+  private async evaluationValidee(
+    u: UtilisateurConnecte,
+    agentId: number,
+    id: string,
+  ) {
     this.verifierDgrhas(u);
     await this.rec.trouver(u, agentId);
     const e = await this.evaluations.findOne({ where: { id, agentId } });
@@ -1406,13 +1453,28 @@ export class SuiviService implements OnApplicationBootstrap {
    * Avis de la DGRHAS sur une évaluation validée par le chef de la structure (DG, 11/12/2026).
    * Il peut être redonné (corrigé) tant que l'évaluation n'est pas annulée.
    */
-  async viserEvaluation(u: UtilisateurConnecte, agentId: number, id: string, dto: { avis?: string | null }) {
+  async viserEvaluation(
+    u: UtilisateurConnecte,
+    agentId: number,
+    id: string,
+    dto: { avis?: string | null },
+  ) {
     const e = await this.evaluationValidee(u, agentId, id);
     const avis = texte(dto.avis, 2000);
     if (!avis) throw new BadRequestException('Écrivez l’avis de la DGRHAS.');
-    Object.assign(e, { avisDgrhas: avis, viseeLe: new Date(), viseePar: u.nom });
+    Object.assign(e, {
+      avisDgrhas: avis,
+      viseeLe: new Date(),
+      viseePar: u.nom,
+    });
     const r = await this.evaluations.save(e);
-    await this.journal.log(u, 'PERSONNEL_EVALUATION_AVIS_DGRHAS', 'agent_recense', agentId, { annee: e.annee, avis });
+    await this.journal.log(
+      u,
+      'PERSONNEL_EVALUATION_AVIS_DGRHAS',
+      'agent_recense',
+      agentId,
+      { annee: e.annee, avis },
+    );
     return this.presenter(r);
   }
 
@@ -1421,7 +1483,12 @@ export class SuiviService implements OnApplicationBootstrap {
    * chef peut mal noter par colère ou par règlement de compte. L'évaluation redevient un brouillon
    * (les notes restent, l'évaluateur les reprend) ; l'annulation et les notes annulées sont gardées.
    */
-  async annulerEvaluation(u: UtilisateurConnecte, agentId: number, id: string, dto: { motif?: string | null }) {
+  async annulerEvaluation(
+    u: UtilisateurConnecte,
+    agentId: number,
+    id: string,
+    dto: { motif?: string | null },
+  ) {
     const e = await this.evaluationValidee(u, agentId, id);
     const motif = texte(dto.motif, 2000);
     if (!motif || motif.length < 15)
@@ -1441,9 +1508,21 @@ export class SuiviService implements OnApplicationBootstrap {
         valideeLe: e.valideeLe ? new Date(e.valideeLe).toISOString() : null,
       },
     ];
-    Object.assign(e, { valideeLe: null, valideePar: null, avisDgrhas: null, viseeLe: null, viseePar: null });
+    Object.assign(e, {
+      valideeLe: null,
+      valideePar: null,
+      avisDgrhas: null,
+      viseeLe: null,
+      viseePar: null,
+    });
     const r = await this.evaluations.save(e);
-    await this.journal.log(u, 'PERSONNEL_EVALUATION_ANNULEE', 'agent_recense', agentId, { annee: e.annee, motif });
+    await this.journal.log(
+      u,
+      'PERSONNEL_EVALUATION_ANNULEE',
+      'agent_recense',
+      agentId,
+      { annee: e.annee, motif },
+    );
     return this.presenter(r);
   }
 
@@ -1537,8 +1616,13 @@ export class SuiviService implements OnApplicationBootstrap {
         : '');
     const page = Math.max(1, f.page ?? 1);
     // Les agents évalués pendant la séance restent dans la liste, à leur place
-    const garder = (f.garder ?? []).filter((x) => Number.isInteger(x) && x > 0).slice(0, 200);
-    const filtre = filtreEtat && garder.length ? ` AND (TRUE${filtreEtat} OR a.id = ANY($${params.length + 1}::int[]))` : filtreEtat;
+    const garder = (f.garder ?? [])
+      .filter((x) => Number.isInteger(x) && x > 0)
+      .slice(0, 200);
+    const filtre =
+      filtreEtat && garder.length
+        ? ` AND (TRUE${filtreEtat} OR a.id = ANY($${params.length + 1}::int[]))`
+        : filtreEtat;
     const lignes = await this.evaluations.query<
       {
         id: number;
