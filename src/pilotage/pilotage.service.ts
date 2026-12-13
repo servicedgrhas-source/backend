@@ -238,6 +238,8 @@ export class PilotageService {
       ),
       contentieux: liste.filter((a) => a.contentieuxAge === 'EN_ATTENTE')
         .length,
+      // Dérogation d'âge refusée par le DG : saisis mais jamais comptés
+      rejetes: liste.filter((a) => a.contentieuxAge === 'REJETE').length,
       exclus: liste.filter((a) => exclus.has(a.id)).length,
     };
   }
@@ -252,7 +254,7 @@ export class PilotageService {
     const regles = await this.affectation.reglesParCode();
     const p = this.affectation.parametresCalcul();
     const env = await this.enveloppes.findOne({ where: { perimetre } });
-    const { comptes, contentieux, exclus } =
+    const { comptes, contentieux, rejetes, exclus } =
       await this.agentsDuPerimetre(perimetre);
 
     const parDiplome = new Map<
@@ -364,6 +366,7 @@ export class PilotageService {
       diplomes,
       sansIndice,
       contentieux,
+      rejetes,
       exclus,
       alertes: this.alertesDe(
         perimetre,

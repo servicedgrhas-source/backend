@@ -2,7 +2,6 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
-  OnModuleInit,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -16,7 +15,6 @@ import {
   Agent,
   Beneficiaire,
   Enveloppe,
-  MembreCommission,
   OrigineDossier,
   PlaceBeneficiaire,
 } from '../entities';
@@ -36,7 +34,7 @@ export interface PlacesCycle {
  * on peut échanger des places d'un cycle contre un autre tant que l'enveloppe tient.
  */
 @Injectable()
-export class BeneficiairesService implements OnModuleInit {
+export class BeneficiairesService {
   constructor(
     @InjectRepository(Beneficiaire)
     private readonly beneficiaires: Repository<Beneficiaire>,
@@ -47,27 +45,9 @@ export class BeneficiairesService implements OnModuleInit {
     @InjectRepository(OrigineDossier)
     private readonly origines: Repository<OrigineDossier>,
     @InjectRepository(Agent) private readonly agents: Repository<Agent>,
-    @InjectRepository(MembreCommission)
-    private readonly membres: Repository<MembreCommission>,
     private readonly affectation: AffectationService,
     private readonly journal: JournalService,
   ) {}
-
-  /** La commission est toujours un bénéficiaire du quota (ses membres se partagent ses places). */
-  async onModuleInit() {
-    if (await this.beneficiaires.exist({ where: { commission: true } })) return;
-    const existant = (await this.beneficiaires.find()).find((b) =>
-      /commission/i.test(b.nom),
-    );
-    if (existant)
-      await this.beneficiaires.update(existant.id, { commission: true });
-    else
-      await this.beneficiaires.save({
-        nom: NOM_COMMISSION,
-        commission: true,
-        ordre: (await this.beneficiaires.count()) + 1,
-      });
-  }
 
   /** Bénéficiaire d'une origine écrite sur une fiche (« DDEPPSA du Pool » → origine « DDEPPSA du département »). */
   private beneficiaireDeOrigine(
@@ -136,11 +116,27 @@ export class BeneficiairesService implements OnModuleInit {
       if (!m.has(k)) m.set(k, vide());
       return m.get(k)![cycle] ?? null;
     };
+    // Le détail par département et par diplôme (places données par diplôme, 13/12/2026)
+    const parDip = new Map<number, Map<string, Record<string, PlacesCycle>>>(
+      benefs.map((b) => [b.id, new Map()]),
+    );
+    const caseDip = (b: number, dep: number | null, code: string) => {
+      const m = parDip.get(b);
+      if (!m) return null;
+      const k = dep === null ? '' : String(dep);
+      if (!m.has(k)) m.set(k, {});
+      const r = m.get(k)!;
+      return (r[code] ??= { prevues: 0, utilisees: 0 });
+    };
     for (const p of places) {
       const c = conso.get(p.beneficiaireId)?.[p.cycle];
       if (c) c.prevues += p.places;
       const d = caseDep(p.beneficiaireId, p.departementId, p.cycle);
       if (d) d.prevues += p.places;
+      if (p.diplomeCode) {
+        const x = caseDip(p.beneficiaireId, p.departementId, p.diplomeCode);
+        if (x) x.prevues += p.places;
+      }
     }
     const sans = new Map<string, number>();
     let sansCycle = 0;
@@ -164,10 +160,11 @@ export class BeneficiairesService implements OnModuleInit {
       conso.get(b)![cycle].utilisees++;
       const d = caseDep(b, f.departementId, cycle);
       if (d) d.utilisees++;
+      if (f.diplomeCode) {
+        const x = caseDip(b, f.departementId, f.diplomeCode);
+        if (x) x.utilisees++;
+      }
     }
-    const membres = Number.isInteger(quota)
-      ? await this.membres.find({ where: { quota } })
-      : [];
     return {
       perimetre,
       beneficiaires: benefs.map((b) => {
@@ -185,25 +182,18 @@ export class BeneficiairesService implements OnModuleInit {
           nom: b.nom,
           actif: b.actif,
           commission: b.commission,
-          origines: b.commission
-            ? []
-            : origines
-                .filter((o) => o.beneficiaireId === b.id)
-                .map((o) => ({ id: o.id, libelle: o.libelle })),
+          // Depuis le 13/12, la commission est un bénéficiaire comme les autres (origines, places)
+          origines: origines
+            .filter((o) => o.beneficiaireId === b.id)
+            .map((o) => ({ id: o.id, libelle: o.libelle })),
           cycles,
           departements: [...parDep.get(b.id)!.entries()].map(([k, c]) => ({
             departementId: k ? Number(k) : null,
             cycles: c,
+            diplomes: parDip.get(b.id)!.get(k) ?? {},
           })),
           prevues,
           utilisees,
-          // Commission : places données à ses membres (pour ce quota)
-          ...(b.commission
-            ? {
-                membres: membres.length,
-                placesMembres: membres.reduce((t, m) => t + m.places, 0),
-              }
-            : {}),
         };
       }),
       originesSansBeneficiaire: origines
@@ -236,10 +226,6 @@ export class BeneficiairesService implements OnModuleInit {
         where: { id: beneficiaireId },
       });
       if (!b) throw new NotFoundException('Bénéficiaire introuvable');
-      if (b.commission)
-        throw new BadRequestException(
-          'La commission compte les dossiers apportés par ses membres (choisis à la saisie) : on ne lui rattache pas d’origine.',
-        );
     }
     await this.origines.update(origineId, { beneficiaireId });
     await this.journal.log(
@@ -301,25 +287,25 @@ export class BeneficiairesService implements OnModuleInit {
   async supprimer(u: UtilisateurConnecte, id: number) {
     const b = await this.beneficiaires.findOne({ where: { id } });
     if (!b) throw new NotFoundException('Bénéficiaire introuvable');
-    if (b.commission)
-      throw new BadRequestException(
-        'La commission de recrutement reste toujours dans les bénéficiaires (mettez ses places à 0 si besoin).',
-      );
-    if (await this.origines.exist({ where: { beneficiaireId: id } }))
-      throw new BadRequestException(
-        'Des origines sont rattachées à ce bénéficiaire : rattachez-les d’abord à un autre bénéficiaire.',
-      );
-    if (await this.places.exist({ where: { beneficiaireId: id } }))
-      throw new BadRequestException(
-        'Ce bénéficiaire a des places : mettez-les à 0 ou désactivez-le.',
-      );
+    // Tout bénéficiaire se supprime (13/12) : ses origines sont détachées et ses places retirées
+    const detachees = (
+      await this.origines.update(
+        { beneficiaireId: id },
+        { beneficiaireId: null },
+      )
+    ).affected;
+    const places = (await this.places.delete({ beneficiaireId: id })).affected;
     await this.beneficiaires.delete(id);
     await this.journal.log(
       u,
       'BENEFICIAIRE_SUPPRIME',
       'beneficiaire',
       String(id),
-      { nom: b.nom },
+      {
+        nom: b.nom,
+        originesDetachees: detachees ?? 0,
+        lignesDePlaces: places ?? 0,
+      },
     );
     return { ok: true };
   }
@@ -349,9 +335,50 @@ export class BeneficiairesService implements OnModuleInit {
     });
   }
 
+  /** Coût annuel d'une place de chaque diplôme (son indice) ; places données par diplôme. */
+  private async coutsDiplomes() {
+    const regles = [...(await this.affectation.reglesParCode()).values()];
+    const p = this.affectation.parametresCalcul();
+    return regles
+      .filter((r) => CYCLES.includes(r.cycle as Cycle))
+      .map((r) => ({
+        code: r.code,
+        libelle: r.libelle,
+        cycle: r.cycle as Cycle,
+        indice: r.indice ?? null,
+        coutAnnuel: (salaireBrut(r.indice, p) ?? 0) * 12,
+      }))
+      .sort(
+        (a, b) =>
+          CYCLES.indexOf(a.cycle) - CYCLES.indexOf(b.cycle) ||
+          a.libelle.localeCompare(b.libelle, 'fr'),
+      );
+  }
+
+  /** Coût annuel d'une ligne de places : celui de son diplôme, sinon celui de son cycle. */
+  private async tarif() {
+    const parCycle = new Map(
+      (await this.couts()).map((c) => [c.cycle as string, c.coutAnnuel]),
+    );
+    const parDiplome = new Map(
+      (await this.coutsDiplomes()).map((d) => [d.code, d.coutAnnuel]),
+    );
+    return (x: {
+      cycle: string;
+      diplomeCode?: string | null;
+      places: number;
+    }) =>
+      x.places *
+      ((x.diplomeCode ? parDiplome.get(x.diplomeCode) : 0) ||
+        parCycle.get(x.cycle) ||
+        0);
+  }
+
   async planification(perimetre: string) {
     const env = await this.enveloppes.findOne({ where: { perimetre } });
     const cycles = await this.couts();
+    const diplomes = await this.coutsDiplomes();
+    const cout = await this.tarif();
     const benefs = await this.liste();
     const places = await this.places.find({ where: { perimetre } });
     const conso = await this.consommation(perimetre);
@@ -359,17 +386,17 @@ export class BeneficiairesService implements OnModuleInit {
       { id: number; nom: string }[]
     >(`SELECT id, nom FROM departement ORDER BY ordre, nom`);
     const lignes = benefs.map((b) => {
+      // Toutes ses lignes (un département, un cycle ou un diplôme chacune) : on les additionne
+      const siennes = places.filter((x) => x.beneficiaireId === b.id);
       const p = Object.fromEntries(
         CYCLES.map((c) => [
           c,
-          places.find((x) => x.beneficiaireId === b.id && x.cycle === c)
-            ?.places ?? 0,
+          siennes
+            .filter((x) => x.cycle === c)
+            .reduce((t, x) => t + x.places, 0),
         ]),
       );
-      const incidence = cycles.reduce(
-        (t, c) => t + (p[c.cycle] ?? 0) * c.coutAnnuel,
-        0,
-      );
+      const incidence = siennes.reduce((t, x) => t + cout(x), 0);
       const c = conso.beneficiaires.find((x) => x.id === b.id)!;
       return {
         id: b.id,
@@ -377,8 +404,8 @@ export class BeneficiairesService implements OnModuleInit {
         actif: b.actif,
         commission: b.commission,
         origines: c.origines,
-        membres: c.membres ?? null,
-        placesMembres: c.placesMembres ?? null,
+        // Places données par diplôme (sinon par cycle)
+        parDiplome: siennes.some((x) => x.diplomeCode),
         places: p,
         utilisees: Object.fromEntries(
           CYCLES.map((x) => [x, c.cycles[x].utilisees]),
@@ -393,6 +420,12 @@ export class BeneficiairesService implements OnModuleInit {
             ),
             utilisees: Object.fromEntries(
               CYCLES.map((cy) => [cy, x.cycles[cy].utilisees]),
+            ),
+            diplomes: Object.fromEntries(
+              Object.entries(x.diplomes).map(([k, v]) => [
+                k,
+                { places: v.prevues, utilisees: v.utilisees },
+              ]),
             ),
           }))
           .filter((x) => CYCLES.some((cy) => x.places[cy] || x.utilisees[cy])),
@@ -413,6 +446,7 @@ export class BeneficiairesService implements OnModuleInit {
           }
         : null,
       cycles,
+      diplomes,
       departements,
       lignes,
       originesSansBeneficiaire: conso.originesSansBeneficiaire,
@@ -440,7 +474,12 @@ export class BeneficiairesService implements OnModuleInit {
     u: UtilisateurConnecte,
     perimetre: string,
     beneficiaireId: number,
-    lignes: { departementId: number | null; cycle: string; places: number }[],
+    lignes: {
+      departementId: number | null;
+      cycle: string;
+      diplomeCode?: string | null;
+      places: number;
+    }[],
   ) {
     const b = await this.beneficiaires.findOne({
       where: { id: beneficiaireId },
@@ -454,7 +493,20 @@ export class BeneficiairesService implements OnModuleInit {
       ).map((d) => d.id),
     );
     const vues = new Set<string>();
+    // Par diplôme ou par cycle : une seule façon par enregistrement
+    const parDiplome = lignes.some((l) => l.diplomeCode);
+    if (parDiplome && lignes.some((l) => !l.diplomeCode && l.places > 0))
+      throw new BadRequestException(
+        'Donnez les places soit par cycle, soit par diplôme, pas les deux à la fois.',
+      );
+    const regles = await this.affectation.reglesParCode();
     for (const l of lignes) {
+      if (l.diplomeCode) {
+        const r = regles.get(l.diplomeCode);
+        if (!r || !CYCLES.includes(r.cycle as Cycle))
+          throw new BadRequestException('Diplôme inconnu.');
+        l.cycle = r.cycle; // le cycle est celui du diplôme
+      }
       if (!CYCLES.includes(l.cycle as Cycle))
         throw new BadRequestException('Cycle inconnu.');
       if (l.departementId !== null && !deps.has(l.departementId))
@@ -463,22 +515,20 @@ export class BeneficiairesService implements OnModuleInit {
         throw new BadRequestException(
           'Le nombre de places doit être un entier positif.',
         );
-      const k = `${l.departementId}|${l.cycle}`;
+      const k = `${l.departementId}|${l.cycle}|${l.diplomeCode ?? ''}`;
       if (vues.has(k))
         throw new BadRequestException(
-          'Une même case (département et cycle) est envoyée deux fois.',
+          'Une même case (département et cycle ou diplôme) est envoyée deux fois.',
         );
       vues.add(k);
     }
-    const cout = new Map<string, number>(
-      (await this.couts()).map((c) => [c.cycle, c.coutAnnuel]),
-    );
+    const cout = await this.tarif();
     const autres = (await this.places.find({ where: { perimetre } })).filter(
       (p) => p.beneficiaireId !== beneficiaireId,
     );
     const incidence =
-      autres.reduce((t, p) => t + p.places * (cout.get(p.cycle) ?? 0), 0) +
-      lignes.reduce((t, l) => t + l.places * (cout.get(l.cycle) ?? 0), 0);
+      autres.reduce((t, p) => t + cout(p), 0) +
+      lignes.reduce((t, l) => t + cout(l), 0);
     const f = (n: number) => new Intl.NumberFormat('fr-FR').format(n);
     const env = await this.enveloppes.findOne({ where: { perimetre } });
     if (
@@ -489,16 +539,6 @@ export class BeneficiairesService implements OnModuleInit {
       throw new BadRequestException(
         `Avec ces places, le quota consomme ${f(incidence)} F par an : c’est plus que l’enveloppe de ${f(Number(env.montantAnnuel))} F. Retirez des places, ou mettez des places moins chères à la place des plus chères.`,
       );
-    const total = lignes.reduce((t, l) => t + l.places, 0);
-    if (b.commission && Number.isInteger(Number(perimetre))) {
-      const auxMembres = (
-        await this.membres.find({ where: { quota: Number(perimetre) } })
-      ).reduce((t, m) => t + m.places, 0);
-      if (auxMembres > total)
-        throw new BadRequestException(
-          `La commission aurait ${total} place(s), mais ${auxMembres} place(s) sont déjà données à ses membres (« Membres de la commission »). Donnez au moins ${auxMembres} place(s) à la commission, ou diminuez d’abord les places des membres.`,
-        );
-    }
     await this.places.delete({ perimetre, beneficiaireId });
     const aGarder = lignes.filter((l) => l.places > 0);
     if (aGarder.length)
@@ -508,12 +548,13 @@ export class BeneficiairesService implements OnModuleInit {
           beneficiaireId,
           departementId: l.departementId,
           cycle: l.cycle,
+          diplomeCode: l.diplomeCode || null,
           places: l.places,
         })),
       );
     await this.journal.log(u, 'QUOTA_REAJUSTE', 'enveloppe', perimetre, {
       beneficiaire: b.nom,
-      places: total,
+      places: lignes.reduce((t, l) => t + l.places, 0),
       incidence,
     });
     return this.planification(perimetre);

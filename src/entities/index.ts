@@ -990,6 +990,8 @@ export class PlaceBeneficiaire {
   @Column({ type: 'int' }) places: number;
   /** Département des places (null : saisies avant le 12/12/2026, « non précisé »). */
   @Column({ type: 'int', nullable: true }) departementId: number | null;
+  /** Diplôme des places (13/12/2026), dont `cycle` est le cycle ; null : places données par cycle. */
+  @Column({ type: 'varchar', nullable: true }) diplomeCode: string | null;
 }
 
 /* ===================== Circuits d'approbation des demandes ===================== */

@@ -30,11 +30,12 @@ class BeneficiaireDto {
   @IsOptional() @IsBoolean() actif?: boolean;
 }
 
-/** Places d'un bénéficiaire : département (null = non précisé) × cycle. */
+/** Places d'un bénéficiaire : département (null = non précisé) × cycle, ou × diplôme (13/12/2026). */
 class PlacesBeneficiaireDto {
   @IsArray() @ArrayMaxSize(2000) lignes: {
     departementId: number | null;
     cycle: string;
+    diplomeCode?: string | null;
     places: number;
   }[];
 }
