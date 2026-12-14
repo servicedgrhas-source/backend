@@ -1709,6 +1709,7 @@ export class EnrolementService implements OnApplicationBootstrap {
           ...this.ageDe(e.dateNaissance, c.annee),
           lieu: e.lieuNaissance,
           diplome: e.diplomeLibelle,
+          promotion: e.promotion || null,
           cycle: [e.cycle, e.specialite].filter(Boolean).join(' · ') || null,
           departement: e.departementRetenu,
           etablissement: e.etablissement,
@@ -1739,6 +1740,7 @@ export class EnrolementService implements OnApplicationBootstrap {
         ...this.ageDe(e.dateNaissance, c.annee),
         lieu: e.lieuNaissance,
         diplome: e.diplomeLibelle,
+        promotion: e.promotion || null,
         cycle: e.cycle || null,
         specialite: e.specialite || null,
         souhaite1: e.departementsSouhaitesNoms[0] ?? null,
@@ -1781,6 +1783,7 @@ export class EnrolementService implements OnApplicationBootstrap {
           naissance: jour(e.dateNaissance),
           ...this.ageDe(e.dateNaissance, c.annee),
           diplome: e.diplomeLibelle,
+          promotion: e.promotion || null,
           // Cycle et spécialité séparés ; les départements choisis par le candidat (DG, 19/11/2026)
           cycle: e.cycle || null,
           specialite: e.specialite || null,
@@ -2276,7 +2279,9 @@ export class EnrolementService implements OnApplicationBootstrap {
           nomComplet: nom,
           nomNormalise: normaliser(nom),
           dateNaissance: lireDate(l[cle('DATEDENAIS') ?? '']),
-          lieuNaissance: lieuNaissanceEnrolement(nettoyer(l[cle('LIEUDENAIS') ?? ''])),
+          lieuNaissance: lieuNaissanceEnrolement(
+            nettoyer(l[cle('LIEUDENAIS') ?? '']),
+          ),
           diplome: diplome ?? 'AUTRE',
           diplomePrecision: nettoyer(l[cle('DIPLOME') ?? '']),
           promotion: nettoyer(l[cle('PROMO') ?? '']),
@@ -2288,7 +2293,9 @@ export class EnrolementService implements OnApplicationBootstrap {
               ? 'Lycée'
               : DIPLOMES_ENROLEMENT[diplome ?? 'AUTRE'].cycle ||
                 nettoyer(l[cle('CYCLE') ?? '']),
-          specialite: specialiteEnrolement(nettoyer(l[cle('SPECIALITE') ?? ''])),
+          specialite: specialiteEnrolement(
+            nettoyer(l[cle('SPECIALITE') ?? '']),
+          ),
           departementsSouhaites: departs
             .map((x) => depDe(l[x]))
             .filter((x): x is number => !!x)
