@@ -33,8 +33,14 @@ export class SuiviController {
     @Utilisateur() u: UtilisateurConnecte,
     @Query('structure') structure: string,
     @Query('date') date?: string,
+    @Query('agent') agent?: string,
   ) {
-    return this.service.semaine(u, nombre(structure) ?? 0, date);
+    return this.service.semaine(
+      u,
+      nombre(structure) ?? 0,
+      date,
+      nombre(agent) ?? undefined,
+    );
   }
 
   @Put('presence/semaine')
@@ -116,6 +122,7 @@ export class SuiviController {
     return this.service.analyse(u, {
       departement: nombre(q.departement),
       structure: nombre(q.structure),
+      agent: nombre(q.agent),
       du: q.du,
       au: q.au,
     });
@@ -142,7 +149,10 @@ export class SuiviController {
       etat: q.etat,
       appreciation: q.appreciation,
       page: nombre(q.page),
-      garder: (q.garder ?? '').split(',').map(Number).filter((x) => x > 0),
+      garder: (q.garder ?? '')
+        .split(',')
+        .map(Number)
+        .filter((x) => x > 0),
     });
   }
 

@@ -70,7 +70,7 @@ export interface ReglagesPresence {
   retardsFrequents: number;
   /** À partir de ce nombre d'absences non justifiées : « souvent absent ». */
   absencesFrequentes: number;
-  /** Heures par défaut, du lundi au vendredi (« 07:30 », « 14:00 »). */
+  /** Heures par défaut, du lundi au vendredi (« 07:30 », « 14:30 » : 7 h, le décret). */
   debutDefaut: string;
   finDefaut: string;
 }
@@ -280,4 +280,43 @@ export function bilanSemaine(
     minutesRetard,
     alertes,
   };
+}
+
+/**
+ * Heures dues d'une journée (DG, 14/12/2026, d'après le décret) : toute heure prévue et non faite
+ * est due. Prévues : les cours de l'emploi du temps pour un enseignant, sinon ses heures de travail
+ * (7 h par jour par défaut). Absent sans justificatif : toute la journée est due ; absence
+ * justifiée : rien n'est dû (compté à part). Venu : ses cours manqués (enseignant), sinon son retard
+ * et son départ avant l'heure. Journée non pointée : null (on ne sait pas).
+ */
+export function heuresDuJour(
+  prevu: { debut: string | null; fin: string | null } | null | undefined,
+  cours: Cours[],
+  p: Pointage | undefined,
+  r: Pick<
+    ReglagesPresence,
+    'toleranceArrivee' | 'toleranceDepart' | 'retardGrave'
+  >,
+): { prevues: number; dues: number; justifiees: number } | null {
+  if (!p) return null;
+  const debut = minutes(prevu?.debut);
+  const fin = minutes(prevu?.fin);
+  const duCours = cours.reduce((s, c) => {
+    const cd = minutes(c.debut);
+    const cf = minutes(c.fin);
+    return cd !== null && cf !== null && cf > cd ? s + cf - cd : s;
+  }, 0);
+  const prevues = cours.length
+    ? duCours
+    : debut !== null && fin !== null && fin > debut
+      ? fin - debut
+      : 0;
+  if (p.statut === 'ABSENT') return { prevues, dues: prevues, justifiees: 0 };
+  if (ABSENCES.includes(p.statut))
+    return { prevues, dues: 0, justifiees: prevues };
+  const x = analyseJour(prevu, cours, p, r);
+  const dues = cours.length
+    ? x.minutesCoursPerdues
+    : (x.retard ?? 0) + x.departAnticipe;
+  return { prevues, dues: Math.min(prevues, dues), justifiees: 0 };
 }

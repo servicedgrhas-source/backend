@@ -33,6 +33,7 @@ import {
   type Pointage,
   type ReglagesPresence,
   retard,
+  heuresDuJour,
 } from './presence-regles';
 import type { Seance } from './emploi-du-temps-regles';
 
@@ -213,11 +214,11 @@ export class SuiviService implements OnApplicationBootstrap {
       const v = Number(this.params.get(k));
       return Number.isFinite(v) && v >= 0 ? v : d;
     };
-    const [debutDefaut, finDefaut] = (
-      this.params.get('PRESENCE_HORAIRE_DEFAUT') || '07:30-14:00'
-    )
-      .split('-')
-      .map((x) => x.trim());
+    const [debutDefaut, finDefaut] =
+      // 7 h par jour, d'après le décret (DG, 14/12/2026)
+      (this.params.get('PRESENCE_HORAIRE_DEFAUT') || '07:30-14:30')
+        .split('-')
+        .map((x) => x.trim());
     return {
       toleranceArrivee: n('PRESENCE_TOLERANCE_ARRIVEE', 10),
       toleranceDepart: n('PRESENCE_TOLERANCE_DEPART', 10),
@@ -225,7 +226,7 @@ export class SuiviService implements OnApplicationBootstrap {
       retardsFrequents: n('PRESENCE_RETARDS_FREQUENTS', 3),
       absencesFrequentes: n('PRESENCE_ABSENCES_FREQUENTES', 3),
       debutDefaut: debutDefaut || '07:30',
-      finDefaut: finDefaut || '14:00',
+      finDefaut: finDefaut || '14:30',
     };
   }
 
@@ -273,13 +274,19 @@ export class SuiviService implements OnApplicationBootstrap {
   }
 
   /** Grille d'une semaine : agents en poste de la structure, jours attendus et pointages. */
-  async semaine(u: UtilisateurConnecte, structureId: number, date?: string) {
+  async semaine(
+    u: UtilisateurConnecte,
+    structureId: number,
+    date?: string,
+    agentId?: number,
+  ) {
     const s = await this.etab.structure(u, structureId);
     const lundi = this.lundi(date);
     const dates = JOURS.map((_, i) => plusJours(lundi, i));
+    // Depuis la fiche de l'agent (14/12/2026) : lui seul
     const agents = (
       (await this.etab.agentsDe([structureId])).get(structureId) ?? []
-    ).filter((a) => a.enPoste);
+    ).filter((a) => a.enPoste && (!agentId || a.id === agentId));
     const ids = agents.map((a) => a.id);
     const avant = dates.map((d) => plusJours(d, -7));
     const [horaires, saisies, validee] = await Promise.all([
@@ -809,7 +816,13 @@ export class SuiviService implements OnApplicationBootstrap {
    */
   async analyse(
     u: UtilisateurConnecte,
-    f: { departement?: number; structure?: number; du?: string; au?: string },
+    f: {
+      departement?: number;
+      structure?: number;
+      agent?: number;
+      du?: string;
+      au?: string;
+    },
   ) {
     const auj = aujourdhui();
     const au = f.au && DATE.test(f.au) && f.au <= auj ? f.au : auj;
@@ -858,7 +871,9 @@ export class SuiviService implements OnApplicationBootstrap {
     );
     const agents = [...parStructure.entries()]
       .flatMap(([sid, l]) =>
-        l.filter((a) => a.enPoste).map((a) => ({ ...a, structureId: sid })),
+        l
+          .filter((a) => a.enPoste && (!f.agent || a.id === f.agent))
+          .map((a) => ({ ...a, structureId: sid })),
       )
       .slice(0, 3000);
     const ids = agents.map((a) => a.id);
@@ -959,6 +974,10 @@ export class SuiviService implements OnApplicationBootstrap {
         absencesJustifiees: 0,
         absencesNonJustifiees: 0,
         nonPointes: 0,
+        // Heures dues (décret) : prévues et non faites, sur les journées pointées
+        minutesPrevues: 0,
+        minutesDues: 0,
+        minutesJustifiees: 0,
         dernierRetard: null as string | null,
       };
       const debut = [creeLe.get(a.id), premierPointage.get(a.structureId)]
@@ -995,6 +1014,12 @@ export class SuiviService implements OnApplicationBootstrap {
           continue;
         }
         st.pointes++;
+        const hd = heuresDuJour(prevu, cours[String(j)] ?? [], p, r);
+        if (hd) {
+          st.minutesPrevues += hd.prevues;
+          st.minutesDues += hd.dues;
+          st.minutesJustifiees += hd.justifiees;
+        }
         if (ABSENCES.includes(p.statut)) {
           if (p.statut === 'ABSENT') st.absencesNonJustifiees++;
           else st.absencesJustifiees++;
@@ -1082,6 +1107,10 @@ export class SuiviService implements OnApplicationBootstrap {
         souventEnRetard: lignes.filter((l) => l.souventEnRetard).length,
         souventAbsent: lignes.filter((l) => l.souventAbsent).length,
         heuresCoursPerdues: heuresLisibles(somme('minutesCoursPerdues')),
+        minutesPrevues: somme('minutesPrevues'),
+        minutesDues: somme('minutesDues'),
+        minutesJustifiees: somme('minutesJustifiees'),
+        nonPointes: somme('nonPointes'),
       },
       jour: {
         // Retards du jour, du plus long au plus court
@@ -1598,6 +1627,25 @@ export class SuiviService implements OnApplicationBootstrap {
          ${base}`,
       params,
     );
+    // Statistiques par structure (DG, 14/12/2026) : où en est la campagne, où sont les agents à suivre
+    const parStructure = await this.evaluations.query<
+      {
+        id: number | null;
+        nom: string | null;
+        total: number;
+        evalues: number;
+        brouillons: number;
+        moyenne: number | null;
+        aSuivre: number;
+      }[]
+    >(
+      `SELECT s.id, s.nom, count(*)::int AS total, count(e."valideeLe")::int AS evalues,
+              (count(e.id) - count(e."valideeLe"))::int AS brouillons,
+              round((avg(e.globale) FILTER (WHERE ${V}))::numeric, 2)::float AS moyenne,
+              count(*) FILTER (WHERE ${V} AND e.globale < ${MOYENNE})::int AS "aSuivre"
+         ${base} GROUP BY s.id, s.nom ORDER BY count(*) DESC, s.nom LIMIT 400`,
+      params,
+    );
     const filtreEtat =
       (f.etat === 'NON_EVALUE'
         ? ' AND e.id IS NULL'
@@ -1655,6 +1703,13 @@ export class SuiviService implements OnApplicationBootstrap {
          ${base}${filtre} ORDER BY a."nomComplet", a.id LIMIT 50 OFFSET ${(page - 1) * 50}`,
       filtre !== filtreEtat ? [...params, garder] : params,
     );
-    return { annee, stats, page, lignes, decisions: DECISIONS };
+    return {
+      annee,
+      stats,
+      parStructure,
+      page,
+      lignes,
+      decisions: DECISIONS,
+    };
   }
 }

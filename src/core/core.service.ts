@@ -80,8 +80,8 @@ export const PARAMETRES_DEFAUT: Record<string, [string, string]> = {
     'Présence : nombre d’absences non justifiées sur la période à partir duquel l’agent est « souvent absent »',
   ],
   PRESENCE_HORAIRE_DEFAUT: [
-    '07:30-14:00',
-    'Présence : heures de travail par défaut, du lundi au vendredi, pour un agent sans emploi du temps ni horaire saisi (ex. 07:30-14:00)',
+    '07:30-14:30',
+    'Présence : heures de travail par défaut, du lundi au vendredi, pour un agent sans emploi du temps ni horaire saisi (7 h par jour d’après le décret, ex. 07:30-14:30)',
   ],
   ANNEE_SCOLAIRE: ['2026-2027', 'Année scolaire mentionnée dans les notes'],
   ANNEE_SCOLAIRE_MUTATION: [

@@ -1,4 +1,4 @@
-import { bilanSemaine, retard } from './presence-regles';
+import { bilanSemaine, heuresDuJour, retard } from './presence-regles';
 import { appreciation, lecture } from './suivi.service';
 
 const semaine = [
@@ -95,5 +95,54 @@ describe('Évaluation : la moyenne est 2,5 (DG, 24/10/2026)', () => {
   it('compétent mais relations difficiles : professionnelle ≥ 2,5, sociale < 2,5', () => {
     expect(lecture(3, 2)).toMatch(/relations difficiles/);
     expect(lecture(2, 3)).toMatch(/à renforcer/);
+  });
+});
+
+describe('heuresDuJour (heures dues, 14/12/2026)', () => {
+  const r = { toleranceArrivee: 10, toleranceDepart: 10, retardGrave: 60 };
+  const jour = { debut: '07:30', fin: '14:30' };
+  it('administration : arrivé à 9 h 30 au lieu de 7 h 30 → 2 h dues sur 7', () => {
+    expect(
+      heuresDuJour(
+        jour,
+        [],
+        { statut: 'PRESENT', arrivee: '09:30', depart: '14:30' },
+        r,
+      ),
+    ).toEqual({ prevues: 420, dues: 120, justifiees: 0 });
+  });
+  it('dans la marge : rien de dû', () => {
+    expect(
+      heuresDuJour(jour, [], { statut: 'PRESENT', arrivee: '07:35' }, r)?.dues,
+    ).toBe(0);
+  });
+  it('absent : toute la journée due ; justifiée : rien', () => {
+    expect(heuresDuJour(jour, [], { statut: 'ABSENT' }, r)).toEqual({
+      prevues: 420,
+      dues: 420,
+      justifiees: 0,
+    });
+    expect(heuresDuJour(jour, [], { statut: 'ABSENT_JUSTIFIE' }, r)).toEqual({
+      prevues: 420,
+      dues: 0,
+      justifiees: 420,
+    });
+  });
+  it('enseignant : ses cours manqués', () => {
+    const cours = [
+      { debut: '08:00', fin: '09:00', libelle: 'Maths 6e' },
+      { debut: '10:00', fin: '11:00', libelle: 'Maths 5e' },
+    ];
+    expect(
+      heuresDuJour(
+        { debut: '08:00', fin: '11:00' },
+        cours,
+        { statut: 'PRESENT', arrivee: '09:30' },
+        r,
+      ),
+    ).toEqual({ prevues: 120, dues: 60, justifiees: 0 });
+  });
+  it('non pointé : on ne sait pas', () => {
+    expect(heuresDuJour(jour, [], undefined, r)).toBeNull();
   });
 });
