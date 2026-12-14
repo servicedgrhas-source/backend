@@ -7,9 +7,12 @@ import { motsDuNom, ressemblance } from '../common/ressemblance';
 import { lireDate, nettoyer } from '../common/texte';
 import { Agent } from '../entities';
 
-/** Écritures possibles de la colonne des noms dans les fichiers reçus. */
-const COLONNE_NOM =
-  'NOMSETPRENOMS|NOMETPRENOMS|NOMSPRENOMS|NOMPRENOMS|NOMSETPRENOM';
+/**
+ * Écritures possibles de la colonne des noms dans les fichiers reçus (préfixes d'en-têtes
+ * compactés). « Nom et prénom » et « Nom prénom » au singulier reconnus aussi (14/12/2026).
+ */
+export const COLONNE_NOM =
+  'NOMSETPRENOM|NOMETPRENOM|NOMSPRENOM|NOMPRENOM|NOMSETPRENOM';
 
 /** Colonnes reprises pour aider à reconnaître la personne (préfixes d'en-têtes compactés). */
 const DETAILS: [string, string][] = [

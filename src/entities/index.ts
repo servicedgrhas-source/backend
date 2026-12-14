@@ -2502,6 +2502,27 @@ export class PiecePrestation {
   @CreateDateColumn() creeLe: Date;
 }
 
+/**
+ * Vérification « Qui peut être recruté ? » gardée (14/12/2026) : le fichier reçu et son résultat,
+ * pour la retrouver sans réimporter, la refaire avec les bases du jour ou la télécharger.
+ */
+@Entity('verification_fichier')
+export class VerificationFichier {
+  @PrimaryGeneratedColumn() id: number;
+  @Column({ type: 'varchar' }) nomFichier: string;
+  @Column({ type: 'boolean', default: false }) masquees: boolean;
+  @Column({ type: 'bytea', select: false }) contenu: Buffer;
+  @Column({ type: 'jsonb', select: false }) resultat: unknown;
+  @Column({ type: 'int', default: 0 }) personnes: number;
+  @Column({ type: 'int', default: 0 }) non: number;
+  @Column({ type: 'int', default: 0 }) oui: number;
+  @Column({ type: 'int', default: 0 }) aVerifier: number;
+  @Column({ type: 'uuid', nullable: true }) creeParId: string | null;
+  @Column({ type: 'varchar', nullable: true }) creePar: string | null;
+  @Column({ type: 'timestamptz', default: () => 'now()' }) creeLe: Date;
+  @Column({ type: 'timestamptz', default: () => 'now()' }) verifieLe: Date;
+}
+
 export const ENTITES = [
   Utilisateur,
   CampagneRecensement,
@@ -2579,4 +2600,5 @@ export const ENTITES = [
   DemandePrestation,
   PiecePrestation,
   SignalementTerrain,
+  VerificationFichier,
 ];

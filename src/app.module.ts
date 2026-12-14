@@ -13,6 +13,7 @@ import { DossiersController } from './dossiers/dossiers.controller';
 import { DossiersService } from './dossiers/dossiers.service';
 import { RapprochementService } from './dossiers/rapprochement.service';
 import { DetectionDoublonsService } from './dossiers/detection-doublons.service';
+import { VerificationRecrutementService } from './dossiers/verification-recrutement.service';
 import { EnrolementController } from './enrolement/enrolement.controller';
 import { EnrolementService } from './enrolement/enrolement.service';
 import { BourseService } from './enrolement/bourse.service';
@@ -269,6 +270,7 @@ import {
     StatistiquesService,
     RapprochementService,
     DetectionDoublonsService,
+    VerificationRecrutementService,
     EnrolementService,
     ConfigEnrolementService,
     VolontairesService,

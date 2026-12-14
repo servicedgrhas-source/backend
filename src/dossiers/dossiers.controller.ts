@@ -32,6 +32,7 @@ import { ComplementsService } from './complements.service';
 import { DossiersService, type FiltresEnvois } from './dossiers.service';
 import { DetectionDoublonsService } from './detection-doublons.service';
 import { RapprochementService } from './rapprochement.service';
+import { VerificationRecrutementService } from './verification-recrutement.service';
 
 class OrigineDto {
   @IsString() @MaxLength(150) libelle: string;
@@ -66,6 +67,7 @@ export class DossiersController {
     private readonly complements: ComplementsService,
     private readonly rapprochement: RapprochementService,
     private readonly detection: DetectionDoublonsService,
+    private readonly verification: VerificationRecrutementService,
     private readonly stockage: StockageService,
   ) {}
 
@@ -167,6 +169,83 @@ export class DossiersController {
       'attachment; filename="Rapprochement.xlsx"',
     );
     res.send(contenu);
+  }
+
+  /*
+   * Qui peut être recruté (14/12/2026) : chaque personne d'un fichier cherchée dans toutes les
+   * bases (personnel, recrutés, volontaires, enrôlés, bourse). Lecture seule.
+   */
+  private unFichier(fichiers?: Express.Multer.File[]) {
+    const liste = this.fichiersRapprochement(fichiers);
+    if (liste.length !== 1)
+      throw new BadRequestException('Déposez un seul fichier Excel (.xlsx).');
+    return liste[0];
+  }
+
+  @Roles(...ROLES_TRAITEMENT)
+  @Post('rapprochement/recrutables')
+  @UseInterceptors(
+    FilesInterceptor('fichiers', 1, { limits: { fileSize: 40 * 1024 * 1024 } }),
+  )
+  recrutables(
+    @Utilisateur() u: UtilisateurConnecte,
+    @UploadedFiles() fichiers: Express.Multer.File[],
+    @Body() body: { masquees?: string },
+  ) {
+    const f = this.unFichier(fichiers);
+    return this.verification.verifier(
+      u,
+      f.nom,
+      f.contenu,
+      body.masquees === '1',
+    );
+  }
+
+  /** Les vérifications gardées : on les retrouve sans réimporter le fichier. */
+  @Roles(...ROLES_TRAITEMENT)
+  @Get('rapprochement/recrutables')
+  verificationsGardees() {
+    return this.verification.liste();
+  }
+
+  @Roles(...ROLES_TRAITEMENT)
+  @Get('rapprochement/recrutables/:id')
+  verificationGardee(@Param('id', ParseIntPipe) id: number) {
+    return this.verification.lire(id);
+  }
+
+  /** Refaire la vérification du même fichier avec les bases d'aujourd'hui. */
+  @Roles(...ROLES_TRAITEMENT)
+  @Post('rapprochement/recrutables/:id/reverifier')
+  reverifier(@Param('id', ParseIntPipe) id: number) {
+    return this.verification.reverifier(id);
+  }
+
+  @Roles(...ROLES_TRAITEMENT)
+  @Get('rapprochement/recrutables/:id/excel')
+  async recrutablesExcel(
+    @Param('id', ParseIntPipe) id: number,
+    @Res() res: Response,
+  ) {
+    const { contenu } = await this.verification.excelGarde(id);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="Verification.xlsx"',
+    );
+    res.send(contenu);
+  }
+
+  @Roles(...ROLES_TRAITEMENT)
+  @Delete('rapprochement/recrutables/:id')
+  supprimerVerification(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.verification.supprimer(u, id);
   }
 
   /*
