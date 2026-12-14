@@ -20,6 +20,12 @@ import {
 } from '../common/referentiels';
 import { JournalService } from '../core/core.service';
 import {
+  GROUPES_QUOTA,
+  groupeQuota,
+  LIBELLE_GROUPE,
+  type GroupeQuota,
+} from '../recrutement/criteres';
+import {
   Affectation,
   Agent,
   Departement,
@@ -32,7 +38,17 @@ export interface EnveloppeDto {
   placesCatI?: number | null;
   placesCatII?: number | null;
   placesCatIII?: number | null;
+  placesVolontaires?: number | null;
+  placesCommunautaires?: number | null;
+  placesAdministratifs?: number | null;
 }
+
+/** Colonne de l'enveloppe qui porte les places de chaque groupe. */
+const PLACES_GROUPE = {
+  VOLONTAIRE: 'placesVolontaires',
+  COMMUNAUTAIRE: 'placesCommunautaires',
+  ADMINISTRATIF: 'placesAdministratifs',
+} as const satisfies Record<GroupeQuota, keyof Enveloppe>;
 
 type Etape = 'SAISIE' | 'ENVOYEE' | 'TEXTE_RECU';
 const ETAPES: Record<Etape, string> = {
@@ -217,6 +233,9 @@ export class PilotageService {
         'transmissionNumero',
         'lotPublicationId',
         'contentieuxAge',
+        // Groupe du quota (volontaires, communautaires, administratifs)
+        'statut',
+        'cycleBrut',
       ],
       loadEagerRelations: false,
     });
@@ -270,6 +289,10 @@ export class PilotageService {
       }
     >();
     const parEtape = new Map<Etape, { effectif: number; annuel: number }>();
+    const parGroupe = new Map<
+      GroupeQuota,
+      { effectif: number; annuel: number }
+    >();
     let sansIndice = 0;
     // Validées, pas encore parties : ce que coûtera le prochain envoi à la FP
     const pretes = { effectif: 0, annuel: 0 };
@@ -300,6 +323,11 @@ export class PilotageService {
       e.effectif++;
       e.annuel += s * 12;
       parEtape.set(this.etape(a), e);
+      const groupe = groupeQuota(r?.cycle ?? a.cycleBrut, a.statut);
+      const g = parGroupe.get(groupe) ?? { effectif: 0, annuel: 0 };
+      g.effectif++;
+      g.annuel += s * 12;
+      parGroupe.set(groupe, g);
       if (
         a.origineFiche === 'SAISIE' &&
         a.etatFiche === 'VALIDEE' &&
@@ -333,6 +361,13 @@ export class PilotageService {
         annuel: ds.reduce((n, d) => n + d.annuel, 0),
       };
     });
+    // Volontaires, communautaires, administratifs (cycle Administration) : places de chacun
+    const groupes = GROUPES_QUOTA.map((groupe) => ({
+      groupe,
+      libelle: LIBELLE_GROUPE[groupe],
+      places: env?.[PLACES_GROUPE[groupe]] ?? null,
+      ...(parGroupe.get(groupe) ?? { effectif: 0, annuel: 0 }),
+    }));
     const total = {
       effectif: comptes.length,
       mensuel: diplomes.reduce((n, d) => n + d.mensuel, 0),
@@ -349,6 +384,9 @@ export class PilotageService {
             placesCatI: env.placesCatI,
             placesCatII: env.placesCatII,
             placesCatIII: env.placesCatIII,
+            placesVolontaires: env.placesVolontaires,
+            placesCommunautaires: env.placesCommunautaires,
+            placesAdministratifs: env.placesAdministratifs,
             modifiePar: env.modifiePar,
             modifieLe: env.modifieLe,
           }
@@ -363,6 +401,7 @@ export class PilotageService {
         ...(parEtape.get(e) ?? { effectif: 0, annuel: 0 }),
       })),
       categories,
+      groupes,
       diplomes,
       sansIndice,
       contentieux,
@@ -374,6 +413,7 @@ export class PilotageService {
         total.annuel,
         categories,
         sansIndice,
+        groupes,
       ),
     };
   }
@@ -392,6 +432,11 @@ export class PilotageService {
       places: number | null;
     }[],
     sansIndice: number,
+    groupes: {
+      libelle: string;
+      effectif: number;
+      places: number | null;
+    }[] = [],
   ): Alerte[] {
     const a: Alerte[] = [];
     const lib = this.libelle(perimetre);
@@ -414,6 +459,13 @@ export class PilotageService {
           perimetre,
           texte: `${lib} : catégorie ${c.categorie}, ${c.effectif} recrutés pour ${c.places} places autorisées (${c.effectif - c.places} de trop).`,
         });
+    for (const g of groupes)
+      if (g.places !== null && g.effectif > g.places)
+        a.push({
+          niveau: 'rouge',
+          perimetre,
+          texte: `${lib} : ${g.libelle.toLowerCase()}, ${g.effectif} recrutés pour ${g.places} places (${g.effectif - g.places} de trop).`,
+        });
     if (sansIndice)
       a.push({
         niveau: 'jaune',
@@ -431,7 +483,10 @@ export class PilotageService {
         Number(e.montantAnnuel) ||
         e.placesCatI ||
         e.placesCatII ||
-        e.placesCatIII
+        e.placesCatIII ||
+        e.placesVolontaires ||
+        e.placesCommunautaires ||
+        e.placesAdministratifs
       )
         liste.push(
           ...(await this.tableau(e.perimetre)).alertes.filter(
@@ -459,6 +514,9 @@ export class PilotageService {
       placesCatI: dto.placesCatI ?? null,
       placesCatII: dto.placesCatII ?? null,
       placesCatIII: dto.placesCatIII ?? null,
+      placesVolontaires: dto.placesVolontaires ?? null,
+      placesCommunautaires: dto.placesCommunautaires ?? null,
+      placesAdministratifs: dto.placesAdministratifs ?? null,
       modifiePar: u.nom,
     });
     await this.journal.log(u, 'ENVELOPPE_MODIFIEE', undefined, null, {

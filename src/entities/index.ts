@@ -367,6 +367,13 @@ export class Agent {
     number | null;
   /** Vague du volontaire présenté (les anciennes vagues sont recrutées d'abord). */
   @Column({ type: 'int', nullable: true }) vagueNumero: number | null;
+  /**
+   * Promotion du volontaire (année de sortie de l'école) : départage une même vague
+   * (DG, 14/12/2026). Reprise de la fiche du personnel quand la personne est connue.
+   */
+  @Column({ type: 'int', nullable: true }) promotion: number | null;
+  /** Première prise de service (volontaire ou communautaire) : le système en tire l'ancienneté. */
+  @Column({ type: 'date', nullable: true }) datePriseService: string | null;
   /** Membre de la commission qui a apporté le dossier (sur une de ses places). */
   @Index() @Column({ type: 'uuid', nullable: true }) membreCommissionId:
     string | null;
@@ -794,6 +801,10 @@ export class Enveloppe {
   @Column({ type: 'int', nullable: true }) placesCatI: number | null;
   @Column({ type: 'int', nullable: true }) placesCatII: number | null;
   @Column({ type: 'int', nullable: true }) placesCatIII: number | null;
+  /** Places du quota par groupe : volontaires, communautaires, administratifs (cycle Administration). */
+  @Column({ type: 'int', nullable: true }) placesVolontaires: number | null;
+  @Column({ type: 'int', nullable: true }) placesCommunautaires: number | null;
+  @Column({ type: 'int', nullable: true }) placesAdministratifs: number | null;
   @Column({ type: 'varchar', nullable: true }) modifiePar: string | null;
   @UpdateDateColumn() modifieLe: Date;
 }

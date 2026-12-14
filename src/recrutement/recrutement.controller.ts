@@ -28,7 +28,9 @@ import {
   IsString,
   IsUUID,
   Matches,
+  Max,
   MaxLength,
+  Min,
   ValidateNested,
 } from 'class-validator';
 import type { Response } from 'express';
@@ -71,6 +73,9 @@ class CandidatDto {
   @IsOptional() @IsString() @MaxLength(500) observation?: string | null;
   @IsOptional() @IsBoolean() forcerDoublon?: boolean;
   @IsOptional() @IsInt() agentRecenseId?: number | null;
+  @IsOptional() @IsInt() @Min(0) @Max(30) vagueNumero?: number | null;
+  @IsOptional() @IsInt() @Min(1950) @Max(2100) promotion?: number | null;
+  @IsOptional() @Matches(DATE) datePriseService?: string | null;
 }
 
 class ControleDto {

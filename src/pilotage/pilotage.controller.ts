@@ -45,6 +45,9 @@ class EnveloppeDto {
   @IsOptional() @IsInt() @Min(0) placesCatI?: number | null;
   @IsOptional() @IsInt() @Min(0) placesCatII?: number | null;
   @IsOptional() @IsInt() @Min(0) placesCatIII?: number | null;
+  @IsOptional() @IsInt() @Min(0) placesVolontaires?: number | null;
+  @IsOptional() @IsInt() @Min(0) placesCommunautaires?: number | null;
+  @IsOptional() @IsInt() @Min(0) placesAdministratifs?: number | null;
 }
 
 class PropositionDto {

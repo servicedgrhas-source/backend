@@ -35,6 +35,14 @@ import {
   romainVersEntier,
 } from '../common/texte';
 import { motsDuNom, ressemblance } from '../common/ressemblance';
+import {
+  ancienneteEnMois,
+  anneePromotion,
+  groupeQuota,
+  LIBELLE_GROUPE,
+  rangsDePriorite,
+  texteAnciennete,
+} from './criteres';
 import { JournalService, ParametresService } from '../core/core.service';
 import {
   Agent,
@@ -64,7 +72,24 @@ export interface CandidatDto {
   forcerDoublon?: boolean;
   /** Fiche de la base du personnel choisie (volontaire ou communautaire). */
   agentRecenseId?: number | null;
+  /** Critères de départage : vague, promotion (volontaires), première prise de service. */
+  vagueNumero?: number | null;
+  promotion?: number | null;
+  datePriseService?: string | null;
 }
+
+/**
+ * Prise de service et promotion d'une fiche du personnel (a = agent_recense, v = registre) :
+ * reprises à la saisie quand la personne est connue. La promotion vient de la base des
+ * enrôlés, sinon de l'année écrite sur la fiche (« Année d'obtention »).
+ */
+const SQL_CRITERES_PERSONNEL = `to_char(coalesce(v."datePriseService",
+          CASE WHEN a.donnees->>'DATE_PRISE_SERVICE' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+               THEN (a.donnees->>'DATE_PRISE_SERVICE')::date END), 'YYYY-MM-DD') AS "datePriseService",
+       coalesce((SELECT e.promotion FROM enrole e
+                  WHERE e.id = v."enroleId" OR (e."nomNormalise" = a."nomNormalise" AND e."dateNaissance" = a."dateNaissance")
+                  ORDER BY (e.id = v."enroleId") DESC NULLS LAST LIMIT 1),
+                a.donnees->>'PROMOTION_FORMATION') AS "promotionEcrite"`;
 
 export type EtatListe =
   'A_CONTROLER' | 'CONTROLEE' | 'VALIDEE' | 'TRANSMISE' | 'CONTENTIEUX';
@@ -78,6 +103,22 @@ const PREMIER_QUOTA = 2015;
  * pour le quota suivant » peut partir deux ans plus loin).
  */
 const dernierQuota = () => new Date().getUTCFullYear() + 2;
+
+/** « 3 », « 3e vague », « III » -> 3 ; « avant 2019 », « 0 » -> 0 ; vide -> null. */
+export function lireVague(v: unknown): number | null {
+  const s = nettoyer(v);
+  if (!s) return null;
+  if (/avant/i.test(s)) return 0;
+  const m = s.match(/\d+/);
+  if (m) {
+    const n = Number(m[0]);
+    // Une année scolaire (« 2021-2022 ») : la 1re vague est 2019-2020, avant c'est 0
+    if (n >= 1990 && n <= 2100) return Math.max(n - 2018, 0);
+    return n <= 30 ? n : null;
+  }
+  const k = cleCompacte(s).replace(/E?VAGUE$/, '');
+  return romainVersEntier(k) ?? null;
+}
 
 function nomPropre(v: string) {
   return v.replace(/\s+/g, ' ').trim();
@@ -209,10 +250,20 @@ export class CandidatsService implements OnApplicationBootstrap {
   private async enrichir(liste: Agent[]) {
     const regles = await this.affectation.reglesParCode();
     const p = this.affectation.parametresCalcul();
+    const rangs = await this.rangs([
+      ...new Set(liste.map((a) => a.quota).filter((q) => q !== null)),
+    ]);
     return liste.map((a) => {
       const r = regleDeLAgent(a, regles);
+      const groupe = groupeQuota(r?.cycle ?? a.cycleBrut, a.statut);
+      const mois = ancienneteEnMois(a.datePriseService);
       return {
         ...a,
+        groupe,
+        groupeLibelle: LIBELLE_GROUPE[groupe],
+        ancienneteMois: mois,
+        anciennete: texteAnciennete(mois),
+        priorite: rangs.get(a.id) ?? null,
         ...estContractuel(a, p, r?.categorie),
         cycle: r ? LIBELLE_CYCLE[r.cycle as Cycle] : null,
         grade: r?.grade ?? null,
@@ -226,6 +277,35 @@ export class CandidatsService implements OnApplicationBootstrap {
             : null,
       };
     });
+  }
+
+  /**
+   * Rang de priorité de chaque dossier saisi des quotas donnés, dans son groupe (volontaires,
+   * communautaires, administratifs) et son cycle : vague, promotion, ancienneté. Les dérogations
+   * d'âge en attente ou refusées ne sont pas rangées.
+   */
+  private async rangs(quotas: number[]) {
+    if (!quotas.length) return new Map<string, { rang: number; sur: number }>();
+    const lignes = await this.agents.query<
+      {
+        id: string;
+        quota: number;
+        cycle: string | null;
+        statut: string | null;
+        vagueNumero: number | null;
+        promotion: number | null;
+        datePriseService: string | null;
+        numeroOrdre: number | null;
+      }[]
+    >(
+      `SELECT a.id, a.quota, coalesce(r.cycle, a."cycleBrut") AS cycle, a.statut, a."vagueNumero",
+              a.promotion, to_char(a."datePriseService", 'YYYY-MM-DD') AS "datePriseService", a."numeroOrdre"
+         FROM agent a LEFT JOIN regle_diplome r ON r.code = a."diplomeCode"
+        WHERE a."origineFiche" = 'SAISIE' AND a.feuille = 'MEPPSA' AND a.quota = ANY($1)
+          AND (a."contentieuxAge" IS NULL OR a."contentieuxAge" = 'APPROUVE')`,
+      [quotas],
+    );
+    return rangsDePriorite(lignes);
   }
 
   /* ---------------------- Base du personnel et vagues ---------------------- */
@@ -254,11 +334,14 @@ export class CandidatsService implements OnApplicationBootstrap {
         vague: number | null;
         registre: string | null;
         candidat: string | null;
+        datePriseService: string | null;
+        promotionEcrite: string | null;
       }[]
     >(
       `SELECT a.id, a."numeroFiche", a.statut, a."nomComplet", to_char(a."dateNaissance", 'YYYY-MM-DD') AS "dateNaissance",
               a.donnees->>'LIEU_NAISSANCE' AS "lieuNaissance", coalesce(a.donnees->>'DIPLOME_PRO', v.diplome) AS diplome,
               a."departementId", a.donnees->>'LIEU_SERVICE' AS "lieuService", v."vagueNumero" AS vague, v.statut AS registre,
+              ${SQL_CRITERES_PERSONNEL},
               (SELECT g."nomComplet" || ' (quota ' || coalesce(g.quota::text, '?') || ')' FROM agent g WHERE g."agentRecenseId" = a.id LIMIT 1) AS candidat
          FROM agent_recense a LEFT JOIN volontaire v ON v.id = a."volontaireId"
         WHERE ${mots.map((_, i) => `a."nomNormalise" LIKE $${i + 1}`).join(' AND ')}
@@ -278,8 +361,11 @@ export class CandidatsService implements OnApplicationBootstrap {
         )?.code ?? null
       );
     };
-    return lignes.map((l) => ({
+    return lignes.map(({ promotionEcrite, ...l }) => ({
       ...l,
+      // La promotion ne départage que les volontaires
+      promotion:
+        l.statut === 'VOLONTAIRE' ? anneePromotion(promotionEcrite) : null,
       diplomeCode: diplomeCode(l.diplome),
       // Seuls les volontaires et communautaires passent par la commission
       presentable: ['VOLONTAIRE', 'COMMUNAUTAIRE'].includes(l.statut),
@@ -316,9 +402,12 @@ export class CandidatsService implements OnApplicationBootstrap {
         nomComplet: string;
         numeroFiche: string;
         vague: number | null;
+        datePriseService: string | null;
+        promotionEcrite: string | null;
       }[]
     >(
-      `SELECT a.id, a.statut, a."nomComplet", a."numeroFiche", v."vagueNumero" AS vague
+      `SELECT a.id, a.statut, a."nomComplet", a."numeroFiche", v."vagueNumero" AS vague,
+              ${SQL_CRITERES_PERSONNEL}
          FROM agent_recense a LEFT JOIN volontaire v ON v.id = a."volontaireId" WHERE a.id = $1`,
       [id],
     );
@@ -339,6 +428,9 @@ export class CandidatsService implements OnApplicationBootstrap {
       id: f.id,
       statut: f.statut === 'VOLONTAIRE' ? 'Volontaire' : 'Communautaire',
       vague: f.vague,
+      datePriseService: f.datePriseService,
+      promotion:
+        f.statut === 'VOLONTAIRE' ? anneePromotion(f.promotionEcrite) : null,
     };
   }
 
@@ -694,6 +786,12 @@ export class CandidatsService implements OnApplicationBootstrap {
     // communautaires (diplômes du cycle) ou mixte (les deux statuts du cycle)
     const lotCommission = lotCommissionNormalise(dto.lotCommission);
     const volontaire = /^volon/i.test(statut ?? '');
+    const criteres = this.criteres(dto, {
+      volontaire,
+      dateNaissance: dto.dateNaissance,
+      dateDepot,
+      lien,
+    });
     let lotNature: NatureLot | null = lotCommission
       ? dto.lotNature === 'MIXTE'
         ? 'MIXTE'
@@ -776,11 +874,75 @@ export class CandidatsService implements OnApplicationBootstrap {
         (membre ? `Membre de la commission : ${membre.nom}` : null),
       membreCommissionId: membre?.id ?? null,
       agentRecenseId: lien?.id ?? null,
-      vagueNumero: lien?.vague ?? null,
+      ...criteres,
       observation: texteOuNull(dto.observation),
       contentieuxAge,
       anomalies: [],
     } satisfies Partial<Agent>;
+  }
+
+  /**
+   * Vague, promotion et prise de service : ce qui est écrit sur le formulaire, sinon ce que
+   * dit la fiche du personnel de la personne. La promotion ne vaut que pour un volontaire.
+   */
+  private criteres(
+    dto: Pick<CandidatDto, 'vagueNumero' | 'promotion' | 'datePriseService'>,
+    c: {
+      volontaire: boolean;
+      dateNaissance: string;
+      dateDepot: string;
+      lien: {
+        vague: number | null;
+        promotion: number | null;
+        datePriseService: string | null;
+      } | null;
+    },
+  ) {
+    const choisi = <T>(v: T | null | undefined, defaut: T | null) =>
+      v === undefined ? defaut : v;
+    const vagueNumero = choisi(
+      dto.vagueNumero === undefined ? undefined : entier(dto.vagueNumero),
+      c.lien?.vague ?? null,
+    );
+    if (vagueNumero !== null && (vagueNumero < 0 || vagueNumero > 30))
+      throw new BadRequestException(
+        'La vague est un numéro entre 1 et 30 (0 : avant la 1re vague).',
+      );
+    const promotionEcrite = choisi(
+      dto.promotion === undefined ? undefined : entier(dto.promotion),
+      c.lien?.promotion ?? null,
+    );
+    const anneeMax = new Date().getUTCFullYear();
+    if (
+      promotionEcrite !== null &&
+      (promotionEcrite < 1950 || promotionEcrite > anneeMax)
+    )
+      throw new BadRequestException(
+        `La promotion est une année entre 1950 et ${anneeMax}.`,
+      );
+    const prise = choisi(
+      dto.datePriseService === undefined
+        ? undefined
+        : texteOuNull(dto.datePriseService),
+      c.lien?.datePriseService ?? null,
+    );
+    if (prise !== null) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(prise))
+        throw new BadRequestException('Date de prise de service invalide.');
+      if (prise > aujourdhui())
+        throw new BadRequestException(
+          'La date de prise de service ne peut pas être dans le futur.',
+        );
+      if (ageRevolu(c.dateNaissance, prise) < 14)
+        throw new BadRequestException(
+          'La date de prise de service est trop proche de la naissance : vérifiez-la.',
+        );
+    }
+    return {
+      vagueNumero,
+      promotion: c.volontaire ? promotionEcrite : null,
+      datePriseService: prise,
+    };
   }
 
   private async fiche(id: string) {
@@ -1043,8 +1205,11 @@ export class CandidatsService implements OnApplicationBootstrap {
     }));
     const ageMin = this.nombre('AGE_MINIMUM', 18);
     const ageMax = this.nombre('AGE_MAXIMUM', 45);
+    const connuesDuPersonnel = await this.criteresDuPersonnel();
     const rapport = {
       lues: 0,
+      /** Lignes dont la vague, la promotion ou la prise de service vient de la fiche du personnel. */
+      completeesParLePersonnel: 0,
       creees: 0,
       dejaPresentes: 0,
       tropJeunes: 0,
@@ -1157,6 +1322,37 @@ export class CandidatsService implements OnApplicationBootstrap {
         const contentieuxAge =
           age !== null && age > ageMax ? 'EN_ATTENTE' : null;
         if (contentieuxAge) rapport.contentieux++;
+        // Vague, promotion, prise de service : écrites dans le fichier, sinon reprises
+        // de la fiche du personnel de la même personne (même nom, même naissance)
+        const statutLu = nettoyer(champ(l, 'STATUT'));
+        const regleCycle = regle?.cycle ?? null;
+        const volontaireLu = groupeQuota(regleCycle, statutLu) === 'VOLONTAIRE';
+        const connue = dateNaissance
+          ? connuesDuPersonnel.get(`${nomNormalise}|${dateNaissance}`)
+          : undefined;
+        const vagueEcrite = champ(l, 'VAGUE');
+        let vagueNumero = lireVague(vagueEcrite);
+        if (nettoyer(vagueEcrite) && vagueNumero === null)
+          anomalies.push(`Vague illisible (${nettoyer(vagueEcrite)})`);
+        const promotionEcrite = champ(l, 'PROMOTION');
+        let promotion = anneePromotion(promotionEcrite);
+        if (nettoyer(promotionEcrite) && promotion === null)
+          anomalies.push(`Promotion illisible (${nettoyer(promotionEcrite)})`);
+        const priseEcrite = champ(l, 'DATEDEPRISEDESERVICE', 'PRISEDESERVICE');
+        let datePriseService = lireDate(priseEcrite);
+        if (nettoyer(priseEcrite) && !datePriseService)
+          anomalies.push(
+            `Date de prise de service illisible (${nettoyer(priseEcrite)})`,
+          );
+        if (connue) {
+          const avant = [vagueNumero, promotion, datePriseService].join('|');
+          vagueNumero ??= connue.vague;
+          if (volontaireLu) promotion ??= connue.promotion;
+          datePriseService ??= connue.datePriseService;
+          if ([vagueNumero, promotion, datePriseService].join('|') !== avant)
+            rapport.completeesParLePersonnel++;
+        }
+        if (!volontaireLu) promotion = null;
         if (anomalies.length) rapport.aCompleter++;
         if (!aUnTexte) nouvellesSansTexte++;
         nouvelles.push({
@@ -1182,8 +1378,10 @@ export class CandidatsService implements OnApplicationBootstrap {
           lotCommission: quotaAutres
             ? null
             : lotCommissionNormalise(champ(l, 'LOT')),
-          statut:
-            nettoyer(champ(l, 'STATUT')) ?? (quotaAutres ? 'Autres' : null),
+          statut: statutLu ?? (quotaAutres ? 'Autres' : null),
+          vagueNumero,
+          promotion,
+          datePriseService,
           lieuServiceBrut: nettoyer(champ(l, 'LIEUDESERVICE')),
           origineBrute:
             nettoyer(champ(l, 'ORIGINE')) ??
@@ -1647,6 +1845,68 @@ export class CandidatsService implements OnApplicationBootstrap {
    * Modèle Excel à remettre à une institution : mêmes intitulés que l'import, listes
    * déroulantes pour le diplôme et le département (feuilles masquées, non lues).
    */
+  /**
+   * Vague, promotion et prise de service des volontaires et communautaires de la base du
+   * personnel, par « nom normalisé|date de naissance » : l'import complète ce que le fichier
+   * ne dit pas. Une clé portée par deux fiches n'est pas reprise (personne incertaine).
+   */
+  private async criteresDuPersonnel() {
+    const lignes = await this.agents.query<
+      {
+        cle: string;
+        statut: string;
+        vague: number | null;
+        datePriseService: string | null;
+        promotionEcrite: string | null;
+      }[]
+    >(
+      `SELECT a."nomNormalise" || '|' || to_char(a."dateNaissance", 'YYYY-MM-DD') AS cle, a.statut,
+              v."vagueNumero" AS vague,
+              to_char(coalesce(v."datePriseService",
+                CASE WHEN a.donnees->>'DATE_PRISE_SERVICE' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                     THEN (a.donnees->>'DATE_PRISE_SERVICE')::date END), 'YYYY-MM-DD') AS "datePriseService",
+              coalesce(e.promotion, a.donnees->>'PROMOTION_FORMATION') AS "promotionEcrite"
+         FROM agent_recense a
+         LEFT JOIN volontaire v ON v.id = a."volontaireId"
+         LEFT JOIN LATERAL (SELECT e.promotion FROM enrole e
+                             WHERE e."nomNormalise" = a."nomNormalise" AND e."dateNaissance" = a."dateNaissance"
+                               AND e.promotion IS NOT NULL LIMIT 1) e ON true
+        WHERE a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE') AND a."dateNaissance" IS NOT NULL`,
+    );
+    const parCle = new Map<
+      string,
+      {
+        vague: number | null;
+        promotion: number | null;
+        datePriseService: string | null;
+      } | null
+    >();
+    for (const l of lignes)
+      parCle.set(
+        l.cle,
+        parCle.has(l.cle)
+          ? null
+          : {
+              vague: l.vague,
+              promotion:
+                l.statut === 'VOLONTAIRE'
+                  ? anneePromotion(l.promotionEcrite)
+                  : null,
+              datePriseService: l.datePriseService,
+            },
+      );
+    const sures = new Map<
+      string,
+      {
+        vague: number | null;
+        promotion: number | null;
+        datePriseService: string | null;
+      }
+    >();
+    for (const [k, v] of parCle) if (v) sures.set(k, v);
+    return sures;
+  }
+
   async modeleListe(): Promise<Buffer> {
     const regles = (await this.regles.find()).sort((a, b) =>
       a.libelle.localeCompare(b.libelle, 'fr'),
@@ -1668,12 +1928,31 @@ export class CandidatsService implements OnApplicationBootstrap {
       ['Lieu de nais.', 18, 'Facultatif'],
       ['Diplôme', 22, 'Obligatoire — choisir dans la liste'],
       ['Département', 18, "Obligatoire — département d'affectation"],
-      ['Statut', 14, 'Ex. Volontaire, Communautaire'],
+      [
+        'Statut',
+        14,
+        'Volontaire ou Communautaire (un diplôme du cycle Administration en fait un administratif)',
+      ],
       ['Lot', 10, 'Lot de la commission, ex. Lot 1'],
       ['Lieu de service', 22, 'Facultatif'],
       ['Origine', 24, 'Institution ou service qui envoie la liste'],
       ['Date de dépôt', 14, 'Facultatif — jj/mm/aaaa'],
       ['Observation', 28, 'Facultatif'],
+      [
+        'Vague',
+        10,
+        'Facultatif — n° de la vague (3 ou « 3e vague ») ; repris de la base si la personne y est',
+      ],
+      [
+        'Promotion',
+        12,
+        'Volontaires — année de sortie de l’école, ex. 2019 ; reprise de la base si connue',
+      ],
+      [
+        'Date de prise de service',
+        16,
+        'Facultatif — jj/mm/aaaa ; donne l’ancienneté (calculée par le système)',
+      ],
     ];
     const ws = wb.addWorksheet('Liste des candidats', {
       views: [{ showGridLines: true }],
@@ -1732,6 +2011,7 @@ export class CandidatsService implements OnApplicationBootstrap {
       };
       ws.getCell(ligne, 4).numFmt = 'dd/mm/yyyy';
       ws.getCell(ligne, 12).numFmt = 'dd/mm/yyyy';
+      ws.getCell(ligne, 16).numFmt = 'dd/mm/yyyy';
     }
     return Buffer.from(await wb.xlsx.writeBuffer());
   }
