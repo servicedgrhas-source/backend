@@ -144,7 +144,7 @@ export const RUBRIQUES_API: Record<string, string[]> = {
   // Agents sans école (21/11/2026) : lieux écrits à rattacher à leur école
   '/personnel/sans-ecole': ['recensement/sans-ecole'],
   // Base des retraits (23/11/2026) : hors des effectifs, consultable, réintégrable
-  '/personnel/retraits': ['recensement/retraits'],
+  '/personnel/retraits': ['recensement/retraits', 'recensement/ecartees'],
   // Recensement sur le terrain (21/11/2026) : paquet d'une école, envoi
   '/recensement/terrain': ['recensement/terrain'],
   // Recenseurs de la mission (22/11/2026) : comptes, départements, dates, effacement
@@ -159,7 +159,10 @@ export const RUBRIQUES_API: Record<string, string[]> = {
   ],
   '/personnel/presence': ['presence'],
   '/personnel/evaluations': ['evaluations'],
-  '/personnel/retards-echelons': ['recensement/retards-echelons'],
+  '/personnel/retards-echelons': [
+    'recensement/retards-echelons',
+    'recensement/carrieres',
+  ],
   '/structures/besoins-administratifs': ['besoins-administratifs'],
   '/personnel/import': [
     'recensement/import',

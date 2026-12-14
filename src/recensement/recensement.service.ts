@@ -1,4 +1,5 @@
 import { lieuDeLaStructure } from './lieu-service';
+import { ecarteeSemblable, messageEcartee } from './personnes-ecartees.service';
 import {
   placementFait,
   placerSansStructure,
@@ -1264,6 +1265,13 @@ export class RecensementService {
         throw new BadRequestException(
           `Déjà recensé : ${deja.map((d) => `${d.nomComplet} (${d.numeroFiche})`).join(', ')}. Ouvrez sa fiche, ou confirmez s’il s’agit d’une autre personne.`,
         );
+      // Mise à l'écart par le DG (14/12/2026) : on la fait revenir, on ne crée pas une autre fiche
+      const ecartee = await ecarteeSemblable(
+        this.agents.manager,
+        col.nomNormalise,
+        col.dateNaissance,
+      );
+      if (ecartee) throw new BadRequestException(messageEcartee(ecartee));
     }
     const contentieux = this.contentieuxPour(p, dto.contentieux, auteurDe(u));
     const a = this.agents.create({

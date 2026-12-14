@@ -14,6 +14,10 @@ import { RecensementService } from '../recensement/recensement.service';
 import { cleEcole, CYCLES_ECOLE } from './effectifs-ecoles-regles';
 import { EffectifsEcolesService } from './effectifs-ecoles.service';
 import { naissanceDe } from './rapprochement-rapports-regles';
+import {
+  ecarteeSemblable,
+  messageEcartee,
+} from '../recensement/personnes-ecartees.service';
 
 const STATUTS = ['FONCTIONNAIRE', 'CONTRACTUEL', 'VOLONTAIRE', 'COMMUNAUTAIRE'];
 
@@ -116,6 +120,17 @@ export class PropositionsBmService {
         erreur(
           'Type d’agent non écrit dans le rapport : choisissez-le (proposition une par une).',
         );
+        continue;
+      }
+      // Mise à l'écart par le DG (14/12/2026) : on la fait revenir, on ne crée pas une autre fiche
+      const ecartee = await ecarteeSemblable(
+        this.ds,
+        l.nomNormalise,
+        l.dateNaissance,
+        l.anneeNaissance,
+      );
+      if (ecartee) {
+        erreur(messageEcartee(ecartee));
         continue;
       }
       const r = rapports.get(l.rapportId);

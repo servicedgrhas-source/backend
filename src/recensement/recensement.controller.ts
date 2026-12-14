@@ -613,6 +613,36 @@ export class RecensementController {
     return this.retards.calculer(u, this.filtresRetards(q));
   }
 
+  /** Gestion des carrières : retraites, promotions et avancements d'une année (DG, 14/12/2026). */
+  @Get('carrieres/prevision')
+  previsionCarrieres(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Query() q: Record<string, string | undefined>,
+  ) {
+    return this.retards.prevision(u, this.filtresRetards(q));
+  }
+
+  @Get('carrieres/prevision/excel')
+  async previsionCarrieresExcel(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Query() q: Record<string, string | undefined>,
+    @Res() res: Response,
+  ) {
+    const contenu = await this.retards.previsionExcel(
+      u,
+      this.filtresRetards(q),
+    );
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent('Gestion des carrières.xlsx')}`,
+    );
+    res.send(contenu);
+  }
+
   @Get('retards-echelons/excel')
   async retardsExcel(
     @Utilisateur() u: UtilisateurConnecte,

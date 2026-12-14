@@ -20,6 +20,7 @@ import { BourseService } from './enrolement/bourse.service';
 import { ControleEffectifsService } from './recensement/controle-effectifs.service';
 import { SansEcoleController } from './recensement/sans-ecole.controller';
 import { RetraitsController } from './recensement/retraits.controller';
+import { PersonnesEcarteesController } from './recensement/personnes-ecartees.controller';
 import { CampagnesRecensementController } from './recensement/campagnes-recensement.controller';
 import { CampagnesRecensementService } from './recensement/campagnes-recensement.service';
 import { ConstatsTerrainService } from './recensement/constats-terrain.service';
@@ -34,6 +35,7 @@ import { NomsEcolesService } from './etablissements/noms-ecoles.service';
 import { SansEcoleService } from './recensement/sans-ecole.service';
 import { PlacementGeneralService } from './recensement/placement-general.service';
 import { RetraitsService } from './recensement/retraits.service';
+import { PersonnesEcarteesService } from './recensement/personnes-ecartees.service';
 import { OriginesEnrolementController } from './enrolement/origines-enrolement.controller';
 import { OriginesEnrolementService } from './enrolement/origines-enrolement.service';
 import { ComparaisonFichierController } from './enrolement/comparaison-fichier.controller';
@@ -199,6 +201,7 @@ import {
     AssistantController,
     SansEcoleController,
     RetraitsController,
+    PersonnesEcarteesController,
     TerrainController,
     RecenseursController,
     CampagnesRecensementController,
@@ -285,6 +288,7 @@ import {
     SansEcoleService,
     PlacementGeneralService,
     RetraitsService,
+    PersonnesEcarteesService,
     TerrainService,
     RecenseursService,
     CampagnesRecensementService,

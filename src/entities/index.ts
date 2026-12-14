@@ -2523,6 +2523,35 @@ export class VerificationFichier {
   @Column({ type: 'timestamptz', default: () => 'now()' }) verifieLe: Date;
 }
 
+/**
+ * Personnes mises à l'écart (DG, 14/12/2026 : « une table isolée… pour qu'ils n'interfèrent pas avec
+ * le système, et on pourra en prendre si on veut les faire revenir dans la base du personnel »).
+ *
+ * La fiche quitte `agent_recense` : elle est rangée ici telle quelle (`fiche`, avec son numéro), avec
+ * ce qui lui était rattaché (`liens` : présences, modifications à contrôler, placements… ; lignes
+ * d'états nominatifs détachées). Elle ne compte plus nulle part. « Faire revenir » la remet avec le
+ * même numéro et tout ce qui lui était rattaché.
+ */
+@Entity('personne_ecartee')
+export class PersonneEcartee {
+  @PrimaryGeneratedColumn() id: number;
+  /** Le numéro interne de la fiche (rendu au retour). */
+  @Index({ unique: true }) @Column({ type: 'int' }) agentId: number;
+  @Column({ type: 'varchar', nullable: true }) numeroFiche: string | null;
+  @Column({ type: 'varchar' }) nomComplet: string;
+  @Index() @Column({ type: 'varchar' }) nomNormalise: string;
+  @Column({ type: 'date', nullable: true }) dateNaissance: string | null;
+  @Column({ type: 'varchar' }) statut: string;
+  @Column({ type: 'int', nullable: true }) departementId: number | null;
+  /** VOLONTAIRE_NON_PAYE, COMMUNAUTAIRE_NON_PAYE, AUTRE. */
+  @Column({ type: 'varchar' }) motif: string;
+  @Column({ type: 'text', nullable: true }) note: string | null;
+  @Column({ type: 'varchar', nullable: true }) ecartePar: string | null;
+  @Column({ type: 'timestamptz', default: () => 'now()' }) ecarteLe: Date;
+  @Column({ type: 'jsonb' }) fiche: Record<string, unknown>;
+  @Column({ type: 'jsonb', default: {} }) liens: Record<string, unknown[]>;
+}
+
 export const ENTITES = [
   Utilisateur,
   CampagneRecensement,
@@ -2601,4 +2630,5 @@ export const ENTITES = [
   PiecePrestation,
   SignalementTerrain,
   VerificationFichier,
+  PersonneEcartee,
 ];
