@@ -27,6 +27,7 @@ import { RecenseursService } from './recensement/recenseurs.service';
 import { TerrainController } from './recensement/terrain.controller';
 import { TerrainService } from './recensement/terrain.service';
 import { NomEcoleSubscriber } from './common/nom-ecole.subscriber';
+import { InspectionEcoleSubscriber } from './common/inspection-ecole.subscriber';
 import { NomsEcolesController } from './etablissements/noms-ecoles.controller';
 import { NomsEcolesService } from './etablissements/noms-ecoles.service';
 import { SansEcoleService } from './recensement/sans-ecole.service';
@@ -288,6 +289,7 @@ import {
     ConstatsTerrainService,
     NomsEcolesService,
     NomEcoleSubscriber,
+    InspectionEcoleSubscriber,
     BottinService,
     DemandesBottinService,
     RegularisationsService,

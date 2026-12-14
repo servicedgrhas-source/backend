@@ -39,6 +39,12 @@ import {
   cycleDuPrefixe,
   nomPropreInspection,
 } from './catalogue';
+import {
+  cycleInspectionDe,
+  duCycle,
+  inspectionConvient,
+  prefixeAttendu,
+} from './inspection-du-cycle';
 import { joursDepuis, SQL_AUJOURDHUI, sqlJourLocal } from '../common/jours';
 import {
   estLaFonctionDuChef,
@@ -821,6 +827,19 @@ export class CircuitService implements OnModuleInit {
       localite: dto.localite?.replace(/\s+/g, ' ').trim() || null,
       actif: dto.actif ?? true,
     };
+    // Une école dépend de l'inspection de son cycle : un CEG d'une ICEG, pas d'une IEPA (DG, 14/12/2026).
+    // Seulement quand on change l'inspection ou le cycle : une autre correction reste possible.
+    if (
+      valeurs.type === 'ETABLISSEMENT' &&
+      parent?.type === 'INSPECTION' &&
+      !inspectionConvient(valeurs.cycle, parent.cycle) &&
+      (!ancienne ||
+        ancienne.parentId !== valeurs.parentId ||
+        ancienne.cycle !== valeurs.cycle)
+    )
+      throw new BadRequestException(
+        `${parent.sigle} ne gère pas les écoles ${duCycle(valeurs.cycle)} : rattachez cette école à une ${prefixeAttendu(valeurs.cycle)}.`,
+      );
     // Inspection : le préfixe de son cycle se met tout seul (abonné). Si l'inspection préfixée existe
     // déjà dans le département, c'est la même : on le dit au lieu d'en faire un doublon (DG, 04/12/2026).
     if (
@@ -1025,6 +1044,19 @@ export class CircuitService implements OnModuleInit {
         test: (s) => s.type === 'ETABLISSEMENT' && !s.cycle,
       },
       {
+        code: 'ECOLE_INSPECTION_AUTRE_CYCLE',
+        libelle: 'Écoles rattachées à l’inspection d’un autre cycle',
+        aide: 'Un CEG dépend d’une ICEG, un lycée d’une ILZ, une école préscolaire d’une IP, pas d’une IEPA (DG, 14/12/2026) : corrigez-les en série dans Structures et besoins › Écoles sous une autre inspection.',
+        test: (s) => {
+          const p = s.parentId ? parId.get(s.parentId) : undefined;
+          return (
+            s.type === 'ETABLISSEMENT' &&
+            p?.type === 'INSPECTION' &&
+            !inspectionConvient(s.cycle, p.cycle)
+          );
+        },
+      },
+      {
         code: 'ECOLE_SANS_INSPECTION',
         libelle: 'Écoles sans inspection',
         aide: 'Leurs demandes passent directement au DDEPPSA, sans l’avis de l’inspection.',
@@ -1125,6 +1157,179 @@ export class CircuitService implements OnModuleInit {
       sigle: s.sigle,
     });
     return { ok: true };
+  }
+
+  /* ------------------ Écoles sous l'inspection d'un autre cycle ------------------ */
+
+  /**
+   * Écoles rattachées à l'inspection d'un autre cycle (DG, 14/12/2026 : un CEG sous « IEPA
+   * Madingo-Kayes »), par département et par cycle, avec les inspections de leur cycle où les mettre :
+   * celles du département ; pour un lycée, les ILZ (par zone) de tout le pays. Proposée : celle qui
+   * porte le même nom que l'inspection actuelle (« ICEG Madingo-Kayes »), sinon la seule du département.
+   */
+  async ecolesAutreInspection() {
+    const [liste, departements] = await Promise.all([
+      this.structures.find({ where: { actif: true } }),
+      this.deps.find(),
+    ]);
+    const dep = new Map(departements.map((d) => [d.id, d.nom]));
+    const parId = new Map(liste.map((s) => [s.id, s]));
+    const ecoles = liste.filter((s) => {
+      const p = s.parentId ? parId.get(s.parentId) : undefined;
+      return (
+        s.type === 'ETABLISSEMENT' &&
+        p?.type === 'INSPECTION' &&
+        !inspectionConvient(s.cycle, p.cycle)
+      );
+    });
+    const agents = new Map(
+      (
+        await this.structures.query<{ id: number; n: number }[]>(
+          `SELECT "structureId" AS id, count(*)::int AS n FROM agent_recense
+            WHERE "structureId" = ANY($1) GROUP BY 1`,
+          [ecoles.map((s) => s.id)],
+        )
+      ).map((x) => [x.id, x.n]),
+    );
+    const enfants = new Map<number, number>();
+    for (const s of liste)
+      if (s.parentId && s.type === 'ETABLISSEMENT')
+        enfants.set(s.parentId, (enfants.get(s.parentId) ?? 0) + 1);
+    const groupes = new Map<string, Structure[]>();
+    for (const s of ecoles) {
+      const k = `${s.departementId ?? ''}|${s.cycle}`;
+      groupes.set(k, [...(groupes.get(k) ?? []), s]);
+    }
+    return [...groupes.values()]
+      .map((g) => {
+        const { departementId, cycle } = g[0];
+        const cycleInsp = cycleInspectionDe(cycle);
+        const inspections = liste
+          .filter(
+            (i) =>
+              i.type === 'INSPECTION' &&
+              i.cycle === cycleInsp &&
+              (i.departementId === departementId || cycle === 'LYCEE'),
+          )
+          .sort(
+            (a, b) =>
+              Number(b.departementId === departementId) -
+                Number(a.departementId === departementId) ||
+              a.sigle.localeCompare(b.sigle, 'fr'),
+          );
+        const memeDep = inspections.filter(
+          (i) => i.departementId === departementId,
+        );
+        const proposee = (s: Structure) => {
+          const actuelle = parId.get(s.parentId!)!;
+          const nom = nomPropreInspection(actuelle.sigle);
+          return (
+            memeDep.find((i) => nomPropreInspection(i.sigle) === nom)?.id ??
+            (memeDep.length === 1 ? memeDep[0].id : null)
+          );
+        };
+        return {
+          departementId,
+          departement: departementId ? (dep.get(departementId) ?? null) : null,
+          // Pour créer l'inspection qui manque, sous la DDEPPSA du département
+          ddeppsaId:
+            liste.find(
+              (x) => x.type === 'DDEPPSA' && x.departementId === departementId,
+            )?.id ?? null,
+          cycle,
+          cycleLibelle: CYCLES_STRUCTURE[cycle ?? ''] ?? cycle,
+          prefixe: prefixeAttendu(cycle),
+          inspections: inspections.map((i) => ({
+            id: i.id,
+            sigle: i.sigle,
+            departement: i.departementId
+              ? (dep.get(i.departementId) ?? null)
+              : null,
+            memeDepartement: i.departementId === departementId,
+            ecoles: enfants.get(i.id) ?? 0,
+          })),
+          ecoles: g
+            .sort((a, b) => a.nom.localeCompare(b.nom, 'fr'))
+            .map((s) => ({
+              id: s.id,
+              nom: s.nom,
+              localite: s.localite,
+              inspection: parId.get(s.parentId!)!.sigle,
+              agents: agents.get(s.id) ?? 0,
+              proposee: proposee(s),
+            })),
+        };
+      })
+      .sort(
+        (a, b) =>
+          (a.departement ?? '~').localeCompare(b.departement ?? '~', 'fr') ||
+          (a.cycle ?? '').localeCompare(b.cycle ?? '', 'fr'),
+      );
+  }
+
+  /**
+   * Rattache des écoles à l'inspection de leur cycle (DG, 14/12/2026). Les fiches du personnel de
+   * ces écoles prennent le nom de la nouvelle inspection (rubrique Inspection).
+   */
+  async rattacherEcoles(
+    u: UtilisateurConnecte,
+    ids: number[],
+    inspectionId: number,
+  ) {
+    const insp = await this.structures.findOne({
+      where: { id: inspectionId, type: 'INSPECTION' },
+    });
+    if (!insp) throw new BadRequestException('Inspection introuvable.');
+    const ecoles = await this.structures.find({
+      where: { id: In(ids), type: 'ETABLISSEMENT' },
+    });
+    if (!ecoles.length) throw new BadRequestException('Aucune école choisie.');
+    for (const s of ecoles) {
+      if (!inspectionConvient(s.cycle, insp.cycle))
+        throw new BadRequestException(
+          `${insp.sigle} ne gère pas ${s.nom} (école ${duCycle(s.cycle)}) : choisissez une ${prefixeAttendu(s.cycle)}.`,
+        );
+      // Une ILZ couvre une zone de plusieurs départements ; les autres restent dans le leur
+      if (
+        s.cycle !== 'LYCEE' &&
+        s.departementId &&
+        insp.departementId !== s.departementId
+      )
+        throw new BadRequestException(
+          `${s.nom} et ${insp.sigle} ne sont pas dans le même département.`,
+        );
+    }
+    const resultat = await this.structures.manager.transaction(async (m) => {
+      const [{ max }] = await m.query<{ max: number | null }[]>(
+        `SELECT max(ordre)::int AS max FROM structure WHERE "parentId" = $1`,
+        [insp.id],
+      );
+      let ordre = max ?? 0;
+      for (const s of ecoles)
+        await m.update(Structure, s.id, { parentId: insp.id, ordre: ++ordre });
+      const [{ n }] = await m.query<{ n: number }[]>(
+        `WITH f AS (UPDATE agent_recense SET donnees = jsonb_set(donnees, '{INSPECTION}', to_jsonb($2::text))
+          WHERE "structureId" = ANY($1) AND donnees ? 'INSPECTION' RETURNING 1)
+         SELECT count(*)::int AS n FROM f`,
+        [ecoles.map((s) => s.id), insp.nom],
+      );
+      return { ecoles: ecoles.length, fiches: n };
+    });
+    await this.journal.log(
+      u,
+      'ECOLES_RATTACHEES',
+      'structure',
+      String(insp.id),
+      {
+        inspection: insp.sigle,
+        ecoles: ecoles.map((s) => ({
+          nom: s.nom,
+          avant: s.parentId,
+        })),
+        fiches: resultat.fiches,
+      },
+    );
+    return { ...resultat, inspection: insp.sigle };
   }
 
   /* ------------------------- Inspections à fondre ------------------------- */

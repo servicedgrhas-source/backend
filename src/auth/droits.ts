@@ -183,6 +183,8 @@ export const RUBRIQUES_API: Record<string, string[]> = {
   '/ecoles/classes-du-fichier': ['classes-declarees'],
   // Noms des écoles : préfixe du cycle + nom propre (21/11/2026)
   '/ecoles/noms': ['ecoles-noms'],
+  // Écoles sous l'inspection d'un autre cycle (14/12/2026)
+  '/ecoles/autre-inspection': ['structures/ecoles'],
   '/ecoles/besoins': ['etablissements/besoins'],
   '/enrolement/besoins': ['enrolement/besoins'],
   '/notes/affectation': ['notes', 'notes/preparer/affectation'],

@@ -255,6 +255,30 @@ export class CircuitController {
     return this.service.inspectionsAFondre();
   }
 
+  /** Écoles rattachées à l'inspection d'un autre cycle (un CEG sous une IEPA ; DG, 14/12/2026). Lecture : la DGRHAS ; rattacher : le DG. */
+  @Roles(...ROLES_TRAITEMENT)
+  @Get('structures/ecoles/autre-inspection')
+  ecolesAutreInspection() {
+    return this.service.ecolesAutreInspection();
+  }
+
+  /** Rattache des écoles à une inspection de leur cycle (les fiches suivent). */
+  @Roles('DG')
+  @Post('structures/ecoles/rattacher')
+  rattacherEcoles(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Body() body: { ids?: number[]; inspectionId?: number },
+  ) {
+    if (
+      !Array.isArray(body?.ids) ||
+      !body.ids.length ||
+      !body.ids.every((x) => Number.isInteger(x)) ||
+      !Number.isInteger(body.inspectionId)
+    )
+      throw new BadRequestException('Choisissez les écoles et l’inspection.');
+    return this.service.rattacherEcoles(u, body.ids, body.inspectionId!);
+  }
+
   /** Fond une inspection dans une autre du même département : essai d'abord (chiffres seulement). */
   @Roles('DG')
   @Post('structures/:id/fondre')
