@@ -31,6 +31,7 @@ import {
   PRESENCES_CONSTAT,
 } from './constats-terrain.service';
 import { auteurDe, RecensementService } from './recensement.service';
+import { sqlALaDisposition } from './types-personnel';
 
 /**
  * Recensement sur le terrain (DG, 21/11/2026) : les équipes partent avec des tablettes ou des
@@ -51,6 +52,17 @@ const SELECT_INDEX = `SELECT a.id, a."nomComplet", a.statut, a.matricule, a."str
               a.donnees->>'GENRE' AS genre, a.donnees->>'GRADE' AS grade
            FROM agent_recense a LEFT JOIN structure s ON s.id = a."structureId"`;
 const SUR_LES_TABLETTES = `coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE'`;
+/**
+ * La liste d'une structure sur les tablettes : ceux qui y travaillent. Ceux qui y sont seulement
+ * « à la disposition » (DDEPPSA ou DGRHAS faute d'école connue, ou retirés par une équipe) n'y
+ * sont pas ; on les retrouve par leur nom (« Il travaille ici »). 15/12/2026.
+ */
+const PAS_A_LA_DISPOSITION = `NOT ${sqlALaDisposition('agent_recense.id', 'agent_recense."structureId"')}`;
+/** Ligne de placement écrite par le recensement (lieu commence ainsi : pas compté par le placement automatique). */
+/** Les papiers déjà photographiés de l'agent (le recenseur ne les reprend pas, 15/12/2026). */
+const PIECES_PRISES = `coalesce((SELECT array_agg(DISTINCT pr.type) FROM piece_recensement pr WHERE pr."agentId" = agent_recense.id), '{}') AS "piecesPrises"`;
+
+const LIEU_RECENSEMENT = 'Recensement · ';
 const EN_CONTROLE = `coalesce(contentieux->>'etat', 'CONFIRME') IN ('EN_COURS', 'CONTROLE')`;
 /** Un texte de la fiche en majuscules, sans accents (pour reconnaître une fonction). */
 const aPlat = (code: string) =>
@@ -570,7 +582,8 @@ export class TerrainService implements OnApplicationBootstrap {
     const r = await this.ds.query<{ id: number; e: string }[]>(
       `SELECT s.id, md5(s.xmin::text || '|' ||
               coalesce((SELECT string_agg(a.id || ':' || a.xmin::text, ',' ORDER BY a.id) FROM agent_recense a
-                         WHERE a."structureId" = s.id AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL), '') || '|' ||
+                         WHERE a."structureId" = s.id AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL
+                           AND NOT ${sqlALaDisposition('a.id', 's.id')}), '') || '|' ||
               coalesce((SELECT string_agg(b.id || ':' || b.xmin::text, ',' ORDER BY b.id) FROM batiment b WHERE b."structureId" = s.id), '') || '|' ||
               coalesce((SELECT string_agg(x.id || ':' || x.xmin::text, ',' ORDER BY x.id) FROM salle x WHERE x."structureId" = s.id), '') || '|' ||
               coalesce((SELECT string_agg(x.id || ':' || x.xmin::text, ',' ORDER BY x.id) FROM classe x WHERE x."structureId" = s.id), '') || '|' ||
@@ -641,13 +654,14 @@ export class TerrainService implements OnApplicationBootstrap {
             donnees: Record<string, unknown>;
             aControler: boolean;
             rang: number;
+            piecesPrises: string[];
           }[]
         >(
           `SELECT id, "structureId", "nomComplet", statut, matricule, (
                   SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(donnees) AS e(k, v) WHERE k = ANY($2)
-                ) AS donnees, ${EN_CONTROLE} AS "aControler", ${CONSTAT_DE_L_AGENT}, ${RANG_DANS_LA_STRUCTURE} AS rang
+                ) AS donnees, ${EN_CONTROLE} AS "aControler", ${CONSTAT_DE_L_AGENT}, ${RANG_DANS_LA_STRUCTURE} AS rang, ${PIECES_PRISES}
              FROM agent_recense
-            WHERE "structureId" = ANY($1) AND ${SUR_LES_TABLETTES} AND retrait IS NULL
+            WHERE "structureId" = ANY($1) AND ${SUR_LES_TABLETTES} AND retrait IS NULL AND ${PAS_A_LA_DISPOSITION}
             ORDER BY rang, "nomComplet"`,
           [ids, codes],
         ),
@@ -1077,10 +1091,16 @@ export class TerrainService implements OnApplicationBootstrap {
         le: string;
         traitePar: string | null;
         traiteLe: string | null;
+        retireVers: string | null;
       }[]
     >(
       `SELECT g.id, g."agentId", a."nomComplet", a.statut, g."structureId", s.nom AS ecole, s."departementId",
-              g.etat, g.observation, g.par, g.le, g."traitePar", g."traiteLe"
+              g.etat, g.observation, g.par, g.le, g."traitePar", g."traiteLe",
+              -- Retiré de sa structure tout de suite (15/12/2026) : où il est, et si c'est encore vrai
+              (SELECT coalesce(nullif(d.sigle, ''), d.nom) FROM placement_fiche pf JOIN structure d ON d.id = pf.apres
+                WHERE pf.lieu = '${LIEU_RECENSEMENT}retrait · signalement ' || g.id AND a."structureId" = pf.apres
+                  AND NOT EXISTS (SELECT 1 FROM placement_fiche px WHERE px.lieu = '${LIEU_RECENSEMENT}retrait annulé · signalement ' || g.id)
+                ORDER BY pf.id DESC LIMIT 1) AS "retireVers"
          FROM signalement_terrain g
          JOIN agent_recense a ON a.id = g."agentId"
          JOIN structure s ON s.id = g."structureId"
@@ -1111,6 +1131,124 @@ export class TerrainService implements OnApplicationBootstrap {
       'SIGNALEMENT_TERRAIN_TRAITE',
       'signalement_terrain',
       String(id),
+    );
+    return { ok: true };
+  }
+
+  /**
+   * « Ne travaille plus ici » ou « inconnu ici » : l'agent quitte la structure tout de suite. Il
+   * passe à la disposition de la DDEPPSA de son département (de la DGRHAS pour l'administration
+   * centrale) ; la ligne de placement garde d'où il vient, pour annuler (15/12/2026).
+   */
+  private async retirerDeLaStructure(
+    u: UtilisateurConnecte,
+    agentId: number,
+    structureId: number,
+    signalementId: number,
+  ) {
+    const [a] = await this.ds.query<
+      {
+        structureId: number | null;
+        departementId: number | null;
+        nom: string;
+      }[]
+    >(
+      `SELECT "structureId", "departementId", "nomComplet" AS nom FROM agent_recense WHERE id = $1`,
+      [agentId],
+    );
+    // (déjà ailleurs : une autre équipe ou le bureau l'a déplacé entre-temps)
+    if (!a || a.structureId !== structureId) return;
+    const [dest] = await this.ds.query<
+      { id: number; regle: string; nom: string }[]
+    >(
+      `SELECT id, type AS regle, coalesce(nullif(sigle, ''), nom) AS nom FROM structure
+        WHERE actif AND ((type = 'DDEPPSA' AND "departementId" = $1) OR type = 'DGRHAS')
+        ORDER BY (type = 'DDEPPSA') DESC, id LIMIT 1`,
+      [a.departementId || null],
+    );
+    if (!dest) return;
+    if (dest.id !== structureId)
+      await this.ds.query(
+        `UPDATE agent_recense SET "structureId" = $2, "modifieLe" = now() WHERE id = $1`,
+        [agentId, dest.id],
+      );
+    await this.ds.query(
+      `INSERT INTO placement_fiche ("agentId", avant, apres, regle, lieu) VALUES ($1, $2, $3, $4, $5)`,
+      [
+        agentId,
+        structureId,
+        dest.id,
+        dest.regle,
+        `${LIEU_RECENSEMENT}retrait · signalement ${signalementId}`,
+      ],
+    );
+    await this.journal.log(
+      u,
+      'RECENSEMENT_RETRAIT_STRUCTURE',
+      'agent_recense',
+      String(agentId),
+      {
+        nom: a.nom,
+        de: structureId,
+        vers: dest.id,
+        resume: `Retiré par le recensement : à la disposition de la ${dest.nom}`,
+        signalement: signalementId,
+      },
+    );
+  }
+
+  /** Le contrôle annule un retrait du recensement : l'agent revient dans sa structure. */
+  async annulerRetrait(u: UtilisateurConnecte, id: number) {
+    const [r] = await this.ds.query<
+      {
+        agentId: number;
+        avant: number;
+        apres: number;
+        structureId: number | null;
+      }[]
+    >(
+      `SELECT pf."agentId", pf.avant, pf.apres, a."structureId" FROM placement_fiche pf
+         JOIN agent_recense a ON a.id = pf."agentId"
+        WHERE pf.lieu = $1 ORDER BY pf.id DESC LIMIT 1`,
+      [`${LIEU_RECENSEMENT}retrait · signalement ${id}`],
+    );
+    if (!r)
+      throw new NotFoundException(
+        'Rien à annuler : ce signalement n’a retiré personne de sa structure.',
+      );
+    const [deja] = await this.ds.query<unknown[]>(
+      `SELECT 1 FROM placement_fiche WHERE lieu = $1 LIMIT 1`,
+      [`${LIEU_RECENSEMENT}retrait annulé · signalement ${id}`],
+    );
+    if (deja) throw new BadRequestException('Ce retrait est déjà annulé.');
+    if (r.structureId !== r.apres)
+      throw new BadRequestException(
+        'L’agent a déjà changé de structure depuis : ouvrez sa fiche pour choisir où il travaille.',
+      );
+    if (r.avant !== r.apres)
+      await this.ds.query(
+        `UPDATE agent_recense SET "structureId" = $2, "modifieLe" = now() WHERE id = $1`,
+        [r.agentId, r.avant],
+      );
+    await this.ds.query(
+      `INSERT INTO placement_fiche ("agentId", avant, apres, regle, lieu) VALUES ($1, $2, $3, 'ANNULATION', $4)`,
+      [
+        r.agentId,
+        r.apres,
+        r.avant,
+        `${LIEU_RECENSEMENT}retrait annulé · signalement ${id}`,
+      ],
+    );
+    await this.ds.query(
+      `UPDATE signalement_terrain SET traite = true, "traitePar" = $2, "traiteLe" = now() WHERE id = $1`,
+      [id, `${u.nom} (retrait annulé)`],
+    );
+    await this.journal.log(
+      u,
+      'RECENSEMENT_RETRAIT_ANNULE',
+      'agent_recense',
+      String(r.agentId),
+      { de: r.apres, vers: r.avant, signalement: id },
     );
     return { ok: true };
   }
@@ -1382,13 +1520,14 @@ export class TerrainService implements OnApplicationBootstrap {
             modifieLe: string;
             aControler: boolean;
             rang: number;
+            piecesPrises: string[];
           }[]
         >(
           `SELECT id, "nomComplet", statut, matricule, (
                   SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(donnees) AS e(k, v) WHERE k = ANY($2)
-                ) AS donnees, "modifieLe", ${EN_CONTROLE} AS "aControler", ${CONSTAT_DE_L_AGENT}, ${RANG_DANS_LA_STRUCTURE} AS rang
+                ) AS donnees, "modifieLe", ${EN_CONTROLE} AS "aControler", ${CONSTAT_DE_L_AGENT}, ${RANG_DANS_LA_STRUCTURE} AS rang, ${PIECES_PRISES}
              FROM agent_recense
-            WHERE "structureId" = $1 AND ${SUR_LES_TABLETTES} AND retrait IS NULL
+            WHERE "structureId" = $1 AND ${SUR_LES_TABLETTES} AND retrait IS NULL AND ${PAS_A_LA_DISPOSITION}
             ORDER BY rang, "nomComplet"`,
           [id, codes],
         ),
@@ -1504,11 +1643,21 @@ export class TerrainService implements OnApplicationBootstrap {
           const ecole = Number(m.ecoleId ?? m.structureId);
           if (!ecole)
             throw new BadRequestException('École du signalement inconnue.');
-          await this.ds.query(
+          const [sig] = await this.ds.query<{ id: number }[]>(
             `INSERT INTO signalement_terrain ("agentId", "structureId", etat, observation, par, "campagneId")
-             VALUES ($1, $2, $3, $4, $5, (SELECT id FROM campagne_recensement WHERE "clotureLe" IS NULL ORDER BY debut DESC, id DESC LIMIT 1))`,
+             VALUES ($1, $2, $3, $4, $5, (SELECT id FROM campagne_recensement WHERE "clotureLe" IS NULL ORDER BY debut DESC, id DESC LIMIT 1))
+             RETURNING id`,
             [Number(m.agentId), ecole, presence, observation, auteurDe(u)],
           );
+          // Ne travaille plus ici, inconnu ici : retiré de la structure tout de suite (15/12/2026 :
+          // « pas obligé d'être validé pour prendre effet ») ; le contrôle peut annuler
+          if (presence === 'PARTI' || presence === 'INCONNU')
+            await this.retirerDeLaStructure(
+              u,
+              Number(m.agentId),
+              ecole,
+              sig.id,
+            );
           if (!donnees || !Object.keys(donnees).length) {
             resultats.push({ cle, ok: true, id: Number(m.agentId) });
             // (gardé : un renvoi ne refait pas le signalement)
@@ -1539,6 +1688,15 @@ export class TerrainService implements OnApplicationBootstrap {
             ...(m.statut ? { statut: m.statut } : {}),
             recensement: true,
           });
+          // Vu sur place alors qu'il n'y était qu'« à la disposition » : il y travaille bien
+          const ici = Number(m.structureId ?? m.ecoleId) || null;
+          if (ici && (m.structureId || presence === 'PRESENT'))
+            await this.ds.query(
+              `INSERT INTO placement_fiche ("agentId", avant, apres, regle, lieu)
+               SELECT a.id, a."structureId", a."structureId", 'RECENSEMENT', $3 FROM agent_recense a
+                WHERE a.id = $1 AND a."structureId" = $2 AND ${sqlALaDisposition('a.id', 'a."structureId"')}`,
+              [Number(m.agentId), ici, `${LIEU_RECENSEMENT}vu sur place`],
+            );
           // Trouvé ici alors qu'une autre équipe l'avait dit « parti » ou « inconnu » ailleurs : réglé
           if (m.structureId)
             await this.ds.query(

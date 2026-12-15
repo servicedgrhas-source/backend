@@ -200,6 +200,17 @@ export class TerrainController {
     return this.service.traiter(u, id);
   }
 
+  /** Annuler le retrait fait par une équipe (l'agent revient dans sa structure). */
+  @Roles(...ROLES_TRAITEMENT)
+  @Post('signalements/:id/annuler-retrait')
+  @HttpCode(200)
+  annulerRetrait(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.service.annulerRetrait(u, id);
+  }
+
   /** Une salle vue sur place. */
   @Post('ecole/:id/salles')
   @HttpCode(200)

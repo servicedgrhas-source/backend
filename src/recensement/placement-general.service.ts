@@ -191,7 +191,7 @@ export class PlacementGeneralService {
       return { etat: 'EN_COURS' as const, depuis: operation.debut, ...compte };
     if (fait) {
       const [{ auto }] = await this.ds.query<{ auto: number }[]>(
-        `SELECT count(*)::int AS auto FROM placement_fiche WHERE "operationId" IS NULL AND le > $1`,
+        `SELECT count(*)::int AS auto FROM placement_fiche WHERE "operationId" IS NULL AND le > $1 AND coalesce(lieu, '') NOT LIKE 'Recensement · %'`,
         [fait.le],
       );
       return {

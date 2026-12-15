@@ -172,6 +172,15 @@ export function typePersonnelDe(f: {
 
 /* ------------------------------ La même règle en SQL ------------------------------ */
 
+/**
+ * « À la disposition » : la DERNIÈRE ligne de placement de la fiche la met dans cette structure
+ * faute de lieu (placement du 30/11, ou retirée de sa structure par le recensement, 15/12/2026).
+ * Une ligne plus récente (vue sur place par une équipe, retrait annulé) lève la mention.
+ */
+export const sqlALaDisposition = (agent: string, structure: string) =>
+  `coalesce((SELECT pd.regle IN ('DDEPPSA', 'DGRHAS') AND pd.apres = ${structure} FROM placement_fiche pd
+    WHERE pd."agentId" = ${agent} ORDER BY pd.le DESC, pd.id DESC LIMIT 1), false)`;
+
 /** Un texte en majuscules sans accents (les mêmes lettres que `aPlat`). « a » désigne agent_recense. */
 const sqlAPlat = (champ: string) =>
   `trim(upper(translate(coalesce(a.donnees->>'${champ}', ''), 'àâäáãçéèêëíìîïñóòôöõúùûüýÿÀÂÄÁÃÇÉÈÊËÍÌÎÏÑÓÒÔÖÕÚÙÛÜÝŸ’\`', 'aaaaaceeeeiiiinooooouuuuyyAAAAACEEEEIIIINOOOOOUUUUYY''''')))`;
@@ -202,8 +211,7 @@ export const SQL_TYPE_PERSONNEL = (() => {
       FROM volontaire vt WHERE vt.id = a."volontaireId" AND vt.statut = 'EN_POSTE') END AS cat
   FROM (SELECT ${sqlAPlat('FONCTION')} AS f, ${sqlAPlat('FONCTION_STRUCTURE')} AS s, ${sqlAPlat('GRADE')} AS g,
     st.type AS st, st.sigle AS sigle,
-    EXISTS (SELECT 1 FROM placement_fiche pf WHERE pf."agentId" = a.id AND pf.apres = a."structureId"
-      AND pf.regle IN ('DDEPPSA', 'DGRHAS')) AS inconnu
+    ${sqlALaDisposition('a.id', 'a."structureId"')} AS inconnu
     FROM (SELECT 1) un LEFT JOIN structure st ON st.id = a."structureId") tp) tq)`;
 })();
 
@@ -212,12 +220,10 @@ export const SQL_TYPE_PERSONNEL = (() => {
  * liste et la fiche disent « À la disposition de la DDEPPSA … » (DG, 15/12/2026). « s » désigne
  * la structure, « a » la fiche.
  */
-export const SQL_NOM_DU_RATTACHEMENT = `CASE WHEN EXISTS (SELECT 1 FROM placement_fiche pd
-    WHERE pd."agentId" = a.id AND pd.apres = s.id AND pd.regle IN ('DDEPPSA', 'DGRHAS'))
+export const SQL_NOM_DU_RATTACHEMENT = `CASE WHEN ${sqlALaDisposition('a.id', 's.id')}
   THEN 'À la disposition de la ' || coalesce(nullif(s.sigle, ''), s.nom) ELSE s.nom END`;
 
 /** Le lieu d'une fiche pour `typePersonnelDe` (même lecture que le SQL). */
 export const SQL_LIEU_DU_TYPE = `SELECT st.type, st.nom, st.sigle,
-  EXISTS (SELECT 1 FROM placement_fiche pf WHERE pf."agentId" = $1 AND pf.apres = st.id
-    AND pf.regle IN ('DDEPPSA', 'DGRHAS')) AS inconnu
+  ${sqlALaDisposition('$1', 'st.id')} AS inconnu
   FROM structure st WHERE st.id = $2`;
