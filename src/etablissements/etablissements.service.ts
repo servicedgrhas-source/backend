@@ -443,6 +443,35 @@ export class EtablissementsService {
     return valeurs;
   }
 
+  /**
+   * Le quartier et l'adresse d'une structure (DG, 14/12/2026), notés sur place par l'équipe du
+   * recensement : écrits tout de suite, comme la position GPS ; vide efface.
+   */
+  async adresser(
+    u: UtilisateurConnecte,
+    id: number,
+    dto: { quartier?: unknown; adresse?: unknown },
+  ) {
+    const s = await this.structure(u, id);
+    const net = (v: unknown, max: number) =>
+      typeof v === 'string'
+        ? v.replace(/\s+/g, ' ').trim().slice(0, max) || null
+        : null;
+    const valeurs = {
+      quartier: net(dto.quartier, 120),
+      adresse: net(dto.adresse, 250),
+    };
+    await this.structures.update(s.id, valeurs);
+    await this.journal.log(
+      u,
+      'STRUCTURE_ADRESSE',
+      'structure',
+      String(s.id),
+      valeurs,
+    );
+    return valeurs;
+  }
+
   /* ------------------------------ Accès ------------------------------ */
 
   /** Structure du périmètre du compte (DGRHAS : toutes ; DDEPPSA : son département ; chef : la sienne). */

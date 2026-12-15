@@ -98,7 +98,9 @@ export class RecenseursService {
 
   private async departements() {
     return this.ds.query<{ id: number; code: string; nom: string }[]>(
-      `SELECT id, code, nom FROM departement ORDER BY ordre`,
+      // (0 : l'administration centrale, ses directions, services et bureaux, sans département)
+      `SELECT id, code, nom FROM (SELECT id, code, nom, ordre FROM departement
+         UNION ALL SELECT 0, 'AC', 'Administration centrale', -1) d ORDER BY ordre`,
     );
   }
 

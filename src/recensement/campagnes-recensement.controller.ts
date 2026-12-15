@@ -35,7 +35,10 @@ function departementVisible(
   demande?: string,
 ): number | undefined {
   if (voitToutLePays(u))
-    return demande ? Number(demande) || undefined : undefined;
+    // (0 : l'administration centrale, sans département)
+    return demande !== undefined && /^\d+$/.test(demande)
+      ? Number(demande)
+      : undefined;
   if (u.departementId) return u.departementId;
   throw new ForbiddenException(
     'Compte sans département : l’administrateur doit indiquer son département (Administration › Utilisateurs).',

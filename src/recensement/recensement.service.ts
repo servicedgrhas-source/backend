@@ -302,10 +302,11 @@ export class RecensementService {
         );
       return { departementId: u.departementId };
     }
-    // Recenseur de la mission de terrain : les écoles des départements de sa mission
+    // Recenseur de la mission de terrain : les structures des départements de sa mission (0 :
+    // l'administration centrale, sans département)
     if (u.role === 'RECENSEUR') {
       const lignes = await this.structures.query<{ id: number }[]>(
-        `SELECT s.id FROM structure s JOIN recenseur r ON s."departementId" = ANY(r.departements)
+        `SELECT s.id FROM structure s JOIN recenseur r ON coalesce(s."departementId", 0) = ANY(r.departements)
           WHERE r."utilisateurId" = $1
          UNION
          SELECT c."structureId" FROM constat_ecole c JOIN recenseur r ON r."utilisateurId" = $1

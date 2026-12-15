@@ -20,6 +20,11 @@ import {
 import { JournalService } from '../core/core.service';
 import { EtablissementsService } from '../etablissements/etablissements.service';
 import { createHash } from 'crypto';
+import type { PlageEnseignant, Structure } from '../entities';
+import {
+  EmploisDuTempsService,
+  PAR_MATIERE,
+} from '../etablissements/emplois-du-temps.service';
 import {
   CAMPAGNE_OUVERTE_SQL,
   ConstatsTerrainService,
@@ -47,6 +52,23 @@ const SELECT_INDEX = `SELECT a.id, a."nomComplet", a.statut, a.matricule, a."str
            FROM agent_recense a LEFT JOIN structure s ON s.id = a."structureId"`;
 const SUR_LES_TABLETTES = `coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE'`;
 const EN_CONTROLE = `coalesce(contentieux->>'etat', 'CONFIRME') IN ('EN_COURS', 'CONTROLE')`;
+/** Un texte de la fiche en majuscules, sans accents (pour reconnaître une fonction). */
+const aPlat = (code: string) =>
+  `upper(translate(coalesce(agent_recense.donnees->>'${code}', ''), 'àâäáéèêëíîïóôöúûüùçÀÂÄÁÉÈÊËÍÎÏÓÔÖÚÛÜÙÇ’''', 'aaaaeeeeiiiooouuuucAAAAEEEEIIIOOOUUUUC  '))`;
+/**
+ * Le rang de l'agent dans sa structure (DG, 14/12/2026 : « commencer par les directeurs, chefs de
+ * service et chefs de bureau ») : 0 le responsable de la structure, 1 un directeur (ou chef
+ * d'établissement, inspecteur), 2 un chef de service, 3 un chef de bureau, 4 les collaborateurs.
+ */
+export const RANG_DANS_LA_STRUCTURE = `(CASE WHEN agent_recense.id = (SELECT "responsableId" FROM structure WHERE id = agent_recense."structureId") THEN 0
+  ELSE (SELECT CASE
+    WHEN r.x ~ 'CHEF(FE)? DE BUREAU' THEN 3
+    WHEN r.x ~ 'CHEF(FE)? DE SERVICE' THEN 2
+    WHEN r.x ~ '(^|[^A-Z])(DIRECTEUR|DIRECTRICE|PROVISEUR|PRINCIPAL|INSPECTEUR|INSPECTRICE|COORDONNATEUR|COORDONNATRICE|CHEF(FE)? D.(ETABLISSEMENT|INSPECTION|ECOLE))' THEN 1
+    ELSE 4 END
+  FROM (SELECT ${aPlat('FONCTION_STRUCTURE')} || ' | ' || ${aPlat('FONCTION')} AS x) r) END)`;
+/** Le département où l'équipe trouve la structure : 0 pour l'administration centrale (sans département). */
+export const ADMINISTRATION_CENTRALE = 0;
 /** Le constat déjà fait pour l'agent, dans son école, pendant le recensement ouvert. */
 const CONSTAT_DE_L_AGENT = `(SELECT jsonb_build_object('presence', k.presence, 'observation', k.observation, 'par', k.par, 'le', k.le)
      FROM constat_agent k WHERE k."agentId" = agent_recense.id AND k."structureId" = agent_recense."structureId"
@@ -98,6 +120,8 @@ export interface ModificationTerrain {
   constateLe?: string | null;
   /** « Ce n'est pas lui » : créer quand même, malgré un agent qui lui ressemble. */
   forcer?: boolean;
+  /** Le temps passé sur l'agent depuis le dernier envoi (secondes, mesuré par la tablette). */
+  dureeSecondes?: number | null;
 }
 
 /** Un agent de la base qui ressemble à celui que l'équipe veut créer. */
@@ -132,7 +156,50 @@ export class TerrainService implements OnApplicationBootstrap {
     private readonly ecoles: EtablissementsService,
     private readonly journal: JournalService,
     private readonly constats: ConstatsTerrainService,
+    private readonly edt: EmploisDuTempsService,
   ) {}
+
+  /**
+   * L'emploi du temps d'une école à remplir sur place, sans réseau (DG, 14/12/2026) : ses jours et
+   * créneaux (ou ceux d'Administration › Paramètres), et les plages déjà notées de ses enseignants.
+   */
+  private edtDe(
+    s: {
+      type: string;
+      cycle: string | null;
+      reglagesEdt?: Structure['reglagesEdt'];
+    },
+    plages: Map<number, PlageEnseignant[]>,
+  ) {
+    if (s.type !== 'ETABLISSEMENT') return null;
+    const r = this.edt.reglages({
+      cycle: s.cycle,
+      reglagesEdt: s.reglagesEdt ?? null,
+    });
+    return {
+      ...r,
+      parMatiere: PAR_MATIERE.includes(s.cycle ?? ''),
+      plages: Object.fromEntries(plages),
+    };
+  }
+
+  /** Les plages déjà notées des enseignants de ces écoles, par école puis par agent. */
+  private async plagesDe(ids: number[]) {
+    const r = await this.ds.query<
+      { agentId: number; structureId: number; plages: PlageEnseignant[] }[]
+    >(
+      `SELECT "agentId", "structureId", plages FROM horaire_agent
+        WHERE "structureId" = ANY($1) AND jsonb_array_length(plages) > 0`,
+      [ids],
+    );
+    const m = new Map<number, Map<number, PlageEnseignant[]>>();
+    for (const x of r) {
+      const g = m.get(x.structureId) ?? new Map<number, PlageEnseignant[]>();
+      g.set(x.agentId, x.plages);
+      m.set(x.structureId, g);
+    }
+    return m;
+  }
 
   private readonly log = new Logger('Terrain');
 
@@ -377,7 +444,9 @@ export class TerrainService implements OnApplicationBootstrap {
       le: new Date().toISOString(),
       // Lignes compactes : [id, nom, école, matricule, naissance, statut]
       lignes: this.index!.lignes.filter(
-        (l) => l.departementId === departementId && permis(l),
+        (l) =>
+          (l.departementId ?? ADMINISTRATION_CENTRALE) === departementId &&
+          permis(l),
       ).map((l) => [
         l.id,
         l.nomComplet,
@@ -508,7 +577,7 @@ export class TerrainService implements OnApplicationBootstrap {
               coalesce((SELECT string_agg(k.id || ':' || k.xmin::text, ',' ORDER BY k.id) FROM constat_agent k WHERE k."structureId" = s.id AND k."campagneId" = ${CAMPAGNE_OUVERTE_SQL}), '') || '|' ||
               coalesce((SELECT max(c.id || ':' || c.xmin::text) FROM constat_ecole c WHERE c."structureId" = s.id AND c."campagneId" = ${CAMPAGNE_OUVERTE_SQL}), '')) AS e
          FROM structure s
-        WHERE s.actif AND s.type = 'ETABLISSEMENT' ${ids ? 'AND s.id = ANY($1)' : ''}`,
+        WHERE s.actif ${ids ? 'AND s.id = ANY($1)' : ''}`,
       ids ? [ids] : [],
     );
     return new Map(r.map((x) => [x.id, x.e]));
@@ -541,6 +610,7 @@ export class TerrainService implements OnApplicationBootstrap {
     ecoles: {
       id: number;
       parentId: number | null;
+      type: string;
       nom: string;
       cycle: string | null;
       localite: string | null;
@@ -550,6 +620,9 @@ export class TerrainService implements OnApplicationBootstrap {
       longitude: number | null;
       precisionGps: number | null;
       localiseLe: string | null;
+      quartier?: string | null;
+      adresse?: string | null;
+      reglagesEdt?: Structure['reglagesEdt'];
     }[],
     nomStruct: Map<number, string>,
   ) {
@@ -566,14 +639,15 @@ export class TerrainService implements OnApplicationBootstrap {
             matricule: string | null;
             donnees: Record<string, unknown>;
             aControler: boolean;
+            rang: number;
           }[]
         >(
           `SELECT id, "structureId", "nomComplet", statut, matricule, (
                   SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(donnees) AS e(k, v) WHERE k = ANY($2)
-                ) AS donnees, ${EN_CONTROLE} AS "aControler", ${CONSTAT_DE_L_AGENT}
+                ) AS donnees, ${EN_CONTROLE} AS "aControler", ${CONSTAT_DE_L_AGENT}, ${RANG_DANS_LA_STRUCTURE} AS rang
              FROM agent_recense
             WHERE "structureId" = ANY($1) AND ${SUR_LES_TABLETTES} AND retrait IS NULL
-            ORDER BY "nomComplet"`,
+            ORDER BY rang, "nomComplet"`,
           [ids, codes],
         ),
         this.ds.query<
@@ -640,18 +714,22 @@ export class TerrainService implements OnApplicationBootstrap {
     const classesParEcole = grouper(classes);
     const nomResp = new Map(responsables.map((x) => [x.id, x.nom]));
     const constatsEcoles = await this.constatsEcoles(ids);
+    const plages = await this.plagesDe(ids);
     const telechargeLe = new Date().toISOString();
     return ecoles.map((s) => ({
       telechargeLe,
       empreinte: empreintes.get(s.id) ?? '',
       ecole: {
         id: s.id,
+        type: s.type,
         nom: s.nom,
         cycle: s.cycle,
         localite: s.localite,
-        departementId: s.departementId,
+        departementId: s.departementId ?? ADMINISTRATION_CENTRALE,
         inspection: s.parentId ? (nomStruct.get(s.parentId) ?? null) : null,
-        posteResponsable: posteResponsable(s as never),
+        quartier: s.quartier ?? null,
+        adresse: s.adresse ?? null,
+        posteResponsable: posteResponsable(s),
         responsable: s.responsableId
           ? (nomResp.get(s.responsableId) ?? null)
           : null,
@@ -666,6 +744,10 @@ export class TerrainService implements OnApplicationBootstrap {
       batiments: batParEcole.get(s.id) ?? [],
       listeSalles: sallesParEcole.get(s.id) ?? [],
       listeClasses: classesParEcole.get(s.id) ?? [],
+      edt: this.edtDe(
+        s,
+        plages.get(s.id) ?? new Map<number, PlageEnseignant[]>(),
+      ),
       agents: parEcole.get(s.id) ?? [],
     }));
   }
@@ -703,15 +785,13 @@ export class TerrainService implements OnApplicationBootstrap {
         localiseLe: string | null;
       }[]
     >(
-      `SELECT * FROM structure WHERE actif AND "departementId" = $1 AND type IN ('ETABLISSEMENT', 'INSPECTION')
+      `SELECT * FROM structure WHERE actif AND coalesce("departementId", 0) = $1
         ORDER BY nom`,
       [departementId],
     );
     const nomStruct = new Map(structures.map((x) => [x.id, x.nom]));
-    const paquets = await this.paquetsDe(
-      structures.filter((s) => s.type === 'ETABLISSEMENT'),
-      nomStruct,
-    );
+    // Toutes les structures (écoles, inspections, DDEPPSA, services, directions… DG, 14/12/2026)
+    const paquets = await this.paquetsDe(structures, nomStruct);
     return {
       telechargeLe: new Date().toISOString(),
       departementId,
@@ -724,7 +804,7 @@ export class TerrainService implements OnApplicationBootstrap {
         nom: s.nom,
         cycle: s.cycle,
         localite: s.localite,
-        departementId: s.departementId,
+        departementId: s.departementId ?? ADMINISTRATION_CENTRALE,
         actif: true,
       })),
       paquets,
@@ -750,12 +830,12 @@ export class TerrainService implements OnApplicationBootstrap {
       }[]
     >(
       `SELECT d.id, d.nom,
-              (SELECT coalesce(array_agg(s.id ORDER BY s.nom), '{}') FROM structure s WHERE s."departementId" = d.id AND s.actif AND s.type = 'ETABLISSEMENT') AS ids,
-              (SELECT count(*)::int FROM structure s WHERE s."departementId" = d.id AND s.actif AND s.type = 'ETABLISSEMENT') AS ecoles,
+              (SELECT coalesce(array_agg(s.id ORDER BY s.nom), '{}') FROM structure s WHERE coalesce(s."departementId", 0) = d.id AND s.actif) AS ids,
+              (SELECT count(*)::int FROM structure s WHERE coalesce(s."departementId", 0) = d.id AND s.actif) AS ecoles,
               (SELECT count(*)::int FROM agent_recense a JOIN structure s ON s.id = a."structureId"
-                WHERE s."departementId" = d.id AND s.actif AND s.type = 'ETABLISSEMENT'
+                WHERE coalesce(s."departementId", 0) = d.id AND s.actif
                   AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL) AS agents
-         FROM departement d ORDER BY d.ordre`,
+         FROM (SELECT id, nom, ordre FROM departement UNION ALL SELECT 0, 'Administration centrale', -1) d ORDER BY d.ordre`,
     );
     const mission =
       u.role === 'RECENSEUR'
@@ -802,6 +882,7 @@ export class TerrainService implements OnApplicationBootstrap {
       {
         id: number;
         parentId: number | null;
+        type: string;
         nom: string;
         cycle: string | null;
         localite: string | null;
@@ -812,10 +893,7 @@ export class TerrainService implements OnApplicationBootstrap {
         precisionGps: number | null;
         localiseLe: string | null;
       }[]
-    >(
-      `SELECT * FROM structure WHERE actif AND type = 'ETABLISSEMENT' AND id = ANY($1)`,
-      [liste],
-    );
+    >(`SELECT * FROM structure WHERE actif AND id = ANY($1)`, [liste]);
     const parents = await this.ds.query<{ id: number; nom: string }[]>(
       `SELECT id, nom FROM structure WHERE id = ANY($1)`,
       [ecoles.map((e) => e.parentId).filter((x) => x !== null)],
@@ -1223,12 +1301,15 @@ export class TerrainService implements OnApplicationBootstrap {
     });
   }
 
-  /** Le paquet d'une école : de quoi travailler sur place, même sans connexion. */
+  /**
+   * Le paquet d'une structure (école, inspection, DDEPPSA, service, direction… DG, 14/12/2026) : de
+   * quoi travailler sur place, même sans connexion.
+   */
   async paquet(u: UtilisateurConnecte, id: number) {
     const s = await this.ecoles.structure(u, id);
-    if (s.type !== 'ETABLISSEMENT')
+    if (!s.actif)
       throw new BadRequestException(
-        'Le recensement sur le terrain se fait école par école.',
+        'Cette structure est fermée : elle ne se recense plus.',
       );
     const champs = this.colonnes();
     const codes = champs.colonnes.map((c) => c.code);
@@ -1295,14 +1376,15 @@ export class TerrainService implements OnApplicationBootstrap {
             donnees: Record<string, unknown>;
             modifieLe: string;
             aControler: boolean;
+            rang: number;
           }[]
         >(
           `SELECT id, "nomComplet", statut, matricule, (
                   SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(donnees) AS e(k, v) WHERE k = ANY($2)
-                ) AS donnees, "modifieLe", ${EN_CONTROLE} AS "aControler", ${CONSTAT_DE_L_AGENT}
+                ) AS donnees, "modifieLe", ${EN_CONTROLE} AS "aControler", ${CONSTAT_DE_L_AGENT}, ${RANG_DANS_LA_STRUCTURE} AS rang
              FROM agent_recense
             WHERE "structureId" = $1 AND ${SUR_LES_TABLETTES} AND retrait IS NULL
-            ORDER BY "nomComplet"`,
+            ORDER BY rang, "nomComplet"`,
           [id, codes],
         ),
       ]);
@@ -1310,11 +1392,14 @@ export class TerrainService implements OnApplicationBootstrap {
       telechargeLe: new Date().toISOString(),
       ecole: {
         id: s.id,
+        type: s.type,
         nom: s.nom,
         cycle: s.cycle,
         localite: s.localite,
-        departementId: s.departementId,
+        departementId: s.departementId ?? ADMINISTRATION_CENTRALE,
         inspection: inspection[0]?.nom ?? null,
+        quartier: s.quartier,
+        adresse: s.adresse,
         posteResponsable: posteResponsable(s),
         responsable: responsable[0]?.nom ?? null,
         latitude: s.latitude,
@@ -1328,6 +1413,11 @@ export class TerrainService implements OnApplicationBootstrap {
       batiments,
       listeSalles: salles,
       listeClasses: classes,
+      edt: this.edtDe(
+        s,
+        (await this.plagesDe([id])).get(id) ??
+          new Map<number, PlageEnseignant[]>(),
+      ),
       ...champs,
       referentiels: await this.referentielsEcole(),
       agents,
@@ -1399,6 +1489,7 @@ export class TerrainService implements OnApplicationBootstrap {
             presence,
             observation,
             m.constateLe,
+            m.dureeSecondes,
           );
         // Présent : « Présence au poste : Oui » ; absent, parti, inconnu : un signalement à traiter
         if (presence === 'PRESENT' && m.agentId)
@@ -1502,6 +1593,8 @@ export class TerrainService implements OnApplicationBootstrap {
               Number(m.structureId),
               'PRESENT',
               null,
+              null,
+              m.dureeSecondes,
             );
           resultats.push({ cle, ok: true, id: r?.id });
         }

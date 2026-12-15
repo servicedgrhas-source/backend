@@ -65,6 +65,10 @@ const nombreOuNull = (v: unknown) => {
   return Number.isFinite(n) ? n : null;
 };
 
+/** Le temps moyen par agent, en minutes (une décimale) ; vide sans mesure. */
+const minutesParAgent = (secondes: number, agents: number) =>
+  agents ? Math.round((secondes / agents / 60) * 10) / 10 : '';
+
 export interface SaisieConstatEcole {
   etat?: string | null;
   nomSurPlace?: string | null;
@@ -134,8 +138,12 @@ export class ConstatsTerrainService {
     presence: string,
     observation: string | null,
     constateLe?: string | null,
+    dureeSecondes?: unknown,
   ) {
     if (!PRESENCES_CONSTAT.includes(presence as never)) return;
+    // Le temps passé sur l'agent depuis le dernier envoi (s'ajoute ; 2 heures au plus d'un coup)
+    const d = Math.round(Number(dureeSecondes));
+    const duree = Number.isFinite(d) && d > 0 ? Math.min(d, 7200) : null;
     // L'heure du constat sur l'appareil (il peut partir des jours après) ; une heure impossible
     // (horloge fausse : dans le futur, ou de plus de 60 jours) : l'heure de l'envoi
     const t = constateLe ? new Date(constateLe).getTime() : NaN;
@@ -146,12 +154,23 @@ export class ConstatsTerrainService {
         ? new Date(t).toISOString()
         : new Date().toISOString();
     await this.ds.query(
-      `INSERT INTO constat_agent ("campagneId", "agentId", "structureId", presence, observation, par, "utilisateurId", le)
-       VALUES (${CAMPAGNE_OUVERTE_SQL}, $1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO constat_agent ("campagneId", "agentId", "structureId", presence, observation, par, "utilisateurId", le, "dureeSecondes")
+       VALUES (${CAMPAGNE_OUVERTE_SQL}, $1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT ("campagneId", "agentId", "structureId")
        DO UPDATE SET presence = EXCLUDED.presence, observation = EXCLUDED.observation,
-                     par = EXCLUDED.par, "utilisateurId" = EXCLUDED."utilisateurId", le = EXCLUDED.le`,
-      [agentId, structureId, presence, observation, auteurDe(u), u.id, le],
+                     par = EXCLUDED.par, "utilisateurId" = EXCLUDED."utilisateurId", le = EXCLUDED.le,
+                     "dureeSecondes" = CASE WHEN EXCLUDED."dureeSecondes" IS NULL THEN constat_agent."dureeSecondes"
+                                            ELSE coalesce(constat_agent."dureeSecondes", 0) + EXCLUDED."dureeSecondes" END`,
+      [
+        agentId,
+        structureId,
+        presence,
+        observation,
+        auteurDe(u),
+        u.id,
+        le,
+        duree,
+      ],
     );
   }
 
@@ -165,8 +184,8 @@ export class ConstatsTerrainService {
     >(`SELECT id, "departementId", type FROM structure WHERE id = $1`, [
       ecoleId,
     ]);
-    if (!e || e.type !== 'ETABLISSEMENT')
-      throw new NotFoundException('École introuvable.');
+    // (toute structure se recense sur le terrain : école, inspection, service… DG, 14/12/2026)
+    if (!e) throw new NotFoundException('Structure introuvable.');
     const correction = await this.lireCorrection(s.correction, ecoleId);
     if (
       !('tous' in p) &&
@@ -678,8 +697,8 @@ export class ConstatsTerrainService {
       }[]
     >(
       `WITH base AS (
-         SELECT a.id, s."departementId" FROM agent_recense a JOIN structure s ON s.id = a."structureId"
-          WHERE s.actif AND s.type = 'ETABLISSEMENT' AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL
+         SELECT a.id, coalesce(s."departementId", 0) AS "departementId" FROM agent_recense a JOIN structure s ON s.id = a."structureId"
+          WHERE s.actif AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL
        ), dernier AS (
          SELECT DISTINCT ON ("agentId") "agentId", presence FROM constat_agent
           WHERE "campagneId" = $1 ORDER BY "agentId", (presence = 'PRESENT') DESC, le DESC
@@ -705,32 +724,45 @@ export class ConstatsTerrainService {
         fermees: number;
       }[]
     >(
-      `SELECT s."departementId", count(*)::int AS ecoles,
+      `SELECT coalesce(s."departementId", 0) AS "departementId", count(*)::int AS ecoles,
               count(*) FILTER (WHERE EXISTS (SELECT 1 FROM constat_agent k WHERE k."structureId" = s.id AND k."campagneId" = $1)
                                   OR EXISTS (SELECT 1 FROM constat_ecole e WHERE e."structureId" = s.id AND e."campagneId" = $1))::int AS visitees,
               count(*) FILTER (WHERE EXISTS (SELECT 1 FROM constat_ecole e WHERE e."structureId" = s.id AND e."campagneId" = $1 AND e."termineeLe" IS NOT NULL))::int AS terminees,
               count(*) FILTER (WHERE EXISTS (SELECT 1 FROM constat_ecole e WHERE e."structureId" = s.id AND e."campagneId" = $1 AND e.etat IN ('FERMEE', 'INTROUVABLE')))::int AS fermees
          FROM structure s
-        WHERE s.actif AND s.type = 'ETABLISSEMENT'
-        GROUP BY s."departementId"`,
+        WHERE s.actif
+        GROUP BY 1`,
       [campagneId],
     );
     const nouveaux = await this.ds.query<
       { departementId: number; n: number }[]
     >(
-      `SELECT "departementId", count(*)::int AS n FROM agent_recense
+      `SELECT coalesce("departementId", 0) AS "departementId", count(*)::int AS n FROM agent_recense
         WHERE "campagneRecensementId" = $1 AND coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND retrait IS NULL
         GROUP BY 1`,
       [campagneId],
     );
     const signalees = await this.ds.query<{ n: number }[]>(
       `SELECT count(*)::int AS n FROM constat_ecole WHERE "campagneId" = $1 AND "structureId" IS NULL
-          ${departementId ? `AND proposition->>'departementId' = $2::text` : ''}`,
-      departementId ? [campagneId, departementId] : [campagneId],
+          ${departementId !== undefined ? `AND proposition->>'departementId' = $2::text` : ''}`,
+      departementId !== undefined ? [campagneId, departementId] : [campagneId],
     );
+    // Le temps passé par agent (mesuré par les tablettes), par département
+    const temps = await this.ds.query<
+      { departementId: number; mesures: number; secondes: number }[]
+    >(
+      `SELECT coalesce(s."departementId", 0) AS "departementId", count(*)::int AS mesures, sum(k."dureeSecondes")::int AS secondes
+         FROM constat_agent k JOIN structure s ON s.id = k."structureId"
+        WHERE k."campagneId" = $1 AND k."dureeSecondes" > 0
+        GROUP BY 1`,
+      [campagneId],
+    );
+    const parT = new Map(temps.map((x) => [x.departementId, x]));
     const deps = await this.ds.query<
       { id: number; nom: string; ordre: number }[]
-    >(`SELECT id, nom, ordre FROM departement ORDER BY ordre, nom`);
+    >(
+      `SELECT id, nom, ordre FROM departement UNION ALL SELECT 0, 'Administration centrale', -1 ORDER BY ordre, nom`,
+    );
     const parA = new Map(agents.map((x) => [x.departementId, x]));
     const parE = new Map(ecoles.map((x) => [x.departementId, x]));
     const parN = new Map(nouveaux.map((x) => [x.departementId, x.n]));
@@ -772,12 +804,15 @@ export class ConstatsTerrainService {
           aussi: a.aussi,
           nonVus: a.agents - a.vus,
           nouveaux: parN.get(d.id) ?? 0,
+          // (secondes ; les agents dont la tablette a mesuré le temps)
+          tempsMesures: parT.get(d.id)?.mesures ?? 0,
+          tempsTotal: parT.get(d.id)?.secondes ?? 0,
         };
       })
       .filter(
         (l) =>
           (l.ecoles || l.agents || l.nouveaux) &&
-          (!departementId || l.departementId === departementId),
+          (departementId === undefined || l.departementId === departementId),
       );
     const somme = (k: keyof (typeof lignes)[number]) =>
       lignes.reduce((n, l) => n + (typeof l[k] === 'number' ? l[k] : 0), 0);
@@ -800,6 +835,8 @@ export class ConstatsTerrainService {
         aussi: somme('aussi'),
         nonVus: somme('nonVus'),
         nouveaux: somme('nouveaux'),
+        tempsMesures: somme('tempsMesures'),
+        tempsTotal: somme('tempsTotal'),
         ecolesSignalees: signalees[0]?.n ?? 0,
       },
     };
@@ -811,10 +848,12 @@ export class ConstatsTerrainService {
    */
   async bilanExcel(campagneId: number, departementId?: number) {
     const b = await this.bilan(campagneId, departementId);
-    const filtreDep = departementId ? 'AND s."departementId" = $2' : '';
-    const params: unknown[] = departementId
-      ? [campagneId, departementId]
-      : [campagneId];
+    const filtreDep =
+      departementId !== undefined
+        ? 'AND coalesce(s."departementId", 0) = $2'
+        : '';
+    const params: unknown[] =
+      departementId !== undefined ? [campagneId, departementId] : [campagneId];
     const nonVus = await this.ds.query<
       {
         departement: string;
@@ -826,14 +865,14 @@ export class ConstatsTerrainService {
         matricule: string | null;
       }[]
     >(
-      `SELECT d.nom AS departement, i.nom AS inspection, s.nom AS ecole, a."numeroFiche", a."nomComplet", a.statut, a.matricule
+      `SELECT coalesce(d.nom, 'Administration centrale') AS departement, i.nom AS inspection, s.nom AS ecole, a."numeroFiche", a."nomComplet", a.statut, a.matricule
          FROM agent_recense a
          JOIN structure s ON s.id = a."structureId"
          LEFT JOIN structure i ON i.id = s."parentId"
          LEFT JOIN departement d ON d.id = s."departementId"
-        WHERE s.actif AND s.type = 'ETABLISSEMENT' AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL ${filtreDep}
+        WHERE s.actif AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL ${filtreDep}
           AND NOT EXISTS (SELECT 1 FROM constat_agent k WHERE k."agentId" = a.id AND k."campagneId" = $1)
-        ORDER BY d.ordre, s.nom, a."nomComplet"`,
+        ORDER BY d.ordre NULLS FIRST, s.nom, a."nomComplet"`,
       params,
     );
     const constats = await this.ds.query<
@@ -850,7 +889,7 @@ export class ConstatsTerrainService {
         distance: number | null;
       }[]
     >(
-      `SELECT d.nom AS departement, s.nom AS ecole, a."nomComplet", a."numeroFiche", a.matricule,
+      `SELECT coalesce(d.nom, 'Administration centrale') AS departement, s.nom AS ecole, a."nomComplet", a."numeroFiche", a.matricule,
               k.presence, k.observation, k.par, k.le,
               CASE WHEN s.latitude IS NOT NULL AND p.latitude IS NOT NULL THEN round((6371 * 2 * asin(sqrt(
                 power(sin(radians(p.latitude - s.latitude) / 2), 2) +
@@ -866,7 +905,7 @@ export class ConstatsTerrainService {
             ORDER BY abs(extract(epoch FROM x.le - k.le)) LIMIT 1
          ) p ON true
         WHERE k."campagneId" = $1 ${filtreDep}
-        ORDER BY d.ordre, s.nom, a."nomComplet"`,
+        ORDER BY d.ordre NULLS FIRST, s.nom, a."nomComplet"`,
       params,
     );
     const wb = new ExcelJS.Workbook();
@@ -875,9 +914,8 @@ export class ConstatsTerrainService {
       colonnes: { titre: string; cle: string; largeur: number }[],
       lignes: Record<string, unknown>[],
     ) => {
-      const f = wb.addWorksheet(nom, {
-        views: [{ state: 'frozen', ySplit: 1 }],
-      });
+      // (jamais de volets figés dans un Excel exporté)
+      const f = wb.addWorksheet(nom);
       f.columns = colonnes.map((c) => ({
         header: c.titre,
         key: c.cle,
@@ -895,14 +933,19 @@ export class ConstatsTerrainService {
         to: { row: 1, column: colonnes.length },
       };
     };
-    const lignesBilan = departementId
-      ? b.lignes.filter((l) => l.departementId === departementId)
-      : [...b.lignes, { departement: 'TOTAL', ...b.total }];
+    const lignesBilan =
+      departementId !== undefined
+        ? b.lignes.filter((l) => l.departementId === departementId)
+        : [...b.lignes, { departement: 'TOTAL', ...b.total }];
     feuille(
       'Synthèse',
       [
         { titre: 'Département', cle: 'departement', largeur: 22 },
-        { titre: 'Écoles', cle: 'ecoles', largeur: 9 },
+        {
+          titre: 'Structures (écoles et services)',
+          cle: 'ecoles',
+          largeur: 12,
+        },
         { titre: 'Visitées', cle: 'visitees', largeur: 9 },
         { titre: 'Terminées', cle: 'terminees', largeur: 10 },
         { titre: 'Fermées ou introuvables', cle: 'fermees', largeur: 12 },
@@ -916,15 +959,23 @@ export class ConstatsTerrainService {
         { titre: 'Doublons', cle: 'doublons', largeur: 9 },
         { titre: 'Non vus', cle: 'nonVus', largeur: 9 },
         { titre: 'Agents ajoutés', cle: 'nouveaux', largeur: 9 },
+        {
+          titre: 'Temps moyen par agent (min)',
+          cle: 'tempsMoyen',
+          largeur: 12,
+        },
       ],
-      lignesBilan,
+      lignesBilan.map((l) => ({
+        ...l,
+        tempsMoyen: minutesParAgent(l.tempsTotal, l.tempsMesures),
+      })),
     );
     feuille(
       'Non vus',
       [
         { titre: 'Département', cle: 'departement', largeur: 18 },
-        { titre: 'Inspection', cle: 'inspection', largeur: 24 },
-        { titre: 'École', cle: 'ecole', largeur: 32 },
+        { titre: 'Rattachée à', cle: 'inspection', largeur: 24 },
+        { titre: 'Structure', cle: 'ecole', largeur: 32 },
         { titre: 'N° fiche', cle: 'numeroFiche', largeur: 12 },
         { titre: 'Noms et prénoms', cle: 'nomComplet', largeur: 34 },
         { titre: 'Statut', cle: 'statut', largeur: 16 },
@@ -939,7 +990,7 @@ export class ConstatsTerrainService {
       'Constats',
       [
         { titre: 'Département', cle: 'departement', largeur: 18 },
-        { titre: 'École', cle: 'ecole', largeur: 32 },
+        { titre: 'Structure', cle: 'ecole', largeur: 32 },
         { titre: 'N° fiche', cle: 'numeroFiche', largeur: 12 },
         { titre: 'Noms et prénoms', cle: 'nomComplet', largeur: 34 },
         { titre: 'Matricule', cle: 'matricule', largeur: 14 },
@@ -948,7 +999,7 @@ export class ConstatsTerrainService {
         { titre: 'Par', cle: 'par', largeur: 30 },
         { titre: 'Le', cle: 'le', largeur: 12 },
         {
-          titre: 'Recenseur à (km) de l’école',
+          titre: 'Recenseur à (km) de la structure',
           cle: 'distance',
           largeur: 14,
         },
@@ -959,7 +1010,7 @@ export class ConstatsTerrainService {
         // Constat fait à plus de 3 km de l'école (position du recenseur à ce moment) : à vérifier
         loin:
           x.distance !== null && x.distance > 3
-            ? 'Constat fait loin de l’école'
+            ? 'Constat fait loin de la structure'
             : '',
         presence: LIBELLES_PRESENCE[x.presence] ?? x.presence,
         le: new Date(x.le).toLocaleDateString('fr-FR', {
@@ -967,8 +1018,63 @@ export class ConstatsTerrainService {
         }),
       })),
     );
+    // Le temps passé (DG, 14/12/2026) : par recenseur, puis par structure
+    const tempsPar = await this.ds.query<
+      {
+        par: string | null;
+        structures: number;
+        agents: number;
+        secondes: number;
+      }[]
+    >(
+      `SELECT k.par, count(DISTINCT k."structureId")::int AS structures, count(*)::int AS agents, sum(k."dureeSecondes")::int AS secondes
+         FROM constat_agent k JOIN structure s ON s.id = k."structureId"
+        WHERE k."campagneId" = $1 AND k."dureeSecondes" > 0 ${filtreDep}
+        GROUP BY k.par ORDER BY k.par`,
+      params,
+    );
+    const tempsStructures = await this.ds.query<
+      { departement: string; ecole: string; agents: number; secondes: number }[]
+    >(
+      `SELECT coalesce(d.nom, 'Administration centrale') AS departement, s.nom AS ecole, count(*)::int AS agents, sum(k."dureeSecondes")::int AS secondes
+         FROM constat_agent k JOIN structure s ON s.id = k."structureId"
+         LEFT JOIN departement d ON d.id = s."departementId"
+        WHERE k."campagneId" = $1 AND k."dureeSecondes" > 0 ${filtreDep}
+        GROUP BY d.ordre, d.nom, s.id, s.nom ORDER BY d.ordre NULLS FIRST, s.nom`,
+      params,
+    );
+    feuille(
+      'Temps par recenseur',
+      [
+        { titre: 'Recenseur', cle: 'par', largeur: 34 },
+        { titre: 'Structures', cle: 'structures', largeur: 11 },
+        { titre: 'Agents mesurés', cle: 'agents', largeur: 11 },
+        { titre: 'Temps total (h)', cle: 'heures', largeur: 11 },
+        { titre: 'Temps moyen par agent (min)', cle: 'moyen', largeur: 13 },
+      ],
+      tempsPar.map((x) => ({
+        ...x,
+        heures: Math.round((x.secondes / 3600) * 10) / 10,
+        moyen: minutesParAgent(x.secondes, x.agents),
+      })),
+    );
+    feuille(
+      'Temps par structure',
+      [
+        { titre: 'Département', cle: 'departement', largeur: 20 },
+        { titre: 'Structure', cle: 'ecole', largeur: 34 },
+        { titre: 'Agents mesurés', cle: 'agents', largeur: 11 },
+        { titre: 'Temps total (h)', cle: 'heures', largeur: 11 },
+        { titre: 'Temps moyen par agent (min)', cle: 'moyen', largeur: 13 },
+      ],
+      tempsStructures.map((x) => ({
+        ...x,
+        heures: Math.round((x.secondes / 3600) * 10) / 10,
+        moyen: minutesParAgent(x.secondes, x.agents),
+      })),
+    );
     return {
-      nom: `Bilan ${b.campagne.nom}${departementId ? ` - ${b.lignes.find((l) => l.departementId === departementId)?.departement ?? ''}` : ''}.xlsx`,
+      nom: `Bilan ${b.campagne.nom}${departementId !== undefined ? ` - ${b.lignes.find((l) => l.departementId === departementId)?.departement ?? ''}` : ''}.xlsx`,
       contenu: Buffer.from(await wb.xlsx.writeBuffer()),
     };
   }

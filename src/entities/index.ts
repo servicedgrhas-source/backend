@@ -1032,6 +1032,12 @@ export class Structure {
    */
   @Column({ type: 'varchar', nullable: true }) typeLocalite: string | null;
   @Column({ type: 'varchar', nullable: true }) localite: string | null;
+  /**
+   * Où la trouver (DG, 14/12/2026) : le quartier (ou le village) et l'adresse (rue, numéro, repère),
+   * notés sur place par le recensement ou dans l'organigramme.
+   */
+  @Column({ type: 'varchar', nullable: true }) quartier: string | null;
+  @Column({ type: 'varchar', nullable: true }) adresse: string | null;
   /** Zone du répertoire officiel des établissements (URBAINE ou RURALE). */
   @Column({ type: 'varchar', nullable: true }) zone: string | null;
   /**
@@ -1970,6 +1976,8 @@ export class ConstatAgent {
   @Column({ type: 'varchar', nullable: true }) par: string | null;
   @Column({ type: 'uuid', nullable: true }) utilisateurId: string | null;
   @Column({ type: 'timestamptz', default: () => 'now()' }) le: Date;
+  /** Le temps passé sur l'agent par l'équipe (secondes, mesuré par la tablette ; DG, 14/12/2026). */
+  @Column({ type: 'int', nullable: true }) dureeSecondes: number | null;
 }
 
 /**

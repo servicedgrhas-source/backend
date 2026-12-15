@@ -168,6 +168,8 @@ export class EtablissementsController {
   }
 
   /** Matière enseignée par un enseignant de l'école (rubrique « Spécialité » de sa fiche). */
+  // (aussi le recensement sur le terrain : horaires et plages notés sur place, DG 14/12/2026)
+  @Roles(...ROLES_TRAITEMENT, 'DDEPPSA', 'STRUCTURE', 'RECENSEUR')
   @Put(':id/emploi-du-temps/reglages')
   reglagesEdt(
     @Utilisateur() u: UtilisateurConnecte,
@@ -184,6 +186,8 @@ export class EtablissementsController {
   }
 
   /** Plages horaires d'un enseignant (son emploi du temps, créneau par créneau) : l'emploi du temps est regénéré. */
+  // (aussi le recensement sur le terrain : horaires et plages notés sur place, DG 14/12/2026)
+  @Roles(...ROLES_TRAITEMENT, 'DDEPPSA', 'STRUCTURE', 'RECENSEUR')
   @Put(':id/emploi-du-temps/enseignants/:agent/plages')
   plagesEnseignant(
     @Utilisateur() u: UtilisateurConnecte,
@@ -253,6 +257,17 @@ export class EtablissementsController {
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.service.retirerPhoto(u, id);
+  }
+
+  /** Quartier et adresse de la structure (mission de terrain) ; vide efface. */
+  @Roles(...ROLES_TRAITEMENT, 'DDEPPSA', 'STRUCTURE', 'RECENSEUR')
+  @Put(':id/adresse')
+  adresser(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: { quartier?: unknown; adresse?: unknown },
+  ) {
+    return this.service.adresser(u, id, dto ?? {});
   }
 
   /** Position GPS de l'école (mission de terrain) ; null / null l'efface. */

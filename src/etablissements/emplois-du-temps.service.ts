@@ -22,7 +22,7 @@ import {
 import { EtablissementsService } from './etablissements.service';
 
 /** Cycles qui ont un emploi du temps par matière (au primaire, un maître par classe). */
-const PAR_MATIERE = ['COLLEGE', 'LYCEE'];
+export const PAR_MATIERE = ['COLLEGE', 'LYCEE'];
 const NOMS_JOURS_EDT = [
   '',
   'Lundi',
@@ -53,7 +53,7 @@ export class EmploisDuTempsService {
   ) {}
 
   /** Réglages de l'école s'il y en a (DG, 28/10/2026), sinon ceux d'Administration › Paramètres. */
-  private reglages(s: Pick<Structure, 'cycle' | 'reglagesEdt'>) {
+  reglages(s: Pick<Structure, 'cycle' | 'reglagesEdt'>) {
     const propres = s.reglagesEdt ?? {};
     const jours = (
       propres.jours?.length

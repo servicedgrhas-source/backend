@@ -370,6 +370,8 @@ export class CircuitService implements OnModuleInit {
       cycle: s.cycle,
       typeLocalite: s.typeLocalite,
       localite: s.localite,
+      quartier: s.quartier,
+      adresse: s.adresse,
       actif: s.actif,
       responsableInterim: s.responsableInterim,
       niveau: TYPES_STRUCTURE[s.type]?.niveau ?? null,
@@ -785,6 +787,8 @@ export class CircuitService implements OnModuleInit {
       cycle?: string | null;
       typeLocalite?: string | null;
       localite?: string | null;
+      quartier?: string | null;
+      adresse?: string | null;
       actif?: boolean;
     },
   ) {
@@ -825,6 +829,13 @@ export class CircuitService implements OnModuleInit {
         ? dto.typeLocalite!
         : null,
       localite: dto.localite?.replace(/\s+/g, ' ').trim() || null,
+      // (absents de la demande : on garde ce qu'a noté le recensement)
+      ...(dto.quartier !== undefined
+        ? { quartier: dto.quartier?.replace(/\s+/g, ' ').trim() || null }
+        : {}),
+      ...(dto.adresse !== undefined
+        ? { adresse: dto.adresse?.replace(/\s+/g, ' ').trim() || null }
+        : {}),
       actif: dto.actif ?? true,
     };
     // Une école dépend de l'inspection de son cycle : un CEG d'une ICEG, pas d'une IEPA (DG, 14/12/2026).

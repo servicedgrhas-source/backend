@@ -51,6 +51,8 @@ class StructureDto {
   @IsOptional() @IsString() cycle?: string | null;
   @IsOptional() @IsString() typeLocalite?: string | null;
   @IsOptional() @IsString() @MaxLength(120) localite?: string | null;
+  @IsOptional() @IsString() @MaxLength(120) quartier?: string | null;
+  @IsOptional() @IsString() @MaxLength(250) adresse?: string | null;
   @IsOptional() @IsBoolean() actif?: boolean;
 }
 

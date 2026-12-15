@@ -270,7 +270,7 @@ export class AuthGuard implements CanActivate {
       !/^\/api\/recensement\/terrain\/(mission\/efface|envoyer|ecole\/\d+\/(batiments|salles|classes|constat)|ecoles-signalees)$/.test(
         adresse,
       ) &&
-      !/^\/api\/etablissements\/\d+\/(batiments\/\d+\/)?localisation$/.test(
+      !/^\/api\/etablissements\/\d+\/((batiments\/\d+\/)?localisation|adresse|emploi-du-temps\/(reglages|enseignants\/\d+\/plages))$/.test(
         adresse,
       ) &&
       (await this.sessions.effacementDemande(req.user.id))
