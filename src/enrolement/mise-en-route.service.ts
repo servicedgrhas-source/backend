@@ -13,7 +13,13 @@ import { IndexNoms } from '../common/index-noms';
 import { montantArrete } from '../common/lettres';
 import { codeDepartement } from '../common/referentiels';
 import { motsDuNom } from '../common/ressemblance';
-import { enTexte, lireDate, nettoyer, normaliser } from '../common/texte';
+import {
+  enTexte,
+  lireDate,
+  nettoyer,
+  nettoyerEtablissement,
+  normaliser,
+} from '../common/texte';
 import { JournalService, ParametresService } from '../core/core.service';
 import {
   Departement,
@@ -501,7 +507,7 @@ export class MiseEnRouteService {
           null,
         specialite: nettoyer(this.valeur(l, ['SPECIALITE'])),
         departementId: depId(this.valeur(l, ['DEPAR'])),
-        etablissement: nettoyer(this.valeur(l, ['ETABLISSEMENT'])),
+        etablissement: nettoyerEtablissement(this.valeur(l, ['ETABLISSEMENT'])),
         telephone: nettoyer(this.valeur(l, ['TELEPHONE', 'TEL'])),
         ...m,
         observation: v ? null : 'Pas retrouvé(e) dans le registre',

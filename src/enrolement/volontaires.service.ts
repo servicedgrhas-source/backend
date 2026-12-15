@@ -20,6 +20,7 @@ import {
   enTexte,
   lireDate,
   nettoyer,
+  nettoyerEtablissement,
   normaliser,
 } from '../common/texte';
 import { JournalService } from '../core/core.service';
@@ -1441,7 +1442,7 @@ export class VolontairesService implements OnModuleInit {
         categorie: this.config.categorieDepuisTexte(cycleBrut)?.code ?? null,
         depBrut,
         departementId: depId(depBrut),
-        etablissement: nettoyer(this.valeur(l, ['ETABLISSEMENT'])),
+        etablissement: nettoyerEtablissement(this.valeur(l, ['ETABLISSEMENT'])),
         telephone: nettoyer(this.valeur(l, ['TELEPHONE', 'TEL'])),
         vague: vagueNormalisee(this.valeur(l, ['VAGUE', 'PROMOTION'])),
         montant: Number(this.valeur(l, ['MONTANT'])) || 0,
@@ -2808,7 +2809,9 @@ export class VolontairesService implements OnModuleInit {
             departement:
               nettoyer(this.valeur(l, ['DEPART', 'DPART'])) ??
               (depsFeuille.length === 1 ? depsFeuille[0].nom : null),
-            etablissement: nettoyer(this.valeur(l, ['ETABLISSEMENT'])),
+            etablissement: nettoyerEtablissement(
+              this.valeur(l, ['ETABLISSEMENT']),
+            ),
           });
       return personnes.map((l) => {
         const nom = nomDe(f, l)!;
@@ -3858,7 +3861,7 @@ export class VolontairesService implements OnModuleInit {
         departementId,
         departementBrut: depBrut,
         etablissement:
-          nettoyer(this.valeur(l, ['ETABLISSEMENT'])) ??
+          nettoyerEtablissement(this.valeur(l, ['ETABLISSEMENT'])) ??
           (o.type === 'NOTE'
             ? (nettoyer(l._etab) ??
               nettoyer(
@@ -4045,7 +4048,7 @@ export class VolontairesService implements OnModuleInit {
     },
   ): Partial<Volontaire> {
     const sexe = normaliser(enTexte(this.valeur(l, ['SEXE', 'GENRE'])));
-    const etab = nettoyer(this.valeur(l, ['ETABLISSEMENT']));
+    const etab = nettoyerEtablissement(this.valeur(l, ['ETABLISSEMENT']));
     const specialite = nettoyer(this.valeur(l, ['SPECIALITE']));
     const cat = categorieCommunautaire(
       this.config,
@@ -4074,7 +4077,8 @@ export class VolontairesService implements OnModuleInit {
       categorie: cat?.code ?? null,
       departementId: x.departementId,
       departementBrut: x.departementId ? x.depBrut : null,
-      etablissement: etab ?? nettoyer(this.valeur(l, ['LIEUDESERVICE'])),
+      etablissement:
+        etab ?? nettoyerEtablissement(this.valeur(l, ['LIEUDESERVICE'])),
       circonscription: nettoyer(this.valeur(l, ['CIRCONSCRIPTION', 'CIRCONS'])),
       datePriseService: lireDate(
         this.valeur(l, [

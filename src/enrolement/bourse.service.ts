@@ -2571,6 +2571,51 @@ export class BourseService {
     'Observation',
   ];
 
+  /**
+   * Le « modèle de Brazzaville » (DG, 15/12/2026, fichiers d'août 2026) pour les feuilles des
+   * départements : triées par cycle puis par nom, le cycle numéroté (« 1-Préscolaire »…), sans
+   * Observation (ni Vague pour les communautaires), lignes serrées, date laissée à écrire à la main.
+   */
+  static readonly ORDRE_CYCLES: Record<
+    'VOLONTAIRE' | 'COMMUNAUTAIRE',
+    { cle: RegExp; libelle: string }[]
+  > = {
+    VOLONTAIRE: [
+      { cle: /^prescolaire/, libelle: 'Préscolaire' },
+      { cle: /^primaire/, libelle: 'Primaire' },
+      { cle: /^college/, libelle: 'Collège' },
+      { cle: /^lycee/, libelle: 'Lycée' },
+      { cle: /beaux.arts|dema/, libelle: 'Collège (Beaux-Arts)' },
+      { cle: /administration/, libelle: 'Administration scolaire' },
+    ],
+    COMMUNAUTAIRE: [
+      { cle: /^prescolaire/, libelle: 'Préscolaire' },
+      { cle: /^primaire/, libelle: 'Primaire' },
+      { cle: /^college/, libelle: 'Collège' },
+      { cle: /^lycee/, libelle: 'Lycée' },
+      { cle: /^alpha/, libelle: 'Alpha-Resco-ORA' },
+      { cle: /^post.alpha/, libelle: 'Post-Alpha' },
+      { cle: /administration/, libelle: 'Administration scolaire' },
+    ],
+  };
+
+  /** Le rang et le libellé numéroté d'un cycle sur une feuille de département (« 3-Collège »). */
+  static cycleNumerote(population: string, cycle: string) {
+    const ordre =
+      BourseService.ORDRE_CYCLES[
+        population === 'COMMUNAUTAIRE' ? 'COMMUNAUTAIRE' : 'VOLONTAIRE'
+      ];
+    const n = cycle
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+    const i = ordre.findIndex((x) => x.cle.test(n));
+    return i < 0
+      ? { rang: ordre.length + 1, libelle: cycle }
+      : { rang: i + 1, libelle: `${i + 1}-${ordre[i].libelle}` };
+  }
+
   /** État de paiement en Word (paysage ou portrait, au choix) : chaque liste sur ses pages, signée. */
   async word(
     id: number,
@@ -3408,6 +3453,15 @@ export class BourseService {
       // La liste générale en portrait sur la largeur (comme le DG l'a réglée), les départements
       // en paysage ; chaque feuille s'imprime telle quelle depuis Excel (DG, 13/11/2026)
       const principale = s === feuilles[0];
+      // Les feuilles des départements au modèle de Brazzaville (DG, 15/12/2026)
+      const modele = !principale;
+      const colonnes = !modele
+        ? BourseService.COLONNES_PAIEMENT
+        : BourseService.COLONNES_PAIEMENT.filter(
+            (x) => x !== 'Observation' && !(communautaires && x === 'Vague'),
+          );
+      const nbF = colonnes.length;
+      const iMontant = colonnes.indexOf('Montant (FCFA)') + 1;
       const LIGNE_TITRES = 14;
       const ws = wb.addWorksheet(
         nom.slice(0, 31).replace(/[\\/?*[\]:]/g, ' '),
@@ -3428,14 +3482,23 @@ export class BourseService {
                   header: 0.3,
                   footer: 0.3,
                 }
-              : {
-                  left: 0.7,
-                  right: 0.7,
-                  top: 0.75,
-                  bottom: 0.75,
-                  header: 0.3,
-                  footer: 0.3,
-                },
+              : communautaires
+                ? {
+                    left: 0.366,
+                    right: 0.12333333333333334,
+                    top: 0.495,
+                    bottom: 0.435,
+                    header: 0.3,
+                    footer: 0.3,
+                  }
+                : {
+                    left: 0.3625,
+                    right: 0.13,
+                    top: 0.3895,
+                    bottom: 0.4715,
+                    header: 0.3,
+                    footer: 0.31433333333333335,
+                  },
           },
         },
       );
@@ -3459,8 +3522,8 @@ export class BourseService {
         };
       };
       const g12 = { size: 12, bold: true };
-      const [g1, g2] = [1, 5];
-      const [d1, d2] = [9, nbCol];
+      const [g1, g2] = [1, modele ? 3 : 5];
+      const [d1, d2] = modele ? [nbF - 1, nbF] : [9, nbCol];
       ecrire(1, g1, g2, "MINISTERE DE L'ENSEIGNEMENT PRESCOLAIRE,", g12);
       ecrire(1, d1, d2, 'REPUBLIQUE DU CONGO', g12);
       ecrire(2, g1, g2, "PRIMAIRE, SECONDAIRE ET DE L'ALPHABETISATION", g12);
@@ -3472,8 +3535,16 @@ export class BourseService {
       ecrire(6, g1, g2, 'DIRECTION GENERALE DES RESSOURCES HUMAINES', g12);
       ecrire(7, g1, g2, "ET DE L'ADMINISTRATION SCOLAIRE", g12);
       ecrire(8, g1, g2, '-----------', g12);
-      ecrire(10, 1, nbCol, ep.titre, { size: 14, bold: true });
-      ecrire(12, 1, nbCol, `${ep.sousTitre} — ${s.titre}`, g12);
+      // La bourse : titres plus grands et « …AOÛT 2026/DÉPARTEMENT : BOUENZA » (modèle du DG)
+      const grand = modele && !communautaires;
+      ecrire(10, 1, nbF, ep.titre, { size: grand ? 16 : 14, bold: true });
+      ecrire(
+        12,
+        1,
+        nbF,
+        `${ep.sousTitre}${grand ? '/' : ' — '}${s.titre}`,
+        grand ? { size: 14, bold: true } : g12,
+      );
       for (const [l, h] of [
         [1, 15.75],
         [2, 15.75],
@@ -3491,7 +3562,7 @@ export class BourseService {
       ])
         ws.getRow(l).height = h;
       const en = ws.getRow(LIGNE_TITRES);
-      en.values = BourseService.COLONNES_PAIEMENT;
+      en.values = colonnes;
       en.height = 29;
       en.font = { bold: true };
       en.eachCell((cell) => {
@@ -3507,52 +3578,119 @@ export class BourseService {
           wrapText: true,
         };
       });
-      s.lignes.forEach((l, i) => {
-        const r = ws.addRow([
-          i + 1,
-          l.nomComplet,
-          l.cycle,
-          l.departement,
-          l.etablissement,
-          l.vague,
-          l.montant,
-          '',
-          '',
-          l.telephone,
-          l.observation,
-        ]);
-        // De la hauteur pour signer
-        r.height = 24;
+      // Modèle de Brazzaville : par cycle (dans l'ordre numéroté) puis par nom
+      const lignesFeuille = !modele
+        ? s.lignes.map((l) => ({ ...l, rang: 0 }))
+        : s.lignes
+            .map((l) => {
+              const c = BourseService.cycleNumerote(
+                ep.etat.population,
+                l.cycle,
+              );
+              return { ...l, cycle: c.libelle, rang: c.rang };
+            })
+            .sort(
+              (a, b) =>
+                a.rang - b.rang ||
+                a.nomComplet.localeCompare(b.nomComplet, 'fr'),
+            );
+      const centrees = new Set(
+        modele
+          ? communautaires
+            ? ['N°']
+            : ['N°', 'Départ.', 'Vague', 'Téléphone']
+          : [],
+      );
+      lignesFeuille.forEach((l, i) => {
+        const valeurs: Record<string, string | number> = {
+          'N°': i + 1,
+          'Nom et prénoms': l.nomComplet,
+          Cycle: l.cycle,
+          'Départ.': l.departement,
+          Établissement: l.etablissement,
+          Vague: l.vague,
+          'Montant (FCFA)': l.montant,
+          'N° CNI': '',
+          Émargement: '',
+          Téléphone: l.telephone,
+          Observation: l.observation,
+        };
+        const r = ws.addRow(colonnes.map((x) => valeurs[x]));
+        // De la hauteur pour signer ; le modèle de Brazzaville : des lignes serrées
+        r.height = modele ? 14.1 : 24;
         r.alignment = { vertical: 'middle', wrapText: true };
         r.eachCell({ includeEmpty: true }, (cell) => (cell.border = bord));
-        r.getCell(7).numFmt = fmt;
+        r.getCell(iMontant).numFmt = fmt;
+        colonnes.forEach((x, k) => {
+          if (centrees.has(x))
+            r.getCell(k + 1).alignment = {
+              vertical: 'middle',
+              horizontal: 'center',
+              wrapText: true,
+            };
+        });
+        if (modele && communautaires)
+          r.getCell(colonnes.indexOf('Cycle') + 1).font = { size: 10 };
       });
-      const tot = ws.addRow(['', 'TOTAL', '', '', '', '', s.total]);
+      const tot = ws.addRow(
+        colonnes.map((x) =>
+          x === 'Nom et prénoms'
+            ? 'TOTAL'
+            : x === 'Montant (FCFA)'
+              ? s.total
+              : '',
+        ),
+      );
       tot.font = { bold: true };
-      tot.getCell(7).numFmt = fmt;
-      for (let k = 1; k <= nbCol; k++) tot.getCell(k).border = bord;
+      tot.getCell(iMontant).numFmt = fmt;
+      for (let k = 1; k <= nbF; k++) tot.getCell(k).border = bord;
+      // Le bas de page : à droite, sous l'avant-dernière colonne (7e ou 8e) pour le modèle
+      const cSig = modele ? nbF - 2 : 8;
+      const bas = (v: string, gras = false) => {
+        const r = ws.addRow([...Array<string>(cSig - 1).fill(''), v]);
+        if (gras) r.font = { bold: true };
+        if (modele) {
+          r.getCell(cSig).font = { size: 12, bold: gras };
+          r.height = 16.8;
+        }
+      };
       ws.addRow([]);
-      ws.addRow([
-        `Arrêté le présent état à ${s.lignes.length} bénéficiaire(s) et à la somme de : ${s.arrete}`,
-      ]).font = { italic: true };
-      ws.addRow([]);
-      ws.addRow([
-        ...Array<string>(7).fill(''),
-        `Fait à Brazzaville, le ${new Date().toLocaleDateString('fr-FR')}`,
+      const arrete = ws.addRow([
+        `Arrêté le présent état à ${s.lignes.length} bénéficiaire(s) et à la somme de : ${s.arrete}${modele ? '.' : ''}`,
       ]);
+      arrete.font = modele ? { italic: true, size: 12 } : { italic: true };
+      if (modele) arrete.height = 16.8;
+      ws.addRow([]);
+      // Le modèle : la date reste à écrire à la main
+      bas(
+        modele
+          ? 'Fait à Brazzaville, le'
+          : `Fait à Brazzaville, le ${new Date().toLocaleDateString('fr-FR')}`,
+      );
       // Une ligne entre « Fait à… » et le titre (13/11/2026) ; le titre sans gras, au moins
       // deux lignes, puis le nom en gras (DG, 27/10/2026)
       ws.addRow([]);
-      ws.addRow([...Array<string>(7).fill(''), ep.signature.titre]);
-      ws.addRow([]);
-      ws.addRow([]);
-      ws.addRow([]);
-      ws.addRow([...Array<string>(7).fill(''), ep.signature.nom]).font = {
-        bold: true,
-      };
-      [5, 32, 13, 12, 28, 7, 13, 26, 18, 14, 24].forEach(
-        (w, i) => (ws.getColumn(i + 1).width = w),
-      );
+      bas(ep.signature.titre);
+      for (let k = 0; k < (modele ? 4 : 3); k++) ws.addRow([]);
+      bas(ep.signature.nom, true);
+      (!modele
+        ? [5, 32, 13, 12, 28, 7, 13, 26, 18, 14, 24]
+        : communautaires
+          ? [5, 32, 15.2, 12, 28, 13, 26, 18, 14]
+          : // « Départ. » à 7,2 tient en Gill Sans condensée ; plus large avec une autre police
+            [
+              5,
+              33.7,
+              14.9,
+              police === 'condensee' ? 7.2 : 11,
+              28,
+              8.1,
+              13,
+              police === 'condensee' ? 39.7 : 35.9,
+              15.1,
+              10.3,
+            ]
+      ).forEach((w, i) => (ws.getColumn(i + 1).width = w));
       // Pas de volets figés : la feuille défile librement ; les titres des colonnes se répètent
       // à l'impression (printTitlesRow) (13/11/2026)
       ws.views = [{ state: 'normal' }];

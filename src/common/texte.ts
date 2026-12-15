@@ -54,6 +54,37 @@ export function nettoyer(s: unknown): string | null {
   return t === '' ? null : t;
 }
 
+/**
+ * Nom d'établissement lu dans un fichier Excel. Beaucoup d'écoles portent une date de l'histoire
+ * du Congo (« 31 Juillet 1968 », « 18 Mars 1977 ») qu'Excel transforme en date : on la remet en
+ * lettres (« 31 JUILLET 1968 ») au lieu de garder « 1968-07-31 » (15/12/2026).
+ */
+export function nettoyerEtablissement(s: unknown): string | null {
+  const d =
+    s instanceof Date
+      ? [s.getUTCFullYear(), s.getUTCMonth() + 1, s.getUTCDate()]
+      : /^(\d{4})-(\d{2})-(\d{2})(?:[T ][\d:.]+Z?)?$/
+          .exec(enTexte(s).trim())
+          ?.slice(1)
+          .map(Number);
+  if (!d || Number.isNaN(d[0]) || d[1] < 1 || d[1] > 12) return nettoyer(s);
+  return `${d[2]} ${MOIS_ETABLISSEMENT[d[1] - 1]} ${d[0]}`;
+}
+const MOIS_ETABLISSEMENT = [
+  'JANVIER',
+  'FÉVRIER',
+  'MARS',
+  'AVRIL',
+  'MAI',
+  'JUIN',
+  'JUILLET',
+  'AOÛT',
+  'SEPTEMBRE',
+  'OCTOBRE',
+  'NOVEMBRE',
+  'DÉCEMBRE',
+];
+
 const MOIS = [
   'Janvier',
   'Février',
