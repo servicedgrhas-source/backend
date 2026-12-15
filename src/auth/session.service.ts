@@ -25,19 +25,22 @@ interface ContenuJeton {
  * Recenseur dont l'appareil doit être effacé (DG, 22/11/2026 : appareil perdu, recenseur retiré) :
  * toute réponse le dit à l'appareil, qui efface les données gardées puis le confirme.
  */
-export const effacerAppareil = () =>
+export const effacerAppareil = (sansEnvoi = false) =>
   new HttpException(
     {
       statusCode: HttpStatus.GONE,
       code: 'EFFACER_APPAREIL',
+      // Recenseur bloqué (appareil perdu, volé) : rien ne peut partir, l'appareil s'efface tout de
+      // suite, même coffre fermé (15/12/2026 : il attendait le code, que le voleur n'a pas)
+      ...(sansEnvoi ? { sansEnvoi: true } : {}),
       message:
-        'Mission arrêtée pour ce compte : les données gardées sur cet appareil sont effacées.',
+        'À la demande de la DGRHAS, les données gardées sur cet appareil sont effacées.',
     },
     HttpStatus.GONE,
   );
 
 export const MESSAGE_RECENSEUR_BLOQUE =
-  'Votre compte de recenseur est bloqué par la DGRHAS. Les données de votre tablette restent gardées. Appelez la DGRHAS.';
+  'Votre compte de recenseur est bloqué par la DGRHAS. Appelez la DGRHAS.';
 
 /* -------- Règles de connexion (une seule source pour les messages et les contrôles) -------- */
 
@@ -159,10 +162,19 @@ export class SessionService {
    */
   async profilDuJeton(jeton: string): Promise<UtilisateurConnecte> {
     let contenu: ContenuJeton;
+    // Jeton expiré mais bien signé : refusé, sauf pour l'appareil d'un recenseur bloqué à effacer
+    let perime = false;
     try {
       contenu = await this.jwt.verifyAsync<ContenuJeton>(jeton);
     } catch {
-      throw new UnauthorizedException('Session expirée, reconnectez-vous.');
+      try {
+        contenu = await this.jwt.verifyAsync<ContenuJeton>(jeton, {
+          ignoreExpiration: true,
+        });
+        perime = true;
+      } catch {
+        throw new UnauthorizedException('Session expirée, reconnectez-vous.');
+      }
     }
     if (typeof contenu?.id !== 'string')
       throw new UnauthorizedException('Session invalide, reconnectez-vous.');
@@ -200,12 +212,20 @@ export class SessionService {
       throw new UnauthorizedException(
         'Ce compte est désactivé ou n’existe plus.',
       );
-    if (accesTermine(u.finAcces))
-      throw new UnauthorizedException(finAccesMessage(u.finAcces!));
-    if ((contenu.v ?? 0) !== u.versionSession)
-      throw new UnauthorizedException(
-        'Votre session a été fermée (mot de passe ou code changé, ou déconnexion demandée). Reconnectez-vous.',
-      );
+    // Appareil d'un recenseur bloqué dont l'effacement est demandé (appareil perdu, volé) : « Bloquer »
+    // a fermé ses sessions et son jeton a pu expirer, mais il doit quand même recevoir « effacez-vous »
+    // (15/12/2026 : sinon il attendait une reconnexion qui ne vient jamais). Ce jeton ne sert qu'à cela
+    // (effacementSeul : seul l'accusé passe, sans rien envoyer)
+    if (!effacementSeul) {
+      if (perime)
+        throw new UnauthorizedException('Session expirée, reconnectez-vous.');
+      if (accesTermine(u.finAcces))
+        throw new UnauthorizedException(finAccesMessage(u.finAcces!));
+      if ((contenu.v ?? 0) !== u.versionSession)
+        throw new UnauthorizedException(
+          'Votre session a été fermée (mot de passe ou code changé, ou déconnexion demandée). Reconnectez-vous.',
+        );
+    }
     return {
       id: u.id,
       email: u.email,

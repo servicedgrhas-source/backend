@@ -262,12 +262,13 @@ export class AuthGuard implements CanActivate {
       req.user.effacementSeul &&
       adresse !== '/api/recensement/terrain/mission/efface'
     )
-      throw effacerAppareil();
-    // Recenseur dont l'appareil doit être effacé : seuls passent l'envoi de ce qui attend (lignes
-    // et positions GPS, juste avant l'effacement) et l'accusé « c'est effacé »
+      throw effacerAppareil(true);
+    // Recenseur dont l'appareil doit être effacé : seuls passent l'envoi de ce qui attend (lignes,
+    // photos des pièces, positions GPS, écoles signalées, juste avant l'effacement) et l'accusé
+    // « c'est effacé »
     if (
       req.user.role === 'RECENSEUR' &&
-      !/^\/api\/recensement\/terrain\/(mission\/efface|envoyer|ecole\/\d+\/(batiments|salles|classes|constat)|ecoles-signalees)$/.test(
+      !/^\/api\/recensement\/terrain\/(mission\/efface|envoyer|positions|agent\/\d+\/piece|ecole\/\d+\/(batiments|salles|classes|constat)|ecoles-signalees)$/.test(
         adresse,
       ) &&
       !/^\/api\/etablissements\/\d+\/((batiments\/\d+\/)?localisation|adresse|emploi-du-temps\/(reglages|enseignants\/\d+\/plages))$/.test(

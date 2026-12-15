@@ -575,7 +575,10 @@ export class RecenseursService {
     await this.journal.log(u, 'RECENSEUR_APPAREIL_EFFACE', 'recenseur', u.id, {
       demandeDgrhas: demande,
     });
-    return { ok: true };
+    // L'appareil dit alors « compte fermé » (désactivé ou bloqué) et ne garde pas la session
+    const ferme =
+      !!r.desactiveLe || (await this.sessions.recenseurBloque(u.id));
+    return { ok: true, ...(ferme ? { compteFerme: true } : {}) };
   }
 
   /**
