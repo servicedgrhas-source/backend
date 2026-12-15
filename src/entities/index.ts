@@ -2091,6 +2091,9 @@ export class Recenseur {
   /** Bloqué par la DGRHAS (compte suspendu, données gardées sur l'appareil) : débloquer le rouvre. */
   @Column({ type: 'timestamptz', nullable: true }) bloqueLe: Date | null;
   @Column({ type: 'varchar', nullable: true }) bloquePar: string | null;
+  /** Désactivé (retiré du recensement) : sa tablette envoie puis s'efface, puis le compte se ferme. */
+  @Column({ type: 'timestamptz', nullable: true }) desactiveLe: Date | null;
+  @Column({ type: 'varchar', nullable: true }) desactivePar: string | null;
   @Column({ type: 'varchar', nullable: true }) creePar: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) creeLe: Date;
   /** Le recensement pour lequel il a été créé. */

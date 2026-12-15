@@ -106,6 +106,27 @@ export class RecenseursController {
     return this.service.debloquer(u, id);
   }
 
+  /** Désactiver : retiré du recensement ; sa tablette envoie puis s'efface, puis le compte se ferme. */
+  @Roles(...ROLES_CONTROLE)
+  @Post(':id/desactiver')
+  @HttpCode(200)
+  desactiver(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.desactiver(u, id);
+  }
+
+  @Roles(...ROLES_CONTROLE)
+  @Post(':id/reactiver')
+  @HttpCode(200)
+  reactiver(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.reactiver(u, id);
+  }
+
   @Roles(...ROLES_CONTROLE)
   @Post(':id/reprendre')
   @HttpCode(200)

@@ -146,12 +146,14 @@ export class RecenseursService {
         effaceLe: string | null;
         bloqueLe: string | null;
         bloquePar: string | null;
+        desactiveLe: string | null;
+        desactivePar: string | null;
         derniereConnexion: string | null;
         envois: number;
         lignesEnvoyees: number;
       }[]
     >(
-      `SELECT u.id, r.code, u.nom, u.actif, r.departements, r.telephones, r."bloqueLe", r."bloquePar",
+      `SELECT u.id, r.code, u.nom, u.actif, r.departements, r.telephones, r."bloqueLe", r."bloquePar", r."desactiveLe", r."desactivePar",
               to_char(r.debut, 'YYYY-MM-DD') AS debut, to_char(r.fin, 'YYYY-MM-DD') AS fin,
               r."campagneId", (SELECT c.nom FROM campagne_recensement c WHERE c.id = r."campagneId") AS campagne,
               r."effacerLe", r."effaceLe",
@@ -273,9 +275,14 @@ export class RecenseursService {
 
   private async un(id: string) {
     const r = await this.ds.query<
-      { code: string; departements: number[]; fin: string | null }[]
+      {
+        code: string;
+        departements: number[];
+        fin: string | null;
+        desactiveLe: string | null;
+      }[]
     >(
-      `SELECT code, departements, to_char(fin, 'YYYY-MM-DD') AS fin FROM recenseur WHERE "utilisateurId" = $1`,
+      `SELECT code, departements, to_char(fin, 'YYYY-MM-DD') AS fin, "desactiveLe" FROM recenseur WHERE "utilisateurId" = $1`,
       [id],
     );
     if (!r[0]) throw new NotFoundException('Recenseur introuvable.');
@@ -443,11 +450,57 @@ export class RecenseursService {
     return { ok: true };
   }
 
+  /**
+   * Désactiver (DG, 15/12/2026) : le recenseur est retiré du recensement. À sa prochaine connexion,
+   * sa tablette envoie ce qui attend, efface toutes ses données, et son compte se ferme (accuseEfface).
+   * Il ne peut plus rien faire d'autre entre-temps (garde de l'effacement). Ce qu'il a déjà envoyé
+   * reste au contrôle et au bilan. « Réactiver » le remet en mission.
+   */
+  async desactiver(moi: UtilisateurConnecte, id: string) {
+    const r = await this.un(id);
+    await this.ds.query(
+      `UPDATE recenseur SET "desactiveLe" = now(), "desactivePar" = $2, "effacerLe" = now(), "effaceLe" = NULL,
+              "bloqueLe" = NULL, "bloquePar" = NULL
+        WHERE "utilisateurId" = $1`,
+      [id, moi.nom],
+    );
+    // Le compte reste ouvert pour la seule connexion « envoyer puis effacer » ; il se ferme à l'accusé
+    await this.ds.query(`UPDATE utilisateur SET actif = true WHERE id = $1`, [
+      id,
+    ]);
+    await this.sessions.debloquer(id);
+    await this.journal.log(moi, 'RECENSEUR_DESACTIVE', 'recenseur', id, {
+      code: r.code,
+    });
+    return { ok: true };
+  }
+
+  /** Réactiver : remis en mission, compte rouvert ; sa tablette retélécharge la base. */
+  async reactiver(moi: UtilisateurConnecte, id: string) {
+    const r = await this.un(id);
+    await this.ds.query(
+      `UPDATE recenseur SET "desactiveLe" = NULL, "desactivePar" = NULL, "effacerLe" = NULL,
+              "bloqueLe" = NULL, "bloquePar" = NULL
+        WHERE "utilisateurId" = $1`,
+      [id],
+    );
+    await this.ds.query(`UPDATE utilisateur SET actif = true WHERE id = $1`, [
+      id,
+    ]);
+    await this.sessions.debloquer(id);
+    await this.journal.log(moi, 'RECENSEUR_REACTIVE', 'recenseur', id, {
+      code: r.code,
+    });
+    return { ok: true };
+  }
+
   /** Reprendre la mission (effacement annulé, compte rouvert). */
   async reprendre(moi: UtilisateurConnecte, id: string) {
     const r = await this.un(id);
     await this.ds.query(
-      `UPDATE recenseur SET "effacerLe" = NULL, "effaceLe" = NULL, "bloqueLe" = NULL, "bloquePar" = NULL WHERE "utilisateurId" = $1`,
+      `UPDATE recenseur SET "effacerLe" = NULL, "effaceLe" = NULL, "bloqueLe" = NULL, "bloquePar" = NULL,
+              "desactiveLe" = NULL, "desactivePar" = NULL
+        WHERE "utilisateurId" = $1`,
       [id],
     );
     await this.ds.query(`UPDATE utilisateur SET actif = true WHERE id = $1`, [
@@ -507,7 +560,14 @@ export class RecenseursService {
     const aujourdhui = new Date().toLocaleDateString('en-CA', {
       timeZone: 'Africa/Brazzaville',
     });
-    if (!demande && r.fin && aujourdhui > r.fin)
+    // Désactivé : tout est envoyé et effacé, le compte se ferme maintenant
+    if (r.desactiveLe) {
+      await this.ds.query(
+        `UPDATE utilisateur SET actif = false WHERE id = $1`,
+        [u.id],
+      );
+      await this.sessions.fermerSessions([u.id]);
+    } else if (!demande && r.fin && aujourdhui > r.fin)
       await this.ds.query(
         `UPDATE utilisateur SET actif = false WHERE id = $1`,
         [u.id],
