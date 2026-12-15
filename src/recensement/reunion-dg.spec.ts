@@ -185,7 +185,7 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
     );
     expect(promo.obligatoirePour).toEqual([]);
     expect(m.ageRetraite).toBeNull();
-    expect(m.revision).toBe(6);
+    expect(m.revision).toBe(7);
   });
 
   it('révision 6 : la photo d’identité n’est plus exigée (12/12/2026)', () => {
@@ -201,6 +201,33 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
     expect(
       m.pieces.find((x) => x.code === 'CNI')?.exigeePour.length,
     ).toBeGreaterThan(0);
+  });
+
+  it('révision 7 : le nom du conjoint, après la situation matrimoniale, pour les mariés (15/12/2026)', () => {
+    const ancienne = {
+      ...configDefaut(),
+      revision: 6,
+      champs: configDefaut().champs.filter((x) => x.code !== 'NOM_CONJOINT'),
+    };
+    const m = mettreAJour(ancienne, 6);
+    const codes = m.champs.map((x) => x.code);
+    expect(codes.indexOf('NOM_CONJOINT')).toBe(
+      codes.indexOf('SITUATION_MATRIMONIALE') + 1,
+    );
+    const conjoint = m.champs.find((x) => x.code === 'NOM_CONJOINT')!;
+    expect(conjoint.si).toEqual({
+      champ: 'SITUATION_MATRIMONIALE',
+      valeurs: ['MARIE'],
+    });
+    // Obligatoire pour un marié seulement
+    expect(
+      evaluer(m, 'FONCTIONNAIRE', { SITUATION_MATRIMONIALE: 'CELIBATAIRE' }, {})
+        .champs,
+    ).not.toContain('NOM_CONJOINT');
+    expect(
+      evaluer(m, 'FONCTIONNAIRE', { SITUATION_MATRIMONIALE: 'MARIE' }, {})
+        .champs,
+    ).toContain('NOM_CONJOINT');
   });
 });
 

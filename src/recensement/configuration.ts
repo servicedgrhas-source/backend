@@ -174,9 +174,9 @@ const CLE = 'RECENSEMENT_CONFIG';
 /**
  * Révision des valeurs par défaut (2 : réunion du DG du 24/10/2026 ; 3 : en-têtes des bases de
  * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…) ;
- * 6 : la photo d'identité devient facultative (12/12/2026).
+ * 6 : la photo d'identité devient facultative (12/12/2026) ; 7 : le nom du conjoint (15/12/2026).
  */
-const REVISION = 6;
+const REVISION = 7;
 
 /* ------------------------------ Valeurs par défaut ------------------------------ */
 
@@ -381,6 +381,28 @@ function champsDefaut(): ChampFiche[] {
         ],
         aide: 'Marié(e) : l’acte de mariage est exigé.',
         exemple: 'Marié(e)',
+      },
+    ),
+    // Le conjoint, pour les mariés seulement (15/12/2026)
+    c(
+      'FAMILLE',
+      'NOM_CONJOINT',
+      'Noms et prénoms du conjoint (époux ou épouse)',
+      'TEXTE',
+      TOUS,
+      {
+        si: { champ: 'SITUATION_MATRIMONIALE', valeurs: ['MARIE'] },
+        entetes: [
+          'NOMS ET PRENOMS DU CONJOINT',
+          'NOM DU CONJOINT',
+          'CONJOINT',
+          'NOM DE L EPOUX',
+          'NOM DE L EPOUSE',
+          'EPOUX',
+          'EPOUSE',
+        ],
+        aide: 'Seulement si l’agent est marié(e) : tel qu’il est écrit sur l’acte de mariage.',
+        exemple: 'NGOMA Alice',
       },
     ),
     c('FAMILLE', 'NOMBRE_ENFANTS', 'Nombre d’enfants', 'NOMBRE', TOUS, {

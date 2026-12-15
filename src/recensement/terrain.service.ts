@@ -103,6 +103,9 @@ export const COLONNES_TERRAIN = [
   'DATE_PRISE_SERVICE',
   'PRESENCE_POSTE',
   'TELEPHONE_1',
+  // Le conjoint, demandé seulement pour un marié (15/12/2026)
+  'SITUATION_MATRIMONIALE',
+  'NOM_CONJOINT',
   'NOMBRE_ENFANTS',
   'ENFANTS',
 ];
@@ -1280,6 +1283,8 @@ export class TerrainService implements OnApplicationBootstrap {
             })),
           })),
           obligatoirePour: ch.obligatoirePour ?? [],
+          // Demandée seulement si… (le conjoint : marié)
+          si: ch.si ?? null,
           aide: ch.aide ?? '',
         })),
       statuts: c.statuts

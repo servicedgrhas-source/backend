@@ -615,6 +615,7 @@ export class CarriereService {
       },
       famille: {
         situationMatrimoniale: lisible('SITUATION_MATRIMONIALE'),
+        conjoint: texte(a.donnees.NOM_CONJOINT),
         nombreEnfants: texte(a.donnees.NOMBRE_ENFANTS),
         enfants: enfants
           .filter((x) => x && typeof x === 'object')
