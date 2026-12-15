@@ -81,6 +81,9 @@ import {
   SQL_TYPE_PERSONNEL,
   TYPES_PERSONNEL,
   typePersonnelDe,
+  SQL_LIEU_DU_TYPE,
+  SQL_NOM_DU_RATTACHEMENT,
+  type LieuDuType,
 } from './types-personnel';
 
 /** Périmètre d'un compte : tout (DGRHAS), un département (DDEPPSA), des structures (chef d'établissement, inspection…). */
@@ -773,7 +776,7 @@ export class RecensementService {
     const page = Math.max(1, f.page ?? 1);
     const lignes = await this.agents.query<Record<string, unknown>[]>(
       `SELECT a.id, a."numeroFiche", a.statut, a."nomComplet", a."dateNaissance", a.matricule, a.telephone,
-              a."departementId", a."structureId", s.nom AS "structureNom", a.donnees->>'LIEU_SERVICE' AS "lieuService",
+              a."departementId", a."structureId", ${SQL_NOM_DU_RATTACHEMENT} AS "structureNom", a.donnees->>'LIEU_SERVICE' AS "lieuService",
               a.donnees->>'FONCTION' AS fonction, a.donnees->>'GENRE' AS genre, a.donnees->>'LIEU_NAISSANCE' AS "lieuNaissance",
               -- Volontaires et communautaires : la bourse qui les paie, ou NON_PAYE (DG, 02/12/2026)
               CASE WHEN a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE') THEN coalesce(
@@ -965,11 +968,21 @@ export class RecensementService {
           )
         )[0] ?? null)
       : null;
-    // Type de personnel (DG, 04/12/2026) : déduit de la fonction, du grade ou du registre
+    // Type de personnel (DG, 04/12/2026 ; 15/12 : le lieu de travail compte) : déduit de la
+    // fonction, du lieu, du grade ou du registre
+    const lieu = a.structureId
+      ? ((
+          await this.agents.query<LieuDuType[]>(SQL_LIEU_DU_TYPE, [
+            a.id,
+            a.structureId,
+          ])
+        )[0] ?? null)
+      : null;
     const type = typePersonnelDe({
       donnees: a.donnees,
       categorieRegistre:
         volontaire?.statut === 'EN_POSTE' ? volontaire.categorie : null,
+      lieu,
     });
     return {
       agent: a,
@@ -982,7 +995,13 @@ export class RecensementService {
           type.code,
       },
       structure: structure
-        ? { id: structure.id, nom: structure.nom, sigle: structure.sigle }
+        ? {
+            id: structure.id,
+            nom: structure.nom,
+            sigle: structure.sigle,
+            // Rattaché faute d'école connue : « À la disposition de la DDEPPSA … » (15/12/2026)
+            aLaDisposition: !!lieu?.inconnu,
+          }
         : null,
       pieces: pieces.map((p) => ({
         id: p.id,

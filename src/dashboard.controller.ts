@@ -36,7 +36,7 @@ export class DashboardController {
   ) {
     this.typesPersonnel = new CalculMemorise(
       db,
-      ['agent_recense', 'volontaire'],
+      ['agent_recense', 'volontaire', 'structure', 'placement_fiche'],
       async () => {
         const lignes = await db.query<{ t: string; n: number }[]>(
           `SELECT ${SQL_TYPE_PERSONNEL} AS t, count(*)::int AS n FROM agent_recense a

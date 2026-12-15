@@ -3,15 +3,19 @@
  * économique ; développement des curricula (l'INRAP) ; inspection ; orientation scolaire et
  * professionnelle ; santé et social en milieu scolaire ; technique.
  *
- * Le type n'est pas saisi : il se déduit de ce qui est écrit sur la fiche (« dès qu'on donne une
- * fonction à quelqu'un, il bascule dans son type »). On lit, dans cet ordre :
- *  1. « Fonction / profession » (FONCTION : instituteur, professeur, économe, chauffeur…) ;
- *  2. « Fonction dans la structure » (FONCTION_STRUCTURE : chef de bureau, secrétaire…) ;
- *  3. le grade (GRADE : « INST.C », « COM. DES SAF »…) ;
- *  4. pour un volontaire ou un communautaire payé en bourse : la catégorie du registre
- *     (Administration → administratif et économique ; un cycle → enseignant).
- * Rien de lisible : « type à préciser » (il se complétera avec le recensement). « Directeur » seul
- * reste à préciser : directeur d'école (enseignant) ou directeur central (administratif).
+ * Le type n'est pas saisi : il se déduit de la fonction et du lieu de travail (« dès qu'on donne une
+ * fonction à quelqu'un, il bascule dans son type »). Règle redite le 15/12/2026 : le personnel
+ * enseignant, c'est dans les écoles ; directeur, DE, proviseur, censeur, économe, intendant,
+ * surveillant… sont de l'administratif et économique, même dans une école. Dans cet ordre :
+ *  1. la fonction (FONCTION, puis FONCTION_STRUCTURE) : elle donne le type. « Enseignant » écrit
+ *     pour quelqu'un dont le lieu connu n'est pas une école : c'est le lieu qui l'emporte ;
+ *  2. le grade, seulement s'il nomme un autre métier qu'enseignant (« COM. DES SAF », chauffeur…) ;
+ *  3. un volontaire ou un communautaire de la catégorie Administration du registre ;
+ *  4. le lieu de travail : une école → enseignant ; l'INRAP → curricula ; toute autre structure
+ *     (direction, inspection, service, bureau) → administratif et économique ;
+ *  5. lieu inconnu (rattaché à la DDEPPSA ou à la DGRHAS faute de lieu, par le placement du
+ *     30/11) : la catégorie du registre (un cycle → enseignant), sinon « type à préciser ». Le grade
+ *     d'enseignant ne suffit pas : il ne dit pas où la personne travaille.
  *
  * Une seule règle, écrite une fois : la même en TypeScript (fiche, essais) et en SQL (tableau de
  * bord, liste des agents). Les motifs n'utilisent que ce que comprennent les deux (pas de \b).
@@ -59,16 +63,25 @@ export const CODES_TYPES_PERSONNEL = TYPES_PERSONNEL.map((t) => t.code);
  * est un enseignant (pas du technique), « Assistante sociale » est du social (pas de l'administratif).
  */
 export const REGLES_TYPES_PERSONNEL: [string, string][] = [
-  ['INSPECTION', 'INSPECTEUR|INSPECTRICE'],
+  [
+    'INSPECTION',
+    'INSPECTEUR|INSPECTRICE|CONSEILLER PEDAGOGIQUE|CONSEILLERE PEDAGOGIQUE|ENCADREUR PEDAGOGIQUE|^ICAP|^IDCAP|^ICCS|^CP[PDI]?$|^C[.]P[.]?$',
+  ],
   ['ORIENTATION', 'ORIENTATION|ORIENTEUR'],
   [
     'SANTE_SOCIAL',
     'INFIRMI|MEDECIN|SAGE.?FEMME|SANTE|SOIGNANT|PHARMACIEN|PSYCHOLOGUE|DISPENSAIRE|ASSISTANTE? SOCIAL|ASSISTANTE? DE SERVICE SOCIAL|TRAVAILLEU.{1,3} SOCIA|AFFAIRES SOCIALES',
   ],
   ['CURRICULA', 'CURRICUL|CHERCHEUR|RECHERCHE|INRAP'],
+  // Les chefs et l'économat d'une école : administratif, avant les mots de l'enseignement
+  // (« Directrice du préscolaire », « Directeur de l'école »…)
+  [
+    'ADMINISTRATIF',
+    '^DIRECT|DIRECT(EUR|RICE)|^D[.]? ?E[.]?$|PROVISEUR|CENSEUR|CHEF D.{1,3}ETABLISSEMENT|CHARGE.? D.{1,3}ECOLE|ECONOM|^ECON|INTENDANT|SURVEILLANT|^SURG|SCOLARITE',
+  ],
   [
     'ENSEIGNANT',
-    'ENSEI|ENSIG|ENSEG|INS.?.?ITUT(EUR|RICE)|^INST|P.?OFESSEUR|PROSSEUR|^PROF|^PCEG|^PCEPS|^MEPS|ARTS PLASTIQUES|^PCL|^PLP|^PTA|^PEPS|MAITRE|MAITRESSE|EDUCATEUR|EDUCATRICE|MONITEUR|MONITRICE|ALPHABETISEUR|ANIMATEUR|ANIMATRICE|PROVISEUR|CENSEUR|DIRECT(EUR|RICE) DES ETUDES|DIRECT(EUR|RICE) (D.?|DE L.?)ECOLE|FRANCAIS|ANGLAIS|ESPAGNOL|ALLEMAND|PHILOSOPH|MATHEMATIQ|HISTOIRE|GEOGRAPH|SCIENCES|PHYSIQUE|CHIMIE|BIOLOGIE|^EPS|LETTRES|PRIMAIRE|PRESCOLAIRE|^COLLEGE|^LYCEE|ALPHABETISATION',
+    'ENSEI|ENSIG|ENSEG|INS.?.?ITUT(EUR|RICE)|^INST|P.?OFESSEUR|PROSSEUR|^PROF|^PCEG|^PCEPS|^MEPS|ARTS PLASTIQUES|^PCL|^PLP|^PTA|^PEPS|MAITRE|MAITRESSE|EDUCATEUR|EDUCATRICE|MONITEUR|MONITRICE|ALPHABETISEUR|ANIMATEUR|ANIMATRICE|FRANCAIS|ANGLAIS|ESPAGNOL|ALLEMAND|PHILOSOPH|MATHEMATIQ|HISTOIRE|GEOGRAPH|SCIENCES|PHYSIQUE|CHIMIE|BIOLOGIE|^EPS|LETTRES|PRIMAIRE|PRESCOLAIRE|^COLLEGE|^LYCEE|ALPHABETISATION',
   ],
   [
     'TECHNIQUE',
@@ -107,27 +120,53 @@ export function typeDeLaCategorie(categorie: string | null | undefined) {
   return /ADMINISTRATION$/.test(categorie) ? 'ADMINISTRATIF' : 'ENSEIGNANT';
 }
 
+/** Le lieu de travail d'une fiche : sa structure, et si ce rattachement dit vraiment où elle travaille. */
+export interface LieuDuType {
+  /** Type de la structure (ETABLISSEMENT, DDEPPSA, INSPECTION…). */
+  type: string | null;
+  nom?: string | null;
+  sigle?: string | null;
+  /** Rattachée à la DDEPPSA ou à la DGRHAS faute de lieu (placement du 30/11) : lieu inconnu. */
+  inconnu?: boolean;
+}
+
+/** Le type que donne le lieu seul (null : lieu inconnu). */
+export function typeDuLieu(l: LieuDuType | null | undefined): string | null {
+  if (!l?.type || l.inconnu) return null;
+  if (l.type === 'ETABLISSEMENT') return 'ENSEIGNANT';
+  return /^INRAP/i.test(l.sigle ?? '') ? 'CURRICULA' : 'ADMINISTRATIF';
+}
+
 /** Le type d'une fiche du personnel, et d'où il vient (pour l'expliquer sur la fiche). */
 export function typePersonnelDe(f: {
   donnees: Record<string, unknown>;
   /** Catégorie de l'inscription en poste du registre (volontaire ou communautaire payé). */
   categorieRegistre?: string | null;
+  lieu?: LieuDuType | null;
 }): { code: string; source: string | null } {
+  const duLieu = typeDuLieu(f.lieu);
+  const lieu = `le lieu de travail « ${f.lieu?.nom ?? f.lieu?.sigle ?? ''} »`;
   for (const [champ, source] of [
     ['FONCTION', 'la fonction'],
     ['FONCTION_STRUCTURE', 'la fonction dans la structure'],
-    ['GRADE', 'le grade'],
   ] as const) {
     const code = typeDuTexte(f.donnees?.[champ]);
-    if (code)
-      return { code, source: `${source} « ${String(f.donnees[champ])} »` };
+    if (!code) continue;
+    const ecrit = `${source} « ${String(f.donnees[champ])} »`;
+    // « Enseignant » hors d'une école : le lieu l'emporte
+    if (code === 'ENSEIGNANT' && duLieu && duLieu !== 'ENSEIGNANT')
+      return { code: duLieu, source: `${lieu} (pas une école ; ${ecrit})` };
+    return { code, source: ecrit };
   }
-  const code = typeDeLaCategorie(f.categorieRegistre);
-  if (code)
-    return {
-      code,
-      source: 'la catégorie du registre des volontaires et communautaires',
-    };
+  const grade = typeDuTexte(f.donnees?.GRADE);
+  if (grade && grade !== 'ENSEIGNANT')
+    return { code: grade, source: `le grade « ${String(f.donnees.GRADE)} »` };
+  const categorie = typeDeLaCategorie(f.categorieRegistre);
+  const registre = 'la catégorie du registre des volontaires et communautaires';
+  if (categorie === 'ADMINISTRATIF')
+    return { code: categorie, source: registre };
+  if (duLieu) return { code: duLieu, source: lieu };
+  if (categorie) return { code: categorie, source: registre };
   return { code: 'A_PRECISER', source: null };
 }
 
@@ -148,10 +187,37 @@ export const SQL_TYPE_PERSONNEL = (() => {
       ([code, motif]) =>
         `WHEN ${x} ~ '${motif.replaceAll("'", "''")}' THEN '${code}'`,
     ).join(' ')} END`;
-  return `(SELECT coalesce(${motifs('tp.f')}, ${motifs('tp.s')}, ${motifs('tp.g')},
-    CASE WHEN a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE') THEN (SELECT CASE
-      WHEN vt.categorie IS NULL THEN NULL WHEN vt.categorie LIKE '%ADMINISTRATION' THEN 'ADMINISTRATIF' ELSE 'ENSEIGNANT' END
-      FROM volontaire vt WHERE vt.id = a."volontaireId" AND vt.statut = 'EN_POSTE') END,
-    'A_PRECISER')
-  FROM (SELECT ${sqlAPlat('FONCTION')} AS f, ${sqlAPlat('FONCTION_STRUCTURE')} AS s, ${sqlAPlat('GRADE')} AS g) tp)`;
+  return `(SELECT CASE
+      WHEN tq.cf = 'ENSEIGNANT' AND tq.lieu IS NOT NULL AND tq.lieu <> 'ENSEIGNANT' THEN tq.lieu
+      WHEN tq.cf IS NOT NULL THEN tq.cf
+      WHEN tq.cg IS NOT NULL AND tq.cg <> 'ENSEIGNANT' THEN tq.cg
+      WHEN tq.cat LIKE '%ADMINISTRATION' THEN 'ADMINISTRATIF'
+      WHEN tq.lieu IS NOT NULL THEN tq.lieu
+      WHEN tq.cat IS NOT NULL THEN 'ENSEIGNANT'
+      ELSE 'A_PRECISER' END
+  FROM (SELECT coalesce(${motifs('tp.f')}, ${motifs('tp.s')}) AS cf, ${motifs('tp.g')} AS cg,
+    CASE WHEN tp.st IS NULL OR tp.inconnu THEN NULL WHEN tp.st = 'ETABLISSEMENT' THEN 'ENSEIGNANT'
+      WHEN tp.sigle ILIKE 'INRAP%' THEN 'CURRICULA' ELSE 'ADMINISTRATIF' END AS lieu,
+    CASE WHEN a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE') THEN (SELECT vt.categorie
+      FROM volontaire vt WHERE vt.id = a."volontaireId" AND vt.statut = 'EN_POSTE') END AS cat
+  FROM (SELECT ${sqlAPlat('FONCTION')} AS f, ${sqlAPlat('FONCTION_STRUCTURE')} AS s, ${sqlAPlat('GRADE')} AS g,
+    st.type AS st, st.sigle AS sigle,
+    EXISTS (SELECT 1 FROM placement_fiche pf WHERE pf."agentId" = a.id AND pf.apres = a."structureId"
+      AND pf.regle IN ('DDEPPSA', 'DGRHAS')) AS inconnu
+    FROM (SELECT 1) un LEFT JOIN structure st ON st.id = a."structureId") tp) tq)`;
 })();
+
+/**
+ * Rattaché à sa DDEPPSA (ou à la DGRHAS) faute d'école connue, par le placement du 30/11 : la
+ * liste et la fiche disent « À la disposition de la DDEPPSA … » (DG, 15/12/2026). « s » désigne
+ * la structure, « a » la fiche.
+ */
+export const SQL_NOM_DU_RATTACHEMENT = `CASE WHEN EXISTS (SELECT 1 FROM placement_fiche pd
+    WHERE pd."agentId" = a.id AND pd.apres = s.id AND pd.regle IN ('DDEPPSA', 'DGRHAS'))
+  THEN 'À la disposition de la ' || coalesce(nullif(s.sigle, ''), s.nom) ELSE s.nom END`;
+
+/** Le lieu d'une fiche pour `typePersonnelDe` (même lecture que le SQL). */
+export const SQL_LIEU_DU_TYPE = `SELECT st.type, st.nom, st.sigle,
+  EXISTS (SELECT 1 FROM placement_fiche pf WHERE pf."agentId" = $1 AND pf.apres = st.id
+    AND pf.regle IN ('DDEPPSA', 'DGRHAS')) AS inconnu
+  FROM structure st WHERE st.id = $2`;
