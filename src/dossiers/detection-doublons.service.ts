@@ -731,7 +731,7 @@ export class DetectionDoublonsService {
       'Écartées : déjà dans une base',
       'Écartées : en double dans les fichiers',
     ]);
-    r.views = [];
+    r.views = [{ state: 'normal' }];
     r.autoFilter = undefined;
     let ligne = 5;
     for (const [n, f] of a.lus.entries()) {

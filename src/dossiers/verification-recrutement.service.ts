@@ -700,7 +700,9 @@ export class VerificationRecrutementService {
         f.ws.getColumn(d + k).width = [42, 24, 26, 34, 70, 40, 12][k];
       });
       // Jamais de haut bloqué au défilement (25/11/2026)
-      f.ws.views = [];
+      // (une vue normale, sans volets : SANS vue du tout, Excel affiche les lignes aux 2/3
+      // de leur hauteur, 15/12/2026)
+      f.ws.views = [{ state: 'normal' }];
     }
     for (const { ws, ligne, l } of sorties) {
       const d = debut.get(ws)!;
@@ -710,13 +712,15 @@ export class VerificationRecrutementService {
         l.recrutable,
         l.surete,
         l.bases.join(', '),
-        l.detail.join('\n'),
-        l.homonymes.join('\n'),
+        l.detail.join(' · '),
+        l.homonymes.join(' · '),
         l.age,
       ].forEach((v, k) => {
         const cel = row.getCell(d + k);
         cel.value = v === '' ? null : v;
-        cel.alignment = { wrapText: true, vertical: 'top' };
+        // Une seule ligne par personne : les rangées gardent la hauteur du fichier reçu ;
+        // le texte entier se lit en cliquant sur la cellule (15/12/2026)
+        cel.alignment = { vertical: 'middle' };
       });
       row.getCell(d + 1).fill = {
         type: 'pattern',
