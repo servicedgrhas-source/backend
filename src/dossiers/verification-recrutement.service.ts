@@ -95,11 +95,20 @@ const COLONNES = [
   'Homonymes (même nom, autre date)',
 ];
 const VERT = 'FF0F5132';
-const COULEUR: Record<Decision, string> = {
-  NON: 'FFF8D7DA',
-  OUI: 'FFD1E7DD',
-  A_VERIFIER: 'FFFFF3CD',
+/**
+ * La couleur de TOUTE la ligne dans l'Excel (15/12/2026, demande de l'utilisateur) : recrutable =
+ * sans couleur, non recrutable = rouge, à vérifier = jaune. Les couleurs du fichier reçu sont
+ * remplacées sur ces lignes.
+ */
+const COULEUR: Record<Decision, string | null> = {
+  NON: 'FFF4A6A6',
+  OUI: null,
+  A_VERIFIER: 'FFFFE69C',
 };
+const remplissage = (argb: string | null): ExcelJS.Fill =>
+  argb
+    ? { type: 'pattern', pattern: 'solid', fgColor: { argb } }
+    : { type: 'pattern', pattern: 'none' };
 const fr = (d: string | null) => (d ? d.split('-').reverse().join('/') : '');
 // Les dates arrivent en texte (::text dans les requêtes)
 const jour = (v: unknown) => (typeof v === 'string' ? v.slice(0, 10) : null);
@@ -690,13 +699,13 @@ export class VerificationRecrutementService {
       entetes.forEach((t, k) => {
         const cel = f.ws.getRow(f.entete).getCell(d + k);
         cel.value = t;
-        cel.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-        cel.fill = {
-          type: 'pattern',
-          pattern: 'solid',
-          fgColor: { argb: VERT },
+        // (un style À ELLE : ExcelJS partage un même objet entre les cellules d'un fichier lu)
+        cel.style = {
+          ...cel.style,
+          font: { bold: true, color: { argb: 'FFFFFFFF' } },
+          fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: VERT } },
+          alignment: { wrapText: true, vertical: 'middle' },
         };
-        cel.alignment = { wrapText: true, vertical: 'middle' };
         f.ws.getColumn(d + k).width = [42, 24, 26, 34, 70, 40, 12][k];
       });
       // Jamais de haut bloqué au défilement (25/11/2026)
@@ -707,6 +716,7 @@ export class VerificationRecrutementService {
     for (const { ws, ligne, l } of sorties) {
       const d = debut.get(ws)!;
       const row = ws.getRow(ligne);
+      const fond = remplissage(COULEUR[l.decision]);
       [
         l.situation,
         l.recrutable,
@@ -720,14 +730,23 @@ export class VerificationRecrutementService {
         cel.value = v === '' ? null : v;
         // Une seule ligne par personne : les rangées gardent la hauteur du fichier reçu ;
         // le texte entier se lit en cliquant sur la cellule (15/12/2026)
-        cel.alignment = { vertical: 'middle' };
+        cel.style = { ...cel.style, alignment: { vertical: 'middle' } };
       });
-      row.getCell(d + 1).fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: COULEUR[l.decision] },
-      };
+      // Toute la ligne, case par case, chacune avec son propre style (un style partagé
+      // colorerait d'autres lignes) ; puis le style de la ligne, pour les cases vides à droite
+      for (let c = 1; c < d + 7; c++) {
+        const cel = row.getCell(c);
+        cel.style = { ...cel.style, fill: fond };
+      }
+      const rangee = row as unknown as { style: Partial<ExcelJS.Style> };
+      rangee.style = { ...rangee.style, fill: fond };
     }
+    // Les couleurs automatiques du fichier reçu (doublons en rouge…) sont retirées : le rouge dit
+    // maintenant « ne peut pas être recruté »
+    for (const f of feuilles)
+      (
+        f.ws as unknown as { conditionalFormattings?: unknown[] }
+      ).conditionalFormattings = [];
     const nomSynthese = wb.getWorksheet('Synthèse')
       ? 'Synthèse (vérification)'
       : 'Synthèse';
@@ -750,11 +769,8 @@ export class VerificationRecrutementService {
     };
     for (const x of this.synthese(lignes)) {
       const r = s.addRow([libelle[x.decision], x.groupe, x.personnes]);
-      r.getCell(1).fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: COULEUR[x.decision] },
-      };
+      for (const k of [1, 2, 3])
+        r.getCell(k).fill = remplissage(COULEUR[x.decision]);
     }
     s.addRow([]);
     s.addRow(['Total', '', lignes.length]).font = { bold: true };
