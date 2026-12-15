@@ -615,6 +615,7 @@ export class TerrainService implements OnApplicationBootstrap {
       cycle: string | null;
       localite: string | null;
       departementId: number | null;
+      sigle?: string | null;
       responsableId: number | null;
       latitude: number | null;
       longitude: number | null;
@@ -723,6 +724,7 @@ export class TerrainService implements OnApplicationBootstrap {
         id: s.id,
         type: s.type,
         nom: s.nom,
+        sigle: s.sigle ?? null,
         cycle: s.cycle,
         localite: s.localite,
         departementId: s.departementId ?? ADMINISTRATION_CENTRALE,
@@ -778,6 +780,7 @@ export class TerrainService implements OnApplicationBootstrap {
         cycle: string | null;
         localite: string | null;
         departementId: number | null;
+        sigle: string | null;
         responsableId: number | null;
         latitude: number | null;
         longitude: number | null;
@@ -802,6 +805,7 @@ export class TerrainService implements OnApplicationBootstrap {
         parentId: s.parentId,
         type: s.type,
         nom: s.nom,
+        sigle: s.sigle ?? null,
         cycle: s.cycle,
         localite: s.localite,
         departementId: s.departementId ?? ADMINISTRATION_CENTRALE,
@@ -887,6 +891,7 @@ export class TerrainService implements OnApplicationBootstrap {
         cycle: string | null;
         localite: string | null;
         departementId: number | null;
+        sigle: string | null;
         responsableId: number | null;
         latitude: number | null;
         longitude: number | null;
@@ -1394,6 +1399,7 @@ export class TerrainService implements OnApplicationBootstrap {
         id: s.id,
         type: s.type,
         nom: s.nom,
+        sigle: s.sigle ?? null,
         cycle: s.cycle,
         localite: s.localite,
         departementId: s.departementId ?? ADMINISTRATION_CENTRALE,
