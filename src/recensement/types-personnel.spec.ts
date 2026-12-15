@@ -70,10 +70,10 @@ describe('Types de personnel (DG, 04/12/2026)', () => {
     expect(
       typePersonnelDe({ donnees: { FONCTION: 'Économe' }, lieu: ecole }).code,
     ).toBe('ADMINISTRATIF');
-    // Grade d'un autre métier, dans l'école : ce métier
+    // Le grade n'est jamais lu (DG, 15/12/2026) : sans fonction, dans l'école → enseignant
     expect(
       typePersonnelDe({ donnees: { GRADE: 'COM. DES SAF' }, lieu: ecole }).code,
-    ).toBe('ADMINISTRATIF');
+    ).toBe('ENSEIGNANT');
     // Hors d'une école : jamais enseignant
     expect(
       typePersonnelDe({ donnees: { GRADE: 'INSTITUTEUR' }, lieu: direction })

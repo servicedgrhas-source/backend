@@ -12,13 +12,13 @@
  *     directeur dont la fiche dit aussi « Enseignant » reste un directeur (vérification du
  *     15/12/2026 : 523 chefs comptés comme enseignants). « Enseignant » écrit pour quelqu'un dont
  *     le lieu connu n'est pas une école : c'est le lieu qui l'emporte ;
- *  2. le grade, seulement s'il nomme un autre métier qu'enseignant (« COM. DES SAF », chauffeur…) ;
+ *  2. (le grade n'est jamais lu : DG, 15/12/2026, « ce n'est pas le grade qui dit qu'une personne
+ *     est enseignante, c'est sa fonction et son lieu de service ») ;
  *  3. un volontaire ou un communautaire de la catégorie Administration du registre ;
  *  4. le lieu de travail : une école → enseignant ; l'INRAP → curricula ; toute autre structure
  *     (direction, inspection, service, bureau) → administratif et économique ;
  *  5. lieu inconnu (rattaché à la DDEPPSA ou à la DGRHAS faute de lieu, par le placement du
- *     30/11) : la catégorie du registre (un cycle → enseignant), sinon « type à préciser ». Le grade
- *     d'enseignant ne suffit pas : il ne dit pas où la personne travaille.
+ *     30/11) : la catégorie du registre (un cycle → enseignant), sinon « type à préciser ».
  *
  * Une seule règle, écrite une fois : la même en TypeScript (fiche, essais) et en SQL (tableau de
  * bord, liste des agents). Les motifs n'utilisent que ce que comprennent les deux (pas de \b).
@@ -166,9 +166,6 @@ export function typePersonnelDe(f: {
       return { code: duLieu, source: `${lieu} (pas une école ; ${ecrit})` };
     return { code, source: ecrit };
   }
-  const grade = typeDuTexte(f.donnees?.GRADE);
-  if (grade && grade !== 'ENSEIGNANT')
-    return { code: grade, source: `le grade « ${String(f.donnees.GRADE)} »` };
   const categorie = typeDeLaCategorie(f.categorieRegistre);
   const registre = 'la catégorie du registre des volontaires et communautaires';
   if (categorie === 'ADMINISTRATIF')
@@ -195,8 +192,8 @@ const sqlAPlat = (champ: string) =>
 
 /**
  * Le type d'une fiche, en SQL : même ordre que `typePersonnelDe`. Chaque texte n'est mis à plat
- * qu'une fois, et un texte vide ne passe pas par les motifs (la plupart des fiches n'ont encore ni
- * fonction ni grade) : le calcul reste rapide sur toute la base.
+ * qu'une fois, et un texte vide ne passe pas par les motifs (la plupart des fiches n'ont encore
+ * aucune fonction) : le calcul reste rapide sur toute la base.
  */
 export const SQL_TYPE_PERSONNEL = (() => {
   const motifs = (x: string) =>
@@ -207,18 +204,17 @@ export const SQL_TYPE_PERSONNEL = (() => {
   return `(SELECT CASE
       WHEN tq.cf = 'ENSEIGNANT' AND tq.lieu IS NOT NULL AND tq.lieu <> 'ENSEIGNANT' THEN tq.lieu
       WHEN tq.cf IS NOT NULL THEN tq.cf
-      WHEN tq.cg IS NOT NULL AND tq.cg <> 'ENSEIGNANT' THEN tq.cg
       WHEN tq.cat LIKE '%ADMINISTRATION' THEN 'ADMINISTRATIF'
       WHEN tq.lieu IS NOT NULL THEN tq.lieu
       WHEN tq.cat IS NOT NULL THEN 'ENSEIGNANT'
       ELSE 'A_PRECISER' END
   FROM (SELECT CASE WHEN tm.cs <> 'ENSEIGNANT' THEN tm.cs ELSE coalesce(tm.cfn, tm.cs) END AS cf,
-    tm.cg, tm.lieu, tm.cat FROM (SELECT ${motifs('tp.f')} AS cfn, ${motifs('tp.s')} AS cs, ${motifs('tp.g')} AS cg,
+    tm.lieu, tm.cat FROM (SELECT ${motifs('tp.f')} AS cfn, ${motifs('tp.s')} AS cs,
     CASE WHEN tp.st IS NULL OR tp.inconnu THEN NULL WHEN tp.st = 'ETABLISSEMENT' THEN 'ENSEIGNANT'
       WHEN tp.sigle ILIKE 'INRAP%' THEN 'CURRICULA' ELSE 'ADMINISTRATIF' END AS lieu,
     CASE WHEN a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE') THEN (SELECT vt.categorie
       FROM volontaire vt WHERE vt.id = a."volontaireId" AND vt.statut = 'EN_POSTE') END AS cat
-  FROM (SELECT ${sqlAPlat('FONCTION')} AS f, ${sqlAPlat('FONCTION_STRUCTURE')} AS s, ${sqlAPlat('GRADE')} AS g,
+  FROM (SELECT ${sqlAPlat('FONCTION')} AS f, ${sqlAPlat('FONCTION_STRUCTURE')} AS s,
     st.type AS st, st.sigle AS sigle,
     ${sqlALaDisposition('a.id', 'a."structureId"')} AS inconnu
     FROM (SELECT 1) un LEFT JOIN structure st ON st.id = a."structureId") tp) tm) tq)`;
