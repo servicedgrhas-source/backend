@@ -122,4 +122,68 @@ describe('Types de personnel (DG, 04/12/2026)', () => {
       }).code,
     ).toBe('TECHNIQUE');
   });
+  it('le chef nommé reste un chef, et les fonctions abrégées (15/12/2026)', () => {
+    const ecole = { type: 'ETABLISSEMENT', nom: 'EP Test' };
+    expect(
+      typePersonnelDe({
+        donnees: {
+          FONCTION: 'Enseignant',
+          FONCTION_STRUCTURE: 'Directeur d’école primaire',
+        },
+        lieu: ecole,
+      }).code,
+    ).toBe('ADMINISTRATIF');
+    expect(
+      typePersonnelDe({
+        donnees: {
+          FONCTION: 'ENSEIGNANTE',
+          FONCTION_STRUCTURE: 'Inspecteur délégué des lycées',
+        },
+        lieu: ecole,
+      }).code,
+    ).toBe('INSPECTION');
+    expect(
+      typePersonnelDe({
+        donnees: { FONCTION: 'Prof', FONCTION_STRUCTURE: 'Enseignant' },
+        lieu: ecole,
+      }).code,
+    ).toBe('ENSEIGNANT');
+    for (const t of [
+      'CH d’école',
+      'Ch d’éc',
+      'Ch/ d’école',
+      'Dir',
+      'D.E A',
+      'D.E B',
+      'DE V/A',
+      'Provi',
+      'SG',
+      'Surv',
+      'Sur/Inter',
+      'Gest',
+      'Sec',
+      'Collab',
+      'Coll',
+      'Collaboratrice',
+      'CSAENF',
+      'DCAENF',
+      'DCAR',
+      'CDAR',
+      'Statistique',
+      'CB',
+      'C.B',
+      'D.G',
+      'SPAA',
+    ])
+      expect([t, typeDuTexte(t)]).toEqual([t, 'ADMINISTRATIF']);
+    expect(typeDuTexte('I.délégué')).toBe('INSPECTION');
+    expect(typeDuTexte('Cons, Pedagogique')).toBe('INSPECTION');
+    expect(typeDuTexte('Informatic')).toBe('TECHNIQUE');
+    // EA : enseignant actif
+    for (const t of ['EA', 'E A', 'E. a', 'E.actif', 'E.active'])
+      expect([t, typeDuTexte(t)]).toEqual([t, 'ENSEIGNANT']);
+    // Les mots de l'enseignement ne sont pas pris
+    for (const t of ['Collège', 'Chimie', 'Secondaire', 'Prof', 'EA'])
+      expect([t, typeDuTexte(t)]).not.toEqual([t, 'ADMINISTRATIF']);
+  });
 });

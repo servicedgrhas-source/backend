@@ -7,8 +7,11 @@
  * fonction à quelqu'un, il bascule dans son type »). Règle redite le 15/12/2026 : le personnel
  * enseignant, c'est dans les écoles ; directeur, DE, proviseur, censeur, économe, intendant,
  * surveillant… sont de l'administratif et économique, même dans une école. Dans cet ordre :
- *  1. la fonction (FONCTION, puis FONCTION_STRUCTURE) : elle donne le type. « Enseignant » écrit
- *     pour quelqu'un dont le lieu connu n'est pas une école : c'est le lieu qui l'emporte ;
+ *  1. la fonction : d'abord la fonction dans la structure (FONCTION_STRUCTURE, écrite quand on le
+ *     nomme chef) si elle dit autre chose qu'enseignant, puis FONCTION, puis FONCTION_STRUCTURE. Un
+ *     directeur dont la fiche dit aussi « Enseignant » reste un directeur (vérification du
+ *     15/12/2026 : 523 chefs comptés comme enseignants). « Enseignant » écrit pour quelqu'un dont
+ *     le lieu connu n'est pas une école : c'est le lieu qui l'emporte ;
  *  2. le grade, seulement s'il nomme un autre métier qu'enseignant (« COM. DES SAF », chauffeur…) ;
  *  3. un volontaire ou un communautaire de la catégorie Administration du registre ;
  *  4. le lieu de travail : une école → enseignant ; l'INRAP → curricula ; toute autre structure
@@ -65,7 +68,7 @@ export const CODES_TYPES_PERSONNEL = TYPES_PERSONNEL.map((t) => t.code);
 export const REGLES_TYPES_PERSONNEL: [string, string][] = [
   [
     'INSPECTION',
-    'INSPECTEUR|INSPECTRICE|CONSEILLER PEDAGOGIQUE|CONSEILLERE PEDAGOGIQUE|ENCADREUR PEDAGOGIQUE|^ICAP|^IDCAP|^ICCS|^CP[PDI]?$|^C[.]P[.]?$',
+    'INSPECTEUR|INSPECTRICE|CONSEILLER PEDAGOGIQUE|^I[. ]?DELEGUE|^CONS.{0,3}PEDAG|CONSEILLERE PEDAGOGIQUE|ENCADREUR PEDAGOGIQUE|^ICAP|^IDCAP|^ICCS|^CP[PDI]?$|^C[.]P[.]?$',
   ],
   ['ORIENTATION', 'ORIENTATION|ORIENTEUR'],
   [
@@ -77,19 +80,19 @@ export const REGLES_TYPES_PERSONNEL: [string, string][] = [
   // (« Directrice du préscolaire », « Directeur de l'école »…)
   [
     'ADMINISTRATIF',
-    '^DIRECT|DIRECT(EUR|RICE)|^D[.]? ?E[.]?$|PROVISEUR|CENSEUR|CHEF D.{1,3}ETABLISSEMENT|CHARGE.? D.{1,3}ECOLE|ECONOM|^ECON|INTENDANT|SURVEILLANT|^SURG|SCOLARITE',
+    '^DIRECT|DIRECT(EUR|RICE)|^D[.]? ?E[.]?$|PROVISEUR|CENSEUR|CHEF D.{1,3}ETABLISSEMENT|CHARGE.? D.{1,3}ECOLE|ECONOM|^ECON|INTENDANT|SURVEILLANT|^SURG|SCOLARITE|^CH[/ .]*D.?EC|^DIR$|^D[.]?E (A|B|V/A)$|^PROVI|^SG$|^SURV|^SUR/|^DCAR$|^CDAR$|^DCAENF$|^CSAENF$',
   ],
   [
     'ENSEIGNANT',
-    'ENSEI|ENSIG|ENSEG|INS.?.?ITUT(EUR|RICE)|^INST|P.?OFESSEUR|PROSSEUR|^PROF|^PCEG|^PCEPS|^MEPS|ARTS PLASTIQUES|^PCL|^PLP|^PTA|^PEPS|MAITRE|MAITRESSE|EDUCATEUR|EDUCATRICE|MONITEUR|MONITRICE|ALPHABETISEUR|ANIMATEUR|ANIMATRICE|FRANCAIS|ANGLAIS|ESPAGNOL|ALLEMAND|PHILOSOPH|MATHEMATIQ|HISTOIRE|GEOGRAPH|SCIENCES|PHYSIQUE|CHIMIE|BIOLOGIE|^EPS|LETTRES|PRIMAIRE|PRESCOLAIRE|^COLLEGE|^LYCEE|ALPHABETISATION',
+    'ENSEI|ENSIG|ENSEG|^E[. ]*A$|^E[. ]*ACTI|INS.?.?ITUT(EUR|RICE)|^INST|P.?OFESSEUR|PROSSEUR|^PROF|^PCEG|^PCEPS|^MEPS|ARTS PLASTIQUES|^PCL|^PLP|^PTA|^PEPS|MAITRE|MAITRESSE|EDUCATEUR|EDUCATRICE|MONITEUR|MONITRICE|ALPHABETISEUR|ANIMATEUR|ANIMATRICE|FRANCAIS|ANGLAIS|ESPAGNOL|ALLEMAND|PHILOSOPH|MATHEMATIQ|HISTOIRE|GEOGRAPH|SCIENCES|PHYSIQUE|CHIMIE|BIOLOGIE|^EPS|LETTRES|PRIMAIRE|PRESCOLAIRE|^COLLEGE|^LYCEE|ALPHABETISATION',
   ],
   [
     'TECHNIQUE',
-    'CHAUFFEUR|MECANICIEN|TECHNICIEN|TECHNIQUE|INFORMATICIEN|INFORMATIQUE|BIBLIOTH|DOCUMENTALIST|LABORANTIN|LABORATOIRE|ELECTRICIEN|PLOMBIER|MENUISIER|MACON|JARDINIER|GARDIEN|PLANTON|MAN.{1,2}UVRE|CUISINIER|MAINTENANCE|OUVRIER|VEILLEUR|SENTINELLE|REPROGRAPH|IMPRIMEUR|AGENT DE SERVICE|AGENT D.?ENTRETIEN|HUISSIER',
+    'CHAUFFEUR|MECANICIEN|TECHNICIEN|TECHNIQUE|INFORMATICIEN|INFORMATIQUE|^INFORM|BIBLIOTH|DOCUMENTALIST|LABORANTIN|LABORATOIRE|ELECTRICIEN|PLOMBIER|MENUISIER|MACON|JARDINIER|GARDIEN|PLANTON|MAN.{1,2}UVRE|CUISINIER|MAINTENANCE|OUVRIER|VEILLEUR|SENTINELLE|REPROGRAPH|IMPRIMEUR|AGENT DE SERVICE|AGENT D.?ENTRETIEN|HUISSIER',
   ],
   [
     'ADMINISTRATIF',
-    'ECONOM|^ECON|INTENDANT|COMPTABLE|SECRETAIRE|SECRETARIAT|ADMINISTRAT|ATTACHE|COMMIS|^COM\\.|GESTIONNAIRE|AGENT SPECIAL|CHEF D.{1,3} BUREAU|CHEF D.{1,3} SERVICE|DIRECT(EUR|RICE) (GENERAL|CENTRAL|DEPARTEMENTAL|ADJOINT|DE LA|DES|DU)|CAISSIER|CAISSIERE|DACTYLO|ARCHIVISTE|SURVEILLANT|DES SAF|DE SAF|^SAF$|S\.A\.F|AGENT SUBALTERNE|COLLABORATEUR|CONSEILLER|JURISTE|ASSISTANT|CABINET|PROTOCOLE|CHEF D.{1,4} SECURITE|MINISTRE',
+    'ECONOM|^ECON|INTENDANT|COMPTABLE|SECRETAIRE|SECRETARIAT|ADMINISTRAT|ATTACHE|COMMIS|^COM\\.|GESTIONNAIRE|AGENT SPECIAL|CHEF D.{1,3} BUREAU|CHEF D.{1,3} SERVICE|DIRECT(EUR|RICE) (GENERAL|CENTRAL|DEPARTEMENTAL|ADJOINT|DE LA|DES|DU)|CAISSIER|CAISSIERE|DACTYLO|ARCHIVISTE|SURVEILLANT|DES SAF|DE SAF|^SAF$|S\.A\.F|AGENT SUBALTERNE|COLLABORATEUR|CONSEILLER|JURISTE|ASSISTANT|CABINET|PROTOCOLE|CHEF D.{1,4} SECURITE|MINISTRE|^GEST|^SEC$|^COLLAB|^COLL$|STATISTI|^C[.]?B$|^D[.]?G$|^SPAA$',
   ],
 ];
 
@@ -146,7 +149,12 @@ export function typePersonnelDe(f: {
 }): { code: string; source: string | null } {
   const duLieu = typeDuLieu(f.lieu);
   const lieu = `le lieu de travail « ${f.lieu?.nom ?? f.lieu?.sigle ?? ''} »`;
+  // La fonction dans la structure d'abord, si elle dit autre chose qu'enseignant (un chef nommé)
+  const chef = typeDuTexte(f.donnees?.FONCTION_STRUCTURE);
   for (const [champ, source] of [
+    ...(chef && chef !== 'ENSEIGNANT'
+      ? ([['FONCTION_STRUCTURE', 'la fonction dans la structure']] as const)
+      : []),
     ['FONCTION', 'la fonction'],
     ['FONCTION_STRUCTURE', 'la fonction dans la structure'],
   ] as const) {
@@ -204,7 +212,8 @@ export const SQL_TYPE_PERSONNEL = (() => {
       WHEN tq.lieu IS NOT NULL THEN tq.lieu
       WHEN tq.cat IS NOT NULL THEN 'ENSEIGNANT'
       ELSE 'A_PRECISER' END
-  FROM (SELECT coalesce(${motifs('tp.f')}, ${motifs('tp.s')}) AS cf, ${motifs('tp.g')} AS cg,
+  FROM (SELECT CASE WHEN tm.cs <> 'ENSEIGNANT' THEN tm.cs ELSE coalesce(tm.cfn, tm.cs) END AS cf,
+    tm.cg, tm.lieu, tm.cat FROM (SELECT ${motifs('tp.f')} AS cfn, ${motifs('tp.s')} AS cs, ${motifs('tp.g')} AS cg,
     CASE WHEN tp.st IS NULL OR tp.inconnu THEN NULL WHEN tp.st = 'ETABLISSEMENT' THEN 'ENSEIGNANT'
       WHEN tp.sigle ILIKE 'INRAP%' THEN 'CURRICULA' ELSE 'ADMINISTRATIF' END AS lieu,
     CASE WHEN a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE') THEN (SELECT vt.categorie
@@ -212,7 +221,7 @@ export const SQL_TYPE_PERSONNEL = (() => {
   FROM (SELECT ${sqlAPlat('FONCTION')} AS f, ${sqlAPlat('FONCTION_STRUCTURE')} AS s, ${sqlAPlat('GRADE')} AS g,
     st.type AS st, st.sigle AS sigle,
     ${sqlALaDisposition('a.id', 'a."structureId"')} AS inconnu
-    FROM (SELECT 1) un LEFT JOIN structure st ON st.id = a."structureId") tp) tq)`;
+    FROM (SELECT 1) un LEFT JOIN structure st ON st.id = a."structureId") tp) tm) tq)`;
 })();
 
 /**
