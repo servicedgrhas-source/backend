@@ -2528,6 +2528,8 @@ export class VerificationFichier {
   @Column({ type: 'int', default: 0 }) non: number;
   @Column({ type: 'int', default: 0 }) oui: number;
   @Column({ type: 'int', default: 0 }) aVerifier: number;
+  /** Réponses « même personne » / « autre » pour les lignes à vérifier (15/12/2026). */
+  @Column({ type: 'jsonb', default: () => "'{}'" }) tranches: unknown;
   @Column({ type: 'uuid', nullable: true }) creeParId: string | null;
   @Column({ type: 'varchar', nullable: true }) creePar: string | null;
   @Column({ type: 'timestamptz', default: () => 'now()' }) creeLe: Date;

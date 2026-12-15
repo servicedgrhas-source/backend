@@ -84,7 +84,28 @@ export interface LigneVerifiee {
   homonymes: string[];
   /** Les autres colonnes du fichier sur cette ligne (en-tête → valeur), pour les voir à l'écran. */
   valeurs: Record<string, string>;
+  /**
+   * « À vérifier » (nom écrit autrement, 15/12/2026) : ce que la personne devient si c'est la même
+   * que celle trouvée dans la base, ou si ce n'en est pas une ; `initial` pour revenir en arrière.
+   */
+  choix?: { initial: Etat; meme: Etat; autre: Etat };
+  /** La réponse donnée par la DGRHAS : même personne ou non, par qui, quand. */
+  tranche?: Tranche;
 }
+
+type Etat = Pick<
+  LigneVerifiee,
+  'decision' | 'recrutable' | 'situation' | 'groupe' | 'surete'
+>;
+export interface Tranche {
+  meme: boolean;
+  par: string;
+  le: string;
+}
+/** Les réponses gardées, par ligne du fichier (« feuille|ligne ») : elles survivent à « Revérifier ». */
+type Tranches = Record<string, Tranche>;
+const cleLigne = (l: { feuille: string; ligne: number }) =>
+  `${l.feuille}|${l.ligne}`;
 
 const COLONNES = [
   'Situation dans le système',
@@ -470,41 +491,65 @@ export class VerificationRecrutementService {
       groupe = 'Payé sur la bourse, pas recruté';
       recrutable = 'Oui : volontaire non recruté';
     }
-    let surete = '';
-    if (t) {
-      surete =
-        t.surete === 3
-          ? 'Même nom et même date de naissance'
-          : t.surete === 2
-            ? 'Même nom, date absente d’un côté'
-            : 'Nom écrit autrement : à vérifier';
-      if (t.surete === 1) {
-        decision = 'A_VERIFIER';
-        recrutable = `À vérifier (${recrutable})`;
-      }
-    }
     // Règle d'âge du recrutement : moins de 18 ans refusé, plus de 45 ans en contentieux
     const age = naissance ? annee - Number(naissance.slice(0, 4)) : null;
-    if (decision !== 'NON') {
+    const regleAge = (e: Etat): Etat => {
+      const x = { ...e };
+      if (x.decision === 'NON') return x;
       if (age !== null && age < 18) {
-        decision = 'NON';
-        recrutable = 'Non : moins de 18 ans';
-        groupe = 'Moins de 18 ans (refusé)';
+        x.decision = 'NON';
+        x.recrutable = 'Non : moins de 18 ans';
+        x.groupe = 'Moins de 18 ans (refusé)';
       } else if (age !== null && age > 45)
-        recrutable = `${decision === 'A_VERIFIER' ? 'À vérifier' : 'Oui'}, mais plus de 45 ans (contentieux)`;
-      else if (age === null) recrutable += ' — date de naissance manquante';
+        x.recrutable = `${x.decision === 'A_VERIFIER' ? 'À vérifier' : 'Oui'}, mais plus de 45 ans (contentieux)`;
+      else if (age === null) x.recrutable += ' — date de naissance manquante';
+      return x;
+    };
+    let etat: Etat = { decision, recrutable, situation, groupe, surete: '' };
+    let choix: LigneVerifiee['choix'];
+    if (t) {
+      const base: Etat = {
+        ...etat,
+        surete:
+          t.surete === 3
+            ? 'Même nom et même date de naissance'
+            : t.surete === 2
+              ? 'Même nom, date absente d’un côté'
+              : 'Nom écrit autrement : à vérifier',
+      };
+      etat = base;
+      if (t.surete === 1) {
+        etat = {
+          ...base,
+          decision: 'A_VERIFIER',
+          recrutable: `À vérifier (${recrutable})`,
+        };
+        const trouve = `« ${t.f.nom}${t.f.naissance ? `, né(e) le ${fr(t.f.naissance)}` : ''} » (${LIBELLE_BASE[t.f.base]})`;
+        choix = {
+          initial: regleAge(etat),
+          meme: regleAge({
+            ...base,
+            surete: `Vérifié : même personne que ${trouve}`,
+          }),
+          autre: regleAge({
+            decision: 'OUI',
+            recrutable: 'Oui : ce n’est pas la personne trouvée',
+            situation: `Pas la même personne que ${trouve} : inconnue du système`,
+            groupe: 'Pas la même personne (vérifié)',
+            surete: 'Vérifié : autre personne',
+          }),
+        };
+      }
     }
+    const final = regleAge(etat);
     return {
       feuille: '',
       ligne: 0,
       nom,
       naissance,
       age,
-      situation,
-      groupe,
-      decision,
-      recrutable,
-      surete,
+      ...final,
+      ...(choix ? { choix } : {}),
       bases: [...new Set(trouves.map((x) => LIBELLE_BASE[x.f.base]))],
       detail: trouves
         .slice(0, 6)
@@ -546,13 +591,16 @@ export class VerificationRecrutementService {
   }
 
   /** Résultat : chiffres, colonnes du fichier, et chaque ligne avec sa situation. */
-  private async resultat(contenu: Buffer, masquees: boolean) {
+  private async resultat(
+    contenu: Buffer,
+    masquees: boolean,
+    tranches: Tranches = {},
+  ) {
     const { feuilles, lignes, comptes, annee, colonnes } = await this.analyser(
       contenu,
       masquees,
     );
-    const total = (d: Decision) =>
-      lignes.filter((l) => l.decision === d).length;
+    this.appliquer(lignes, tranches);
     return {
       feuilles: feuilles.map((f) => ({
         nom: f.ws.name,
@@ -564,6 +612,17 @@ export class VerificationRecrutementService {
         fiches: comptes[b] ?? 0,
       })),
       annee,
+      ...this.chiffres(lignes),
+      colonnes,
+      lignes,
+    };
+  }
+
+  /** Les chiffres et la synthèse, recomptés sur les lignes. */
+  private chiffres(lignes: LigneVerifiee[]) {
+    const total = (d: Decision) =>
+      lignes.filter((l) => l.decision === d).length;
+    return {
       personnes: lignes.length,
       non: total('NON'),
       oui: total('OUI'),
@@ -571,9 +630,87 @@ export class VerificationRecrutementService {
       plusDe45: lignes.filter((l) => l.decision !== 'NON' && (l.age ?? 0) > 45)
         .length,
       synthese: this.synthese(lignes),
-      colonnes,
-      lignes,
     };
+  }
+
+  /** Les réponses « même personne » / « autre personne » données pour les lignes à vérifier. */
+  private appliquer(lignes: LigneVerifiee[], tranches: Tranches) {
+    for (const l of lignes) {
+      const t = tranches[cleLigne(l)];
+      if (!l.choix) continue;
+      Object.assign(
+        l,
+        t ? l.choix[t.meme ? 'meme' : 'autre'] : l.choix.initial,
+      );
+      if (t) l.tranche = t;
+      else delete l.tranche;
+    }
+  }
+
+  /**
+   * « À vérifier » tranché (15/12/2026) : c'est la même personne que celle trouvée dans la base
+   * (elle prend sa situation), ou non (elle est inconnue du système) ; `meme: null` revient à
+   * « à vérifier ». Les bases ne sont pas touchées ; la réponse reste après « Revérifier ».
+   */
+  async trancher(
+    u: UtilisateurConnecte,
+    id: number,
+    corps: { feuille?: string; ligne?: number; meme?: boolean | null },
+  ) {
+    await this.meta(id);
+    const [{ resultat, tranches }] = await this.db.query<
+      {
+        resultat: { lignes: LigneVerifiee[] } & Record<string, unknown>;
+        tranches: Tranches;
+      }[]
+    >(`SELECT resultat, tranches FROM verification_fichier WHERE id = $1`, [
+      id,
+    ]);
+    const l = resultat.lignes.find(
+      (x) => x.feuille === corps.feuille && x.ligne === Number(corps.ligne),
+    );
+    if (!l)
+      throw new NotFoundException(
+        'Cette ligne n’est pas dans la vérification.',
+      );
+    if (!l.choix)
+      throw new BadRequestException(
+        l.decision === 'A_VERIFIER'
+          ? 'Cette vérification a été faite avant le 15/12/2026 : cliquez d’abord sur « Revérifier avec les bases d’aujourd’hui ».'
+          : 'Cette personne n’est pas « à vérifier ».',
+      );
+    const cle = cleLigne(l);
+    if (corps.meme === null || corps.meme === undefined) delete tranches[cle];
+    else
+      tranches[cle] = {
+        meme: !!corps.meme,
+        par: u.nom,
+        le: new Date().toISOString(),
+      };
+    this.appliquer(resultat.lignes, tranches);
+    const c = this.chiffres(resultat.lignes);
+    await this.db.query(
+      `UPDATE verification_fichier SET resultat = $2, tranches = $3, personnes = $4, non = $5, oui = $6, "aVerifier" = $7
+        WHERE id = $1`,
+      [
+        id,
+        JSON.stringify({ ...resultat, ...c }),
+        JSON.stringify(tranches),
+        c.personnes,
+        c.non,
+        c.oui,
+        c.aVerifier,
+      ],
+    );
+    return this.lire(id);
+  }
+
+  private async tranches(id: number) {
+    const [v] = await this.db.query<{ tranches: Tranches | null }[]>(
+      `SELECT tranches FROM verification_fichier WHERE id = $1`,
+      [id],
+    );
+    return v?.tranches ?? {};
   }
 
   /* --------------------- Vérifications gardées (14/12/2026) --------------------- */
@@ -658,7 +795,11 @@ export class VerificationRecrutementService {
   /** Refait la vérification du même fichier avec les bases d'aujourd'hui. */
   async reverifier(id: number) {
     const v = await this.meta(id);
-    const r = await this.resultat(await this.contenu(id), v.masquees);
+    const r = await this.resultat(
+      await this.contenu(id),
+      v.masquees,
+      await this.tranches(id),
+    );
     await this.db.query(
       `UPDATE verification_fichier SET resultat = $2, personnes = $3, non = $4, oui = $5, "aVerifier" = $6, "verifieLe" = now()
         WHERE id = $1`,
@@ -672,7 +813,11 @@ export class VerificationRecrutementService {
     const v = await this.meta(id);
     return {
       nom: v.nomFichier,
-      contenu: await this.excel(await this.contenu(id), v.masquees),
+      contenu: await this.excel(
+        await this.contenu(id),
+        v.masquees,
+        await this.tranches(id),
+      ),
     };
   }
 
@@ -688,9 +833,10 @@ export class VerificationRecrutementService {
   }
 
   /** Le fichier reçu, avec la situation de chaque personne à droite et une feuille « Synthèse ». */
-  async excel(contenu: Buffer, masquees: boolean) {
-    const { wb, feuilles, lignes, sorties, comptes, annee } =
+  async excel(contenu: Buffer, masquees: boolean, tranches: Tranches = {}) {
+    const { wb, feuilles, lignes, sorties, comptes, annee, colonnes } =
       await this.analyser(contenu, masquees);
+    this.appliquer(lignes, tranches);
     const entetes = [...COLONNES, `Âge au 31/12/${annee}`];
     const debut = new Map<ExcelJS.Worksheet, number>();
     for (const f of feuilles) {
@@ -747,6 +893,57 @@ export class VerificationRecrutementService {
       (
         f.ws as unknown as { conditionalFormattings?: unknown[] }
       ).conditionalFormattings = [];
+    // Une feuille par réponse (15/12/2026) : les éligibles, les non éligibles, les « à vérifier »
+    const libre = (nom: string) =>
+      wb.getWorksheet(nom) ? `${nom} (vérification)` : nom;
+    for (const [nom, d] of [
+      ['Éligibles', 'OUI'],
+      ['Non éligibles', 'NON'],
+      ['À vérifier', 'A_VERIFIER'],
+    ] as [string, Decision][]) {
+      const choisies = lignes.filter((l) => l.decision === d);
+      if (!choisies.length) continue;
+      const w = wb.addWorksheet(libre(nom));
+      w.views = [{ state: 'normal' }];
+      const titres = [
+        'Ligne du fichier',
+        'Noms et prénoms',
+        'Date de naissance',
+        `Âge au 31/12/${annee}`,
+        'Peut être recruté ?',
+        'Situation dans le système',
+        'Trouvé dans',
+        'Détail',
+        ...colonnes,
+      ];
+      w.columns = titres.map((t, k) => ({
+        header: t,
+        width: [10, 36, 14, 10, 34, 52, 30, 70][k] ?? 18,
+      }));
+      w.getRow(1).eachCell((cel) => {
+        cel.style = {
+          font: { bold: true, color: { argb: 'FFFFFFFF' } },
+          fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: VERT } },
+          alignment: { wrapText: true, vertical: 'middle' },
+        };
+      });
+      for (const l of choisies)
+        w.addRow([
+          feuilles.length > 1 ? `${l.feuille} · ${l.ligne}` : l.ligne,
+          l.nom,
+          fr(l.naissance),
+          l.age,
+          l.recrutable,
+          l.situation,
+          l.bases.join(', '),
+          l.detail.join(' · '),
+          ...colonnes.map((c) => l.valeurs[c] ?? ''),
+        ]);
+      w.autoFilter = {
+        from: { row: 1, column: 1 },
+        to: { row: 1, column: titres.length },
+      };
+    }
     const nomSynthese = wb.getWorksheet('Synthèse')
       ? 'Synthèse (vérification)'
       : 'Synthèse';

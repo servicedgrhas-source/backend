@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
   NotFoundException,
   Param,
   ParseIntPipe,
@@ -219,6 +220,18 @@ export class DossiersController {
   @Post('rapprochement/recrutables/:id/reverifier')
   reverifier(@Param('id', ParseIntPipe) id: number) {
     return this.verification.reverifier(id);
+  }
+
+  /** « À vérifier » : même personne que celle trouvée dans la base, ou non (15/12/2026). */
+  @Roles(...ROLES_TRAITEMENT)
+  @Post('rapprochement/recrutables/:id/trancher')
+  @HttpCode(200)
+  trancher(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() corps: { feuille?: string; ligne?: number; meme?: boolean | null },
+  ) {
+    return this.verification.trancher(u, id, corps);
   }
 
   @Roles(...ROLES_TRAITEMENT)
