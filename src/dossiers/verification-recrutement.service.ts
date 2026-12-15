@@ -8,7 +8,10 @@ import type { UtilisateurConnecte } from '../auth/auth';
 import { InjectDataSource } from '@nestjs/typeorm';
 import ExcelJS from 'exceljs';
 import { DataSource } from 'typeorm';
-import { valeurCellule } from '../common/excel';
+import {
+  reparerMiseEnFormeConditionnelle,
+  valeurCellule,
+} from '../common/excel';
 import { motsDuNom, ressemblance } from '../common/ressemblance';
 import { cleCompacte, lireDate, nettoyer } from '../common/texte';
 import { COLONNE_NOM } from './rapprochement.service';
@@ -762,6 +765,8 @@ export class VerificationRecrutementService {
           ' · ',
         )}. Règle d’âge : moins de 18 ans refusé, plus de 45 ans en contentieux.`,
     ]);
+    // (les couleurs des doublons du fichier reçu : sinon Excel dit le fichier abîmé)
+    reparerMiseEnFormeConditionnelle(wb);
     return Buffer.from(await wb.xlsx.writeBuffer());
   }
 }

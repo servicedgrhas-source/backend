@@ -299,3 +299,63 @@ export async function lireFeuilleBrute(
   });
   return lignes;
 }
+
+/** Les règles de mise en forme conditionnelle qu'ExcelJS sait réécrire. */
+const REGLES_ECRITES = new Set([
+  'expression',
+  'cellIs',
+  'top10',
+  'aboveAverage',
+  'dataBar',
+  'colorScale',
+  'iconSet',
+  'containsText',
+  'timePeriod',
+]);
+
+type MiseEnForme = { ref: string; rules: Record<string, unknown>[] };
+
+/**
+ * Avant de réécrire un classeur REÇU (15/12/2026) : ExcelJS lit les règles « valeurs en double »
+ * ou « valeurs uniques » mais ne sait pas les écrire ; il laisse alors une mise en forme
+ * conditionnelle vide, qu'Excel refuse (« Nous avons trouvé un problème dans le contenu… »).
+ * Ces règles sont refaites en formule (NB.SI sur la même plage) : les doublons restent en couleur.
+ * Une autre règle qu'il ne sait pas écrire est laissée de côté ; une mise en forme vide est retirée.
+ */
+export function reparerMiseEnFormeConditionnelle(wb: ExcelJS.Workbook) {
+  for (const ws of wb.worksheets) {
+    const liste = (ws as unknown as { conditionalFormattings?: MiseEnForme[] })
+      .conditionalFormattings;
+    if (!liste?.length) continue;
+    const gardees: MiseEnForme[] = [];
+    for (const cf of liste) {
+      const plages = cf.ref.split(/\s+/).filter(Boolean);
+      const absolue = (p: string) =>
+        p.replace(/([A-Z]+)(\d+)/g, (_m, c: string, l: string) =>
+          ['$', c, '$', l].join(''),
+        );
+      const premiere = (plages[0] ?? '').split(':')[0];
+      const compte = plages
+        .map((p) => `COUNTIF(${absolue(p)},${premiere})`)
+        .join('+');
+      const regles: Record<string, unknown>[] = [];
+      for (const r of cf.rules) {
+        if (
+          (r.type === 'duplicateValues' || r.type === 'uniqueValues') &&
+          premiere
+        )
+          regles.push({
+            type: 'expression',
+            priority: r.priority,
+            style: r.style,
+            formulae: [
+              `AND(${premiere}<>"",${compte}${r.type === 'duplicateValues' ? '>1' : '=1'})`,
+            ],
+          });
+        else if (REGLES_ECRITES.has(String(r.type))) regles.push(r);
+      }
+      if (regles.length) gardees.push({ ...cf, rules: regles });
+    }
+    liste.splice(0, liste.length, ...gardees);
+  }
+}
