@@ -41,14 +41,14 @@ export class TerrainController {
     return this.service.retours(u);
   }
 
-  /** La photo d'une pièce prise sur place, rangée dans la fiche de l'agent. */
+  /** La photo d'une pièce prise sur place (ou ses pages scannées en un PDF, 15/12/2026), rangée dans la fiche de l'agent. */
   @Post('agent/:id/piece')
   @HttpCode(200)
   @UseInterceptors(
     FileInterceptor('fichier', {
       limits: { fileSize: 8 * 1024 * 1024 },
       fileFilter: (_req, f, cb) =>
-        cb(null, /\.(jpe?g|png)$/i.test(f.originalname)),
+        cb(null, /\.(pdf|jpe?g|png)$/i.test(f.originalname)),
     }),
   )
   pieceTerrain(
