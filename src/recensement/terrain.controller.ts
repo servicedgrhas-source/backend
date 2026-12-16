@@ -38,6 +38,18 @@ export class TerrainController {
     private readonly refs: ReferentielsService,
   ) {}
 
+  private async avecChoix<T extends { colonnes: { code: string }[] }>(c: T): Promise<T> {
+    const choix = await listesDeChoixTerrain((l) =>
+      this.refs.listeEntiere(l),
+    );
+    return {
+      ...c,
+      colonnes: c.colonnes.map((x) =>
+        choix[x.code] ? { ...x, choix: choix[x.code] } : x,
+      ),
+    };
+  }
+
   /** Ce que le contrôle a refusé ou rejeté du travail de ce compte, avec le motif. */
   @Get('retours')
   retours(@Utilisateur() u: UtilisateurConnecte) {
@@ -91,11 +103,11 @@ export class TerrainController {
 
   /** Tout un département : ses écoles et leurs agents, d'un seul téléchargement. */
   @Get('departement/:id')
-  departement(
+  async departement(
     @Utilisateur() u: UtilisateurConnecte,
     @Param('id', ParseIntPipe) id: number,
   ) {
-    return this.service.departement(u, id);
+    return this.avecChoix(await this.service.departement(u, id));
   }
 
   /** Base complète : le plan (départements, écoles, agents) pour la barre de progression. */
@@ -129,13 +141,8 @@ export class TerrainController {
   @Get('colonnes')
   async colonnes() {
     const c = this.service.colonnes();
-    // Grade, spécialité, fonction : choisis dans une liste (avec recherche), gardée sur l'appareil
-    const choix = await listesDeChoixTerrain((l) => this.refs.listeEntiere(l));
     return {
-      ...c,
-      colonnes: c.colonnes.map((x) =>
-        choix[x.code] ? { ...x, choix: choix[x.code] } : x,
-      ),
+      ...(await this.avecChoix(c)),
       referentiels: await this.service.referentielsEcole(),
     };
   }
@@ -183,11 +190,11 @@ export class TerrainController {
   }
 
   @Get('ecole/:id')
-  paquet(
+  async paquet(
     @Utilisateur() u: UtilisateurConnecte,
     @Param('id', ParseIntPipe) id: number,
   ) {
-    return this.service.paquet(u, id);
+    return this.avecChoix(await this.service.paquet(u, id));
   }
 
   /** Signalements du terrain (absent, parti, inconnu ici) : à traiter, ou déjà traités (?traites=1). */
