@@ -9,8 +9,11 @@ import {
 import * as bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
 import ExcelJS from 'exceljs';
+import { ModuleRef } from '@nestjs/core';
 import { DataSource } from 'typeorm';
 import { Structure } from '../entities';
+import { CircuitService } from '../circuit/circuit.service';
+import { cycleInspectionDe } from '../circuit/inspection-du-cycle';
 import type { UtilisateurConnecte } from '../auth/auth';
 import { JournalService } from '../core/core.service';
 import { auteurDe, RecensementService } from './recensement.service';
@@ -85,11 +88,35 @@ export interface SaisieConstatEcole {
     localite?: string | null;
     departementId?: number | null;
     inspectionId?: number | null;
+    /**
+     * L'inspection n'est pas dans la liste du département : son nom, tel qu'écrit par l'équipe
+     * (15/12/2026). Le DG la crée en appliquant la correction.
+     */
+    inspectionNouvelle?: string | null;
     cycle?: string | null;
     latitude?: number | null;
     longitude?: number | null;
     precision?: number | null;
   } | null;
+}
+
+/**
+ * Le nom d'une inspection pour la comparer : sans « Inspection de », sans accents ni ponctuation, le
+ * préfixe de cycle écrit d'une seule façon (IEP → IEPA). Le préfixe compte : l'ICEG et l'IEPA d'une
+ * même ville sont deux inspections.
+ */
+export function cleInspection(t: string | null | undefined) {
+  const p: Record<string, string> = { IEP: 'IEPA', ICGE: 'ICEG', IDP: 'IP' };
+  return String(t ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/^\s*INSPECTION\s+(DE\s+LA|DE|DU|DES|D['’])?\s*/, '')
+    .replace(
+      /^\s*(IEPA|IEP|ICEG|ICGE|ILZ|IP|IDP)(?=[\s.-])/,
+      (m) => p[m.trim()] ?? m.trim(),
+    )
+    .replace(/[^A-Z0-9]+/g, '');
 }
 
 /** Cycles d'une école (ceux de l'organigramme). */
@@ -126,6 +153,7 @@ export class ConstatsTerrainService {
     private readonly ds: DataSource,
     private readonly rec: RecensementService,
     private readonly journal: JournalService,
+    private readonly modules: ModuleRef,
   ) {}
 
   /* ------------------------------ Agents ------------------------------ */
@@ -284,6 +312,7 @@ export class ConstatsTerrainService {
       localite?: string;
       departementId?: number;
       inspectionId?: number;
+      inspectionNouvelle?: string;
       cycle?: string;
       latitude?: number;
       longitude?: number;
@@ -323,6 +352,27 @@ export class ConstatsTerrainService {
         );
       out.inspectionId = insp;
     }
+    // Une inspection qui n'est pas dans la liste (15/12/2026) : si elle existe en fait sous ce nom dans
+    // le département, c'est elle ; sinon le nom part au contrôle, et le DG la crée
+    const nouvelle = texte(c.inspectionNouvelle, 120);
+    if (nouvelle && insp === null) {
+      const dep = out.departementId ?? s.departementId;
+      const memes = (
+        await this.ds.query<
+          { id: number; nom: string; sigle: string | null }[]
+        >(
+          `SELECT id, nom, sigle FROM structure WHERE type = 'INSPECTION' AND "departementId" = $1`,
+          [dep],
+        )
+      ).filter(
+        (i) =>
+          cleInspection(i.nom) === cleInspection(nouvelle) ||
+          cleInspection(i.sigle) === cleInspection(nouvelle),
+      );
+      if (memes.length) {
+        if (memes[0].id !== s.parentId) out.inspectionId = memes[0].id;
+      } else out.inspectionNouvelle = nouvelle;
+    }
     const cycle = c.cycle ? String(c.cycle) : null;
     if (cycle && cycle !== s.cycle) {
       if (!(cycle in CYCLES_ECOLE_TERRAIN))
@@ -333,6 +383,7 @@ export class ConstatsTerrainService {
       out.localite === undefined &&
       out.departementId === undefined &&
       out.inspectionId === undefined &&
+      out.inspectionNouvelle === undefined &&
       out.cycle === undefined
     )
       return null;
@@ -350,6 +401,50 @@ export class ConstatsTerrainService {
       if (pr !== null) out.precision = pr;
     }
     return out;
+  }
+
+  /**
+   * L'inspection écrite par l'équipe : celle du même nom dans le département de l'école si elle
+   * existe déjà (créée depuis), sinon le DG la crée sous la DDEPPSA du département.
+   */
+  private async inspectionDuTerrain(
+    u: UtilisateurConnecte,
+    ecole: Structure,
+    nom: string,
+  ): Promise<{ id: number }> {
+    const dep = ecole.departementId;
+    const existantes = await this.ds.query<
+      { id: number; nom: string; sigle: string | null }[]
+    >(
+      `SELECT id, nom, sigle FROM structure WHERE type = 'INSPECTION' AND "departementId" = $1`,
+      [dep],
+    );
+    const deja = existantes.find(
+      (i) =>
+        cleInspection(i.nom) === cleInspection(nom) ||
+        cleInspection(i.sigle) === cleInspection(nom),
+    );
+    if (deja) return deja;
+    if (u.role !== 'DG')
+      throw new BadRequestException(
+        `L’inspection « ${nom} » n’existe pas encore : seul le DG peut la créer en appliquant cette correction.`,
+      );
+    const [dd] = await this.ds.query<{ id: number }[]>(
+      `SELECT id FROM structure WHERE type = 'DDEPPSA' AND "departementId" = $1 ORDER BY id LIMIT 1`,
+      [dep],
+    );
+    if (!dd)
+      throw new BadRequestException(
+        'Pas de DDEPPSA pour ce département : créez d’abord l’inspection dans l’organigramme.',
+      );
+    const circuit = this.modules.get(CircuitService, { strict: false });
+    return circuit.enregistrerStructure(u, null, {
+      type: 'INSPECTION',
+      nom,
+      cycle: cycleInspectionDe(ecole.cycle),
+      departementId: dep,
+      parentId: dd.id,
+    });
   }
 
   /** Une école que l'équipe a trouvée mais qui n'est pas dans la liste : la DGRHAS la crée. */
@@ -486,6 +581,8 @@ export class ConstatsTerrainService {
           : JSON.stringify(v);
       if (k === 'departementId') return deps.get(Number(v)) ?? `n° ${t}`;
       if (k === 'inspectionId') return insps.get(Number(v)) ?? `n° ${t}`;
+      if (k === 'inspectionNouvelle')
+        return `${t} (pas dans la liste : à créer)`;
       if (k === 'cycle') return CYCLES_ECOLE_TERRAIN[t] ?? t;
       return t;
     };
@@ -493,6 +590,7 @@ export class ConstatsTerrainService {
       localite: 'Localité',
       departementId: 'Département',
       inspectionId: 'Inspection',
+      inspectionNouvelle: 'Inspection',
       cycle: 'Cycle',
     };
     return lignes
@@ -515,12 +613,16 @@ export class ConstatsTerrainService {
           corrections: correction
             ? Object.keys(LIBELLES)
                 .filter((k) => correction[k] !== undefined)
-                .map((k) => ({
-                  code: k,
-                  libelle: LIBELLES[k],
-                  avant: lisible(k, avant[k]),
-                  apres: lisible(k, correction[k]),
-                }))
+                .map((k) => {
+                  // Une inspection à créer : « avant », c'est l'inspection de la base
+                  const ka = k === 'inspectionNouvelle' ? 'inspectionId' : k;
+                  return {
+                    code: k,
+                    libelle: LIBELLES[k],
+                    avant: lisible(ka, avant[ka]),
+                    apres: lisible(k, correction[k]),
+                  };
+                })
             : [],
           // Où était l'équipe : à combien de l'école (position connue dans la base)
           distanceKm:
@@ -599,6 +701,14 @@ export class ConstatsTerrainService {
       if (typeof k.cycle === 'string') {
         s.cycle = k.cycle;
         changes.push('cycle');
+      }
+      // Inspection absente de la liste : le DG la crée (sous la DDEPPSA du département, préfixe de
+      // son cycle), puis l'école y est rattachée (15/12/2026)
+      if (typeof k.inspectionNouvelle === 'string') {
+        s.parentId = (
+          await this.inspectionDuTerrain(u, s, k.inspectionNouvelle)
+        ).id;
+        changes.push('inspection');
       }
       if (
         c.nomSurPlace &&
