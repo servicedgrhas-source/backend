@@ -59,6 +59,7 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 /uploads
 /uploads-essai
 /dist-essai
+/dist-essai-moi
 /essai.js
 
 # Installation npm lancée par erreur dans un sous-dossier
