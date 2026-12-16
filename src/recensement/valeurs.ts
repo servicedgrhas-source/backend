@@ -111,6 +111,9 @@ export function lireValeur(ch: ChampFiche, brut: unknown): ValeurLue {
   const texte = enTexte(brut).replace(/\s+/g, ' ').trim();
   switch (ch.type) {
     case 'TEXTE': {
+      // Le matricule solde, lettres en majuscules (« 179407z » → « 179407Z », 16/12/2026)
+      if (ch.code === 'MATRICULE_SOLDE')
+        return { valeur: texte.toUpperCase().slice(0, 500) };
       // « 103231--INSTITUTEUR » (code de la solde devant le libellé)
       const t =
         typeof brut === 'number'

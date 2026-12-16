@@ -93,8 +93,9 @@ export const COLONNES_TERRAIN = [
   'MATRICULE_SOLDE',
   'GRADE',
   'ECHELON',
+  // Une seule fonction à remplir sur le terrain (16/12/2026) : « Fonction dans la structure » (le
+  // poste de chef écrit par la nomination) est seulement montrée, voir LUES_SUR_LE_TERRAIN
   'FONCTION',
-  'FONCTION_STRUCTURE',
   'DIPLOME_PRO',
   'CYCLE',
   'SPECIALITE',
@@ -109,6 +110,9 @@ export const COLONNES_TERRAIN = [
   'NOMBRE_ENFANTS',
   'ENFANTS',
 ];
+
+/** Lues pour l'affichage seulement (pas à remplir) : le poste de chef écrit par la nomination. */
+export const LUES_SUR_LE_TERRAIN = ['FONCTION_STRUCTURE'];
 
 export interface ModificationTerrain {
   /** Clé de la ligne sur la tablette (pour dire ce qui est passé). */
@@ -524,7 +528,7 @@ export class TerrainService implements OnApplicationBootstrap {
               SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(donnees) AS e(k, v) WHERE k = ANY($2)
             ) AS donnees
          FROM agent_recense WHERE id = $1`,
-      [id, [...COLONNES_TERRAIN]],
+      [id, [...COLONNES_TERRAIN, ...LUES_SUR_LE_TERRAIN]],
     );
     if (!a) throw new NotFoundException('Agent introuvable.');
     if (
@@ -643,7 +647,10 @@ export class TerrainService implements OnApplicationBootstrap {
     }[],
     nomStruct: Map<number, string>,
   ) {
-    const codes = this.colonnes().colonnes.map((c) => c.code);
+    const codes = [
+      ...this.colonnes().colonnes.map((c) => c.code),
+      ...LUES_SUR_LE_TERRAIN,
+    ];
     const ids = ecoles.map((e) => e.id);
     const [agents, batiments, salles, classes, responsables, empreintes] =
       await Promise.all([
@@ -1266,7 +1273,8 @@ export class TerrainService implements OnApplicationBootstrap {
         .filter((ch): ch is NonNullable<typeof ch> => !!ch)
         .map((ch) => ({
           code: ch.code,
-          libelle: ch.libelle,
+          // Une seule fonction sur le terrain : ce que l'agent fait (16/12/2026)
+          libelle: ch.code === 'FONCTION' ? 'Fonction' : ch.libelle,
           type: ch.type,
           options: (ch.options ?? []).map((o) => ({
             code: o.code,
@@ -1285,7 +1293,10 @@ export class TerrainService implements OnApplicationBootstrap {
           obligatoirePour: ch.obligatoirePour ?? [],
           // Demandée seulement si… (le conjoint : marié)
           si: ch.si ?? null,
-          aide: ch.aide ?? '',
+          aide:
+            ch.code === 'FONCTION'
+              ? 'Ce que l’agent fait ici : enseignant, directeur d’école, surveillant général, secrétaire… Une seule fonction.'
+              : (ch.aide ?? ''),
         })),
       statuts: c.statuts
         .filter((s) => s.actif)
@@ -1460,7 +1471,10 @@ export class TerrainService implements OnApplicationBootstrap {
         'Cette structure est fermée : elle ne se recense plus.',
       );
     const champs = this.colonnes();
-    const codes = champs.colonnes.map((c) => c.code);
+    const codes = [
+      ...champs.colonnes.map((c) => c.code),
+      ...LUES_SUR_LE_TERRAIN,
+    ];
     const [inspection, responsable, batiments, salles, classes, agents] =
       await Promise.all([
         s.parentId
@@ -1618,6 +1632,8 @@ export class TerrainService implements OnApplicationBootstrap {
           m.donnees && typeof m.donnees === 'object'
             ? { ...m.donnees }
             : undefined;
+        // Le poste de chef vient de la nomination : le terrain ne l'écrit pas (16/12/2026)
+        if (donnees) for (const k of LUES_SUR_LE_TERRAIN) delete donnees[k];
         const presence = PRESENCES.includes(m.presence as never)
           ? m.presence
           : null;

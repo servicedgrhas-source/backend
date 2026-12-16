@@ -24,6 +24,8 @@ import {
 } from './constats-terrain.service';
 import { RecenseursService } from './recenseurs.service';
 import { type ModificationTerrain, TerrainService } from './terrain.service';
+import { ReferentielsService } from '../referentiels/referentiels.service';
+import { listesDeChoixTerrain } from './listes-terrain';
 
 /** Recensement sur le terrain : paquet d'une école, puis envoi de ce qui a été complété. */
 @Roles(...ROLES_TRAITEMENT, 'DDEPPSA', 'STRUCTURE', 'RECENSEUR')
@@ -33,6 +35,7 @@ export class TerrainController {
     private readonly service: TerrainService,
     private readonly recenseurs: RecenseursService,
     private readonly constats: ConstatsTerrainService,
+    private readonly refs: ReferentielsService,
   ) {}
 
   /** Ce que le contrôle a refusé ou rejeté du travail de ce compte, avec le motif. */
@@ -125,8 +128,14 @@ export class TerrainController {
 
   @Get('colonnes')
   async colonnes() {
+    const c = this.service.colonnes();
+    // Grade, spécialité, fonction : choisis dans une liste (avec recherche), gardée sur l'appareil
+    const choix = await listesDeChoixTerrain((l) => this.refs.listeEntiere(l));
     return {
-      ...this.service.colonnes(),
+      ...c,
+      colonnes: c.colonnes.map((x) =>
+        choix[x.code] ? { ...x, choix: choix[x.code] } : x,
+      ),
       referentiels: await this.service.referentielsEcole(),
     };
   }

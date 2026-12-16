@@ -473,6 +473,48 @@ export class ReferentielsService implements OnApplicationBootstrap {
   }
 
   /**
+   * Toute une liste de choix, d'un coup : le téléphone du recenseur la garde pour choisir sans réseau
+   * (grades, spécialités, fonctions ; 16/12/2026).
+   */
+  async listeEntiere(liste: string): Promise<OptionChoix[]> {
+    // Les grades officiels (table des grades) d'abord, puis ceux écrits sur au moins 3 fiches
+    if (liste === 'GRADE_OFFICIEL') {
+      const officiels = await this.refs.query<
+        { libelle: string; abreviation: string | null; categorie: string | null }[]
+      >(
+        `SELECT libelle, abreviation, categorie FROM grade ORDER BY categorie, libelle`,
+      );
+      return officiels.map((g) => ({
+        valeur: g.libelle,
+        libelle: g.libelle,
+        detail: [g.abreviation, g.categorie && `catégorie ${g.categorie}`]
+          .filter(Boolean)
+          .join(' · '),
+      }));
+    }
+    if (liste === 'GRADE_ECRIT')
+      return (
+        await this.refs.query<{ g: string; n: number }[]>(
+          `SELECT btrim(donnees->>'GRADE') AS g, count(*)::int AS n FROM agent_recense
+            WHERE coalesce(btrim(donnees->>'GRADE'), '') <> ''
+            GROUP BY 1 HAVING count(*) >= 3 ORDER BY count(*) DESC LIMIT 300`,
+        )
+      ).map((r) => ({
+        valeur: r.g,
+        libelle: r.g,
+        detail: `écrit sur ${r.n} fiches`,
+      }));
+    const suggestions = await this.suggestionsFiche(liste);
+    if (suggestions) return suggestions;
+    const lignes = await this.refs.query<{ libelle: string }[]>(
+      `SELECT r.libelle FROM referentiel r WHERE r.type = $1 AND r.actif
+        GROUP BY r.libelle ORDER BY min(r.ordre), r.libelle LIMIT 2000`,
+      [liste],
+    );
+    return lignes.map((l) => ({ valeur: l.libelle, libelle: l.libelle }));
+  }
+
+  /**
    * Valeurs proposées dans un champ « à choisir » : les écoles, inspections et structures viennent
    * de l'organigramme, le reste des référentiels. Recherche sur tous les mots tapés.
    */
