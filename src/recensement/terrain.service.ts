@@ -57,6 +57,22 @@ const SUR_LES_TABLETTES = `coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE
  * « à la disposition » (DDEPPSA ou DGRHAS faute d'école connue, ou retirés par une équipe) n'y
  * sont pas ; on les retrouve par leur nom (« Il travaille ici »). 15/12/2026.
  */
+/**
+ * Les unités d'une structure administrative dont les agents se recensent avec elle (17/12/2026 :
+ * à la DGRHAS, ses directions, services et bureaux) : jamais une inspection, une école, un
+ * organisme ou une direction centrale, qui se visitent pour eux-mêmes.
+ */
+const TYPES_UNITES_AGENTS = `('DIRECTION_DGRHAS', 'SERVICE_DGRHAS', 'BUREAU_DGRHAS', 'SERVICE', 'BUREAU', 'SERVICE_DEPARTEMENTAL')`;
+/** Chaque structure (racine) et ses unités sur 4 niveaux : (id de l'unité, racine, profondeur). */
+const unitesSql = (racines: string) => `RECURSIVE u AS (
+    SELECT s.id, s.id AS racine, 0 AS n FROM structure s WHERE ${racines}
+    UNION ALL
+    SELECT t.id, u.racine, u.n + 1 FROM structure t JOIN u ON t."parentId" = u.id
+     WHERE t.actif AND t.type IN ${TYPES_UNITES_AGENTS} AND u.n < 4
+  )`;
+/** Les colonnes ajoutées : l'unité de l'agent quand il n'est pas dans la structure elle-même. */
+const UNITE_DE_L_AGENT = `CASE WHEN u.n > 0 THEN agent_recense."structureId" END AS "uniteId",
+                  CASE WHEN u.n > 0 THEN (SELECT su.nom FROM structure su WHERE su.id = agent_recense."structureId") END AS unite`;
 const PAS_A_LA_DISPOSITION = `NOT ${sqlALaDisposition('agent_recense.id', 'agent_recense."structureId"')}`;
 /** Ligne de placement écrite par le recensement (lieu commence ainsi : pas compté par le placement automatique). */
 /** Les papiers déjà photographiés de l'agent (le recenseur ne les reprend pas, 15/12/2026). */
@@ -547,6 +563,20 @@ export class TerrainService implements OnApplicationBootstrap {
    * Qui modifie la fiche : le compte lui-même, sauf pour un agent hors de son périmètre rattaché
    * à une école de son périmètre (il est alors modifié comme par la DGRHAS, au nom du compte).
    */
+  /**
+   * La structure où noter le constat d'un agent vu en visitant ecoleId : son unité (direction,
+   * service, bureau) quand elle est sous la structure visitée, sinon la structure visitée.
+   */
+  private async uniteDeLAgent(agentId: number, ecoleId: number) {
+    const [r] = await this.ds.query<{ id: number }[]>(
+      `WITH RECURSIVE ${unitesSql('s.id = $2').replace(/^RECURSIVE /, '')}
+       SELECT a."structureId" AS id FROM agent_recense a JOIN u ON u.id = a."structureId"
+        WHERE a.id = $1 AND u.n > 0`,
+      [agentId, ecoleId],
+    );
+    return r?.id ?? ecoleId;
+  }
+
   private async auteurDuRattachement(
     u: UtilisateurConnecte,
     agentId: number,
@@ -653,10 +683,15 @@ export class TerrainService implements OnApplicationBootstrap {
    */
   private async empreintes(ids?: number[]): Promise<Map<number, string>> {
     const r = await this.ds.query<{ id: number; e: string }[]>(
-      `SELECT s.id, md5(s.xmin::text || '|' ||
-              coalesce((SELECT string_agg(a.id || ':' || a.xmin::text, ',' ORDER BY a.id) FROM agent_recense a
-                         WHERE a."structureId" = s.id AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL
-                           AND NOT ${sqlALaDisposition('a.id', 's.id')}), '') || '|' ||
+      // Les agents de ses unités comptent aussi (ils sont sur la tablette avec elle)
+      `WITH ${unitesSql(`s.actif ${ids ? 'AND s.id = ANY($1)' : ''}`)},
+       ag AS (SELECT u.racine, string_agg(a.id || ':' || a.xmin::text, ',' ORDER BY a.id) AS e
+                FROM u JOIN agent_recense a ON a."structureId" = u.id
+               WHERE coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL
+                 AND NOT ${sqlALaDisposition('a.id', 'a."structureId"')}
+               GROUP BY u.racine)
+       SELECT s.id, md5(s.xmin::text || '|' ||
+              coalesce((SELECT ag.e FROM ag WHERE ag.racine = s.id), '') || '|' ||
               coalesce((SELECT string_agg(b.id || ':' || b.xmin::text, ',' ORDER BY b.id) FROM batiment b WHERE b."structureId" = s.id), '') || '|' ||
               coalesce((SELECT string_agg(x.id || ':' || x.xmin::text, ',' ORDER BY x.id) FROM salle x WHERE x."structureId" = s.id), '') || '|' ||
               coalesce((SELECT string_agg(x.id || ':' || x.xmin::text, ',' ORDER BY x.id) FROM classe x WHERE x."structureId" = s.id), '') || '|' ||
@@ -733,14 +768,20 @@ export class TerrainService implements OnApplicationBootstrap {
             aControler: boolean;
             rang: number;
             piecesPrises: string[];
+            uniteId: number | null;
+            unite: string | null;
           }[]
         >(
-          `SELECT id, "structureId", "nomComplet", statut, matricule, (
+          // Les agents de la structure, puis ceux de ses unités (directions, services, bureaux),
+          // chacun avec son unité : on les recense en visitant la structure (17/12/2026)
+          `WITH ${unitesSql('s.id = ANY($1)')}
+           SELECT agent_recense.id, u.racine AS "structureId", "nomComplet", statut, matricule, (
                   SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(donnees) AS e(k, v) WHERE k = ANY($2)
-                ) AS donnees, ${EN_CONTROLE} AS "aControler", ${CONSTAT_DE_L_AGENT}, ${RANG_DANS_LA_STRUCTURE} AS rang, ${PIECES_PRISES}
-             FROM agent_recense
-            WHERE "structureId" = ANY($1) AND ${SUR_LES_TABLETTES} AND retrait IS NULL AND ${PAS_A_LA_DISPOSITION}
-            ORDER BY rang, "nomComplet"`,
+                ) AS donnees, ${EN_CONTROLE} AS "aControler", ${CONSTAT_DE_L_AGENT}, ${RANG_DANS_LA_STRUCTURE} AS rang, ${PIECES_PRISES},
+                  ${UNITE_DE_L_AGENT}
+             FROM agent_recense JOIN u ON u.id = agent_recense."structureId"
+            WHERE ${SUR_LES_TABLETTES} AND retrait IS NULL AND ${PAS_A_LA_DISPOSITION}
+            ORDER BY u.racine, u.n, rang, "nomComplet"`,
           [ids, codes],
         ),
         this.ds.query<
@@ -1616,14 +1657,18 @@ export class TerrainService implements OnApplicationBootstrap {
             aControler: boolean;
             rang: number;
             piecesPrises: string[];
+            uniteId: number | null;
+            unite: string | null;
           }[]
         >(
-          `SELECT id, "nomComplet", statut, matricule, (
+          `WITH ${unitesSql('s.id = $1')}
+           SELECT agent_recense.id, "nomComplet", statut, matricule, (
                   SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(donnees) AS e(k, v) WHERE k = ANY($2)
-                ) AS donnees, "modifieLe", ${EN_CONTROLE} AS "aControler", ${CONSTAT_DE_L_AGENT}, ${RANG_DANS_LA_STRUCTURE} AS rang, ${PIECES_PRISES}
-             FROM agent_recense
-            WHERE "structureId" = $1 AND ${SUR_LES_TABLETTES} AND retrait IS NULL AND ${PAS_A_LA_DISPOSITION}
-            ORDER BY rang, "nomComplet"`,
+                ) AS donnees, "modifieLe", ${EN_CONTROLE} AS "aControler", ${CONSTAT_DE_L_AGENT}, ${RANG_DANS_LA_STRUCTURE} AS rang, ${PIECES_PRISES},
+                  ${UNITE_DE_L_AGENT}
+             FROM agent_recense JOIN u ON u.id = agent_recense."structureId"
+            WHERE ${SUR_LES_TABLETTES} AND retrait IS NULL AND ${PAS_A_LA_DISPOSITION}
+            ORDER BY u.n, rang, "nomComplet"`,
           [id, codes],
         ),
       ]);
@@ -1723,6 +1768,12 @@ export class TerrainService implements OnApplicationBootstrap {
           );
         // Ce que l'équipe a constaté est gardé (bilan du recensement : qui a été vu, et comment)
         const ecoleConstat = Number(m.ecoleId ?? m.structureId) || null;
+        // Un agent d'une unité de la structure visitée (un bureau de la DGRHAS…) : son constat est
+        // noté dans son unité, là où il travaille (17/12/2026)
+        const lieuDuConstat =
+          m.agentId && ecoleConstat && !m.structureId
+            ? await this.uniteDeLAgent(Number(m.agentId), ecoleConstat)
+            : ecoleConstat;
         const observation = m.observation
           ? String(m.observation).replace(/\s+/g, ' ').trim().slice(0, 500) ||
             null
@@ -1774,7 +1825,7 @@ export class TerrainService implements OnApplicationBootstrap {
           await this.constats.noterAgent(
             u,
             Number(m.agentId),
-            ecoleConstat,
+            lieuDuConstat ?? ecoleConstat,
             presence,
             observation,
             m.constateLe,
@@ -1784,7 +1835,7 @@ export class TerrainService implements OnApplicationBootstrap {
         if (presence === 'PRESENT' && m.agentId)
           Object.assign(donnees ?? (m.donnees = {}), { PRESENCE_POSTE: 'OUI' });
         if (presence && presence !== 'PRESENT' && m.agentId) {
-          const ecole = Number(m.ecoleId ?? m.structureId);
+          const ecole = lieuDuConstat ?? Number(m.ecoleId ?? m.structureId);
           if (!ecole)
             throw new BadRequestException('École du signalement inconnue.');
           const [sig] = await this.ds.query<{ id: number }[]>(
