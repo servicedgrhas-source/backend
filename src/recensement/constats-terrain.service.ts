@@ -120,6 +120,8 @@ const minutesParAgent = (secondes: number, agents: number) =>
 export interface SaisieConstatEcole {
   etat?: string | null;
   nomSurPlace?: string | null;
+  /** Une unité de l'organigramme renommée sur place : le nom change tout de suite (17/12/2026). */
+  renommer?: boolean;
   responsable?: string | null;
   telephone?: string | null;
   observation?: string | null;
@@ -357,6 +359,21 @@ export class ConstatsTerrainService {
         `UPDATE constat_ecole SET signature = $2, signataire = coalesce($3, signataire), "signeeLe" = now()
           WHERE "campagneId" = ${CAMPAGNE_OUVERTE_SQL} AND "structureId" = $1 AND signature IS DISTINCT FROM $2`,
         [ecoleId, signature, signataire],
+      );
+    // Une unité (direction, service, bureau) renommée dans l'organigramme : le nouveau nom vaut tout
+    // de suite, l'ancien est gardé ; le contrôle vérifie après coup (rien n'attend, 17/12/2026)
+    if (
+      s.renommer &&
+      nomSurPlace &&
+      !['ETABLISSEMENT', 'INSPECTION'].includes(e.type)
+    )
+      await this.ds.query(
+        `UPDATE structure
+            SET "anciensNoms" = CASE WHEN coalesce("anciensNoms", '[]'::jsonb) ? nom THEN "anciensNoms"
+                                     ELSE coalesce("anciensNoms", '[]'::jsonb) || to_jsonb(nom) END,
+                nom = $2
+          WHERE id = $1 AND upper(trim(nom)) <> upper(trim($2))`,
+        [ecoleId, nomSurPlace],
       );
     return { ok: true };
   }
