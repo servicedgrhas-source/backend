@@ -46,8 +46,53 @@ export const ETATS_ECOLE: Record<string, string> = {
   FERMEE: 'Fermée (plus de classes)',
   INTROUVABLE: 'Introuvable à cet endroit',
   DEMENAGEE: 'A déménagé',
+  // Une unité de l'organigramme (direction, service, bureau) qu'on ne trouve pas sur place
+  // (protocole des structures administratives, 17/12/2026)
+  NEXISTE_PAS: 'N’existe pas sur place',
   AUTRE: 'Autre (voir l’observation)',
 };
+
+/** Les unités qu'une équipe peut proposer dans l'organigramme d'une structure administrative. */
+export const NIVEAUX_UNITE: Record<string, string> = {
+  DIRECTION: 'Direction',
+  SERVICE: 'Service',
+  BUREAU: 'Bureau',
+  SECRETARIAT: 'Secrétariat',
+};
+
+/**
+ * Le type d'une unité créée sous cette structure : celui de sa famille (DGRHAS, administration
+ * centrale, département). Un secrétariat est une unité du rang d'un bureau. null : impossible ici.
+ */
+export function typeUnite(typeParent: string, niveau: string): string | null {
+  const dgrhas = [
+    'DGRHAS',
+    'DIRECTION_DGRHAS',
+    'SERVICE_DGRHAS',
+    'BUREAU_DGRHAS',
+  ].includes(typeParent);
+  const departemental = [
+    'DDEPPSA',
+    'SERVICE_DEPARTEMENTAL',
+    'INSPECTION',
+  ].includes(typeParent);
+  if (typeParent === 'ETABLISSEMENT') return null;
+  if (niveau === 'DIRECTION')
+    return dgrhas
+      ? 'DIRECTION_DGRHAS'
+      : departemental
+        ? null
+        : 'DIRECTION_CENTRALE';
+  if (niveau === 'SERVICE')
+    return dgrhas
+      ? 'SERVICE_DGRHAS'
+      : departemental
+        ? 'SERVICE_DEPARTEMENTAL'
+        : 'SERVICE';
+  if (niveau === 'BUREAU' || niveau === 'SECRETARIAT')
+    return dgrhas ? 'BUREAU_DGRHAS' : 'BUREAU';
+  return null;
+}
 
 const LIBELLES_PRESENCE: Record<string, string> = {
   PRESENT: 'Présent',
@@ -142,6 +187,15 @@ export interface SaisiePropositionEcole {
   observation?: string | null;
   /** Clé de la proposition sur l'appareil (un renvoi ne la crée pas deux fois). */
   cle?: string;
+  /**
+   * Une unité de l'organigramme qui manque (direction, service, bureau, secrétariat), sous une
+   * structure de la base (parentId) ou sous une autre unité proposée dans la même visite (parentCle).
+   */
+  unite?: {
+    niveau?: string;
+    parentId?: number | null;
+    parentCle?: string | null;
+  } | null;
 }
 
 /** Échecs du mot de passe de secours, par compte (5, puis 15 minutes d'attente). */
@@ -452,8 +506,11 @@ export class ConstatsTerrainService {
     const nom = texte(s.nom, 200);
     if (!nom || nom.length < 3)
       throw new BadRequestException(
-        'Donnez le nom de l’école tel qu’écrit sur place.',
+        s.unite
+          ? 'Donnez le nom de l’unité tel qu’on le dit sur place.'
+          : 'Donnez le nom de l’école tel qu’écrit sur place.',
       );
+    const unite = s.unite ? await this.lireUnite(u, s.unite) : null;
     const cle = texte(s.cle, 64);
     // (renvoyée après une coupure : déjà reçue)
     if (cle) {
@@ -475,6 +532,9 @@ export class ConstatsTerrainService {
       longitude: lng !== null && lng >= -180 && lng <= 180 ? lng : null,
       precision: nombreOuNull(s.precision),
       agentsSurPlace: nombreOuNull(s.agentsSurPlace),
+      ...(unite
+        ? { unite: unite.unite, departementId: unite.departementId }
+        : {}),
     };
     const [r] = await this.ds.query<{ id: number }[]>(
       `INSERT INTO constat_ecole ("campagneId", "structureId", proposition, responsable, telephone, observation, par, "utilisateurId")
@@ -498,6 +558,139 @@ export class ConstatsTerrainService {
       },
     );
     return { ok: true, id: r.id };
+  }
+
+  /**
+   * L'unité proposée, vérifiée : son niveau, et la structure sous laquelle elle se place (dans le
+   * périmètre de l'équipe), ou l'unité proposée au-dessus d'elle dans la même visite.
+   */
+  private async lireUnite(
+    u: UtilisateurConnecte,
+    x: NonNullable<SaisiePropositionEcole['unite']>,
+  ) {
+    const niveau = String(x.niveau ?? '');
+    if (!NIVEAUX_UNITE[niveau])
+      throw new BadRequestException(
+        'Choisissez ce qu’est l’unité : direction, service, bureau ou secrétariat.',
+      );
+    const parentCle = texte(x.parentCle, 64);
+    if (parentCle) {
+      const [pp] = await this.ds.query<
+        { departementId: number | null; nom: string; type: string | null }[]
+      >(
+        `SELECT (proposition->>'departementId')::int AS "departementId", proposition->>'nom' AS nom,
+                proposition->'unite'->>'typeParent' AS type
+           FROM constat_ecole WHERE "structureId" IS NULL AND "utilisateurId" = $1 AND proposition->>'cle' = $2`,
+        [u.id, parentCle],
+      );
+      if (!pp)
+        throw new BadRequestException(
+          'L’unité au-dessus n’est pas encore arrivée : renvoyez.',
+        );
+      return {
+        departementId: pp.departementId,
+        unite: {
+          niveau,
+          parentId: null,
+          parentCle,
+          parentNom: pp.nom,
+          typeParent: pp.type,
+        },
+      };
+    }
+    const parentId = nombreOuNull(x.parentId);
+    const [p] = parentId
+      ? await this.ds.query<
+          {
+            id: number;
+            type: string;
+            nom: string;
+            sigle: string | null;
+            departementId: number | null;
+          }[]
+        >(
+          `SELECT id, type, nom, sigle, "departementId" FROM structure WHERE id = $1 AND actif`,
+          [parentId],
+        )
+      : [];
+    if (!p)
+      throw new BadRequestException(
+        'Choisissez sous quelle structure se trouve l’unité.',
+      );
+    const per = await this.rec.perimetre(u);
+    if (
+      !('tous' in per) &&
+      ('departementId' in per
+        ? per.departementId !== p.departementId
+        : !per.structures.includes(p.id))
+    )
+      throw new ForbiddenException(
+        'Cette structure n’est pas dans votre mission.',
+      );
+    if (!typeUnite(p.type, niveau))
+      throw new BadRequestException(
+        `Une ${NIVEAUX_UNITE[niveau].toLowerCase()} ne se place pas sous ${p.sigle || p.nom}.`,
+      );
+    return {
+      departementId: p.departementId,
+      unite: {
+        niveau,
+        parentId: p.id,
+        parentCle: null,
+        parentNom:
+          p.sigle && p.sigle !== p.nom ? `${p.sigle} — ${p.nom}` : p.nom,
+        typeParent: p.type,
+      },
+    };
+  }
+
+  /**
+   * Créer l'unité proposée par une équipe (la DGRHAS l'applique) : sous sa structure, ou sous
+   * l'unité proposée au-dessus d'elle, qui doit être créée d'abord.
+   */
+  private async creerUnite(
+    u: UtilisateurConnecte,
+    c: {
+      proposition: Record<string, unknown> | null;
+      utilisateurId: number | null;
+    },
+  ) {
+    const prop = c.proposition ?? {};
+    const un = (prop.unite ?? {}) as {
+      niveau?: string;
+      parentId?: number | null;
+      parentCle?: string | null;
+      parentNom?: string;
+    };
+    let parentId = un.parentId ?? null;
+    if (!parentId && un.parentCle) {
+      const [pp] = await this.ds.query<{ creee: number | null }[]>(
+        `SELECT (proposition->>'creee')::int AS creee FROM constat_ecole
+          WHERE "structureId" IS NULL AND "utilisateurId" = $1 AND proposition->>'cle' = $2`,
+        [c.utilisateurId, un.parentCle],
+      );
+      if (!pp?.creee)
+        throw new BadRequestException(
+          `Créez d’abord l’unité au-dessus : « ${un.parentNom ?? '?'} ».`,
+        );
+      parentId = pp.creee;
+    }
+    const [p] = await this.ds.query<{ type: string }[]>(
+      `SELECT type FROM structure WHERE id = $1`,
+      [parentId],
+    );
+    const type = p ? typeUnite(p.type, String(un.niveau)) : null;
+    if (!type)
+      throw new BadRequestException(
+        'Cette unité ne peut pas se placer là : créez-la dans l’organigramme, puis marquez « Vu ».',
+      );
+    const circuit = this.modules.get(CircuitService, { strict: false });
+    const creee = (await circuit.enregistrerStructure(u, null, {
+      type,
+      nom: String(prop.nom),
+      parentId,
+    })) as { id: number };
+    return creee.id;
   }
 
   /** Les constats sur les écoles à vérifier (et les écoles signalées absentes de la liste). */
@@ -664,9 +857,12 @@ export class ConstatsTerrainService {
         structureId: number | null;
         correction: Record<string, unknown> | null;
         nomSurPlace: string | null;
+        etat: string | null;
+        proposition: Record<string, unknown> | null;
+        utilisateurId: number | null;
       }[]
     >(
-      `SELECT id, "structureId", correction, "nomSurPlace" FROM constat_ecole WHERE id = $1 AND NOT traite`,
+      `SELECT id, "structureId", correction, "nomSurPlace", etat, proposition, "utilisateurId" FROM constat_ecole WHERE id = $1 AND NOT traite`,
       [id],
     );
     if (!c) throw new NotFoundException('Constat introuvable ou déjà traité.');
@@ -676,7 +872,50 @@ export class ConstatsTerrainService {
         'Dites pourquoi vous refusez : l’équipe le lira.',
       );
     let fiches = 0;
-    if (decision === 'APPLIQUER') {
+    // Une unité manquante de l'organigramme : créée à sa place (17/12/2026)
+    if (decision === 'APPLIQUER' && !c.structureId && c.proposition?.unite) {
+      const creee = await this.creerUnite(u, c);
+      await this.ds.query(
+        `UPDATE constat_ecole SET proposition = proposition || jsonb_build_object('creee', $2::int) WHERE id = $1`,
+        [id, creee],
+      );
+      await this.journal.log(
+        u,
+        'UNITE_CREEE_RECENSEMENT',
+        'structure',
+        String(creee),
+        { constat: id },
+      );
+    }
+    // Une unité qui n'existe pas sur place : retirée de l'organigramme (désactivée, rien n'est effacé),
+    // seulement si personne n'y est plus rattaché
+    else if (
+      decision === 'APPLIQUER' &&
+      c.structureId &&
+      c.etat === 'NEXISTE_PAS' &&
+      !c.correction &&
+      !c.nomSurPlace
+    ) {
+      const [n] = await this.ds.query<{ agents: number; unites: number }[]>(
+        `SELECT (SELECT count(*)::int FROM agent_recense WHERE "structureId" = $1 AND retrait IS NULL) AS agents,
+                (SELECT count(*)::int FROM structure WHERE "parentId" = $1 AND actif) AS unites`,
+        [c.structureId],
+      );
+      if (n.agents || n.unites)
+        throw new BadRequestException(
+          `${n.agents ? `${n.agents} agent(s)` : ''}${n.agents && n.unites ? ' et ' : ''}${n.unites ? `${n.unites} unité(s)` : ''} y sont encore rattachés : déplacez-les d’abord, ou marquez « Vu ».`,
+        );
+      await this.ds.query(`UPDATE structure SET actif = false WHERE id = $1`, [
+        c.structureId,
+      ]);
+      await this.journal.log(
+        u,
+        'UNITE_RETIREE_RECENSEMENT',
+        'structure',
+        String(c.structureId),
+        { constat: id },
+      );
+    } else if (decision === 'APPLIQUER') {
       if (!c.structureId)
         throw new BadRequestException(
           'Une école absente de la liste se crée dans Structures › Écoles ; marquez ensuite « Vu ».',
@@ -853,7 +1092,7 @@ export class ConstatsTerrainService {
       [campagneId],
     );
     const signalees = await this.ds.query<{ n: number }[]>(
-      `SELECT count(*)::int AS n FROM constat_ecole WHERE "campagneId" = $1 AND "structureId" IS NULL
+      `SELECT count(*)::int AS n FROM constat_ecole WHERE "campagneId" = $1 AND "structureId" IS NULL AND proposition->'unite' IS NULL
           ${departementId !== undefined ? `AND proposition->>'departementId' = $2::text` : ''}`,
       departementId !== undefined ? [campagneId, departementId] : [campagneId],
     );

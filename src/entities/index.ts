@@ -2173,6 +2173,8 @@ export class Classe {
   @Column() anneeScolaire: string;
   /** Code du niveau (référentiel NIVEAU : 6EME, 2NDE C, CM1…). */
   @Column() niveau: string;
+  /** Classe multigrade (17/12/2026) : les autres niveaux réunis dans la même classe (CE1 + CE2). */
+  @Column({ type: 'jsonb', default: () => "'[]'" }) autresNiveaux: string[];
   @Column() nom: string;
   @Column({ type: 'int', nullable: true }) salleId: number | null;
   @Column({ type: 'int', nullable: true }) effectif: number | null;

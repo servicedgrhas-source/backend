@@ -1605,6 +1605,27 @@ export class EtablissementsService {
       throw new BadRequestException(
         'Choisissez le niveau de la classe (ceux du cycle de l’école).',
       );
+    // Classe multigrade (17/12/2026) : les autres niveaux réunis avec le premier, du même cycle.
+    // Absents de la demande : on garde ceux qu'avait la classe.
+    let autresNiveaux: string[] | undefined;
+    if (Array.isArray(dto.autresNiveaux)) {
+      autresNiveaux = [
+        ...new Set(
+          dto.autresNiveaux
+            .map((v) => texte(v, 40))
+            .filter((v): v is string => !!v && v !== niveau),
+        ),
+      ].slice(0, 6);
+      for (const n of autresNiveaux)
+        if (
+          !(await this.refs.exist({
+            where: { type: 'NIVEAU', code: n, parent: s.cycle ?? '' },
+          }))
+        )
+          throw new BadRequestException(
+            `Classe multigrade : le niveau « ${n} » n’est pas un niveau du cycle de l’école.`,
+          );
+    }
     const nom = texte(dto.nom, 40);
     if (!nom)
       throw new BadRequestException(
@@ -1630,6 +1651,7 @@ export class EtablissementsService {
       );
     Object.assign(x, {
       niveau,
+      ...(autresNiveaux ? { autresNiveaux } : {}),
       nom,
       salleId: await this.verifierSalle(structureId, dto.salleId),
       effectif,

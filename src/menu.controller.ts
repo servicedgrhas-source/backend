@@ -157,8 +157,12 @@ export class MenuController {
     private readonly journal: JournalService,
   ) {}
 
-  /** Pour tous les comptes : le menu s'affiche avec ces noms. */
-  @Roles(...ROLES_INTERNES)
+  /**
+   * Pour tous les comptes : le menu s'affiche avec ces noms. (Le recenseur aussi : la coquille le
+   * demande au démarrage ; refusé, chaque ouverture de la tablette comptait deux refus pour l'outil
+   * de détection — vérification du 17/12/2026.)
+   */
+  @Roles(...ROLES_INTERNES, 'RECENSEUR')
   @Get('configuration')
   configuration(): ConfigMenu {
     try {

@@ -141,6 +141,13 @@ export interface ModificationTerrain {
   forcer?: boolean;
   /** Le temps passé sur l'agent depuis le dernier envoi (secondes, mesuré par la tablette). */
   dureeSecondes?: number | null;
+  /**
+   * L'unité où il travaille n'est pas sûre (protocole du 17/12/2026) : signalée au contrôle, avec
+   * l'observation, plutôt que choisie au hasard.
+   */
+  aVerifier?: boolean;
+  /** Ce qui n'est pas sûr, écrit par l'équipe. */
+  noteAVerifier?: string | null;
 }
 
 /** Un agent de la base qui ressemble à celui que l'équipe veut créer. */
@@ -190,16 +197,75 @@ export class TerrainService implements OnApplicationBootstrap {
     },
     plages: Map<number, PlageEnseignant[]>,
   ) {
-    if (s.type !== 'ETABLISSEMENT') return null;
+    // Une structure administrative a aussi ses jours et heures de travail (protocole du 17/12/2026),
+    // sans cours ni plages d'enseignants
+    const ecole = s.type === 'ETABLISSEMENT';
     const r = this.edt.reglages({
       cycle: s.cycle,
       reglagesEdt: s.reglagesEdt ?? null,
     });
     return {
       ...r,
-      parMatiere: PAR_MATIERE.includes(s.cycle ?? ''),
-      plages: Object.fromEntries(plages),
+      administratif: !ecole,
+      parMatiere: ecole && PAR_MATIERE.includes(s.cycle ?? ''),
+      plages: ecole ? Object.fromEntries(plages) : {},
     };
+  }
+
+  /**
+   * L'organigramme sous chaque structure administrative : ses unités (directions, services,
+   * bureaux… jamais les écoles), sur 4 niveaux au plus, avec leurs agents et ce que les équipes en
+   * ont dit pendant ce recensement (existe, n'existe pas).
+   */
+  private async unitesDe(ids: number[]) {
+    const m = new Map<
+      number,
+      {
+        id: number;
+        parentId: number;
+        niveau: number;
+        type: string;
+        nom: string;
+        sigle: string | null;
+        agents: number;
+        etat: string | null;
+      }[]
+    >();
+    if (!ids.length) return m;
+    const lignes = await this.ds.query<
+      {
+        racine: number;
+        id: number;
+        parentId: number;
+        niveau: number;
+        type: string;
+        nom: string;
+        sigle: string | null;
+        agents: number;
+        etat: string | null;
+      }[]
+    >(
+      `WITH RECURSIVE t AS (
+         SELECT s.id, s."parentId", s."parentId" AS racine, 1 AS niveau
+           FROM structure s WHERE s."parentId" = ANY($1) AND s.actif AND s.type <> 'ETABLISSEMENT'
+         UNION ALL
+         SELECT s.id, s."parentId", t.racine, t.niveau + 1
+           FROM structure s JOIN t ON s."parentId" = t.id
+          WHERE s.actif AND s.type <> 'ETABLISSEMENT' AND t.niveau < 4
+       )
+       SELECT t.racine, t.id, t."parentId", t.niveau, s.type, s.nom, nullif(s.sigle, s.nom) AS sigle,
+              (SELECT count(*)::int FROM agent_recense a WHERE a."structureId" = s.id AND a.retrait IS NULL) AS agents,
+              (SELECT c.etat FROM constat_ecole c WHERE c."structureId" = s.id AND c."campagneId" = ${CAMPAGNE_OUVERTE_SQL}) AS etat
+         FROM t JOIN structure s ON s.id = t.id
+        ORDER BY t.racine, t.niveau, s.nom`,
+      [ids],
+    );
+    for (const { racine, ...u } of lignes) {
+      const l = m.get(racine) ?? [];
+      if (l.length < 300) l.push(u);
+      m.set(racine, l);
+    }
+    return m;
   }
 
   /** Les plages déjà notées des enseignants de ces écoles, par école puis par agent. */
@@ -708,13 +774,14 @@ export class TerrainService implements OnApplicationBootstrap {
             id: number;
             structureId: number;
             niveau: string;
+            autresNiveaux: string[];
             nom: string;
             salleId: number | null;
             effectif: number | null;
             effectifFilles: number | null;
           }[]
         >(
-          `SELECT id, "structureId", niveau, nom, "salleId", effectif, "effectifFilles" FROM classe
+          `SELECT id, "structureId", niveau, "autresNiveaux", nom, "salleId", effectif, "effectifFilles" FROM classe
             WHERE "structureId" = ANY($1) AND "anneeScolaire" = $2 ORDER BY nom`,
           [ids, this.ecoles.annee()],
         ),
@@ -740,6 +807,9 @@ export class TerrainService implements OnApplicationBootstrap {
     const nomResp = new Map(responsables.map((x) => [x.id, x.nom]));
     const constatsEcoles = await this.constatsEcoles(ids);
     const plages = await this.plagesDe(ids);
+    const unitesParStructure = await this.unitesDe(
+      ecoles.filter((e) => e.type !== 'ETABLISSEMENT').map((e) => e.id),
+    );
     const telechargeLe = new Date().toISOString();
     return ecoles.map((s) => ({
       telechargeLe,
@@ -770,6 +840,9 @@ export class TerrainService implements OnApplicationBootstrap {
       batiments: batParEcole.get(s.id) ?? [],
       listeSalles: sallesParEcole.get(s.id) ?? [],
       listeClasses: classesParEcole.get(s.id) ?? [],
+      // L'organigramme sous une structure administrative (directions, services, bureaux), à
+      // confirmer sur place (protocole du 17/12/2026)
+      unites: unitesParStructure.get(s.id) ?? [],
       edt: this.edtDe(
         s,
         plages.get(s.id) ?? new Map<number, PlageEnseignant[]>(),
@@ -1519,13 +1592,14 @@ export class TerrainService implements OnApplicationBootstrap {
           {
             id: number;
             niveau: string;
+            autresNiveaux: string[];
             nom: string;
             salleId: number | null;
             effectif: number | null;
             effectifFilles: number | null;
           }[]
         >(
-          `SELECT id, niveau, nom, "salleId", effectif, "effectifFilles" FROM classe
+          `SELECT id, niveau, "autresNiveaux", nom, "salleId", effectif, "effectifFilles" FROM classe
             WHERE "structureId" = $1 AND "anneeScolaire" = $2 ORDER BY nom`,
           [id, this.ecoles.annee()],
         ),
@@ -1577,6 +1651,10 @@ export class TerrainService implements OnApplicationBootstrap {
       batiments,
       listeSalles: salles,
       listeClasses: classes,
+      unites:
+        s.type === 'ETABLISSEMENT'
+          ? []
+          : ((await this.unitesDe([id])).get(id) ?? []),
       edt: this.edtDe(
         s,
         (await this.plagesDe([id])).get(id) ??
@@ -1647,6 +1725,49 @@ export class TerrainService implements OnApplicationBootstrap {
           ? String(m.observation).replace(/\s+/g, ' ').trim().slice(0, 500) ||
             null
           : null;
+        // Un constat (présent, parti, inconnu…) ne se fait que dans une structure de sa mission ou
+        // de son périmètre : sinon « Ne travaille plus ici » retirerait un agent de n'importe quelle
+        // école du pays (vérification du 17/12/2026)
+        if (presence && m.agentId) {
+          if (!ecoleConstat)
+            throw new BadRequestException('École du constat inconnue.');
+          await this.ecoles.structure(u, ecoleConstat);
+        }
+        // Rattachement incertain : un signalement à vérifier, l'agent reste où il est
+        if (m.aVerifier && m.agentId) {
+          if (!ecoleConstat)
+            throw new BadRequestException('Structure du signalement inconnue.');
+          await this.ecoles.structure(u, ecoleConstat);
+          await this.ds.query(
+            `INSERT INTO signalement_terrain ("agentId", "structureId", etat, observation, par, "campagneId")
+             SELECT $1, $2, 'A_VERIFIER', $3, $4, (SELECT id FROM campagne_recensement WHERE "clotureLe" IS NULL ORDER BY debut DESC, id DESC LIMIT 1)
+              WHERE NOT EXISTS (SELECT 1 FROM signalement_terrain WHERE "agentId" = $1 AND "structureId" = $2 AND etat = 'A_VERIFIER' AND NOT traite)`,
+            [
+              Number(m.agentId),
+              ecoleConstat,
+              m.noteAVerifier
+                ? String(m.noteAVerifier)
+                    .replace(/\s+/g, ' ')
+                    .trim()
+                    .slice(0, 500) || null
+                : observation,
+              auteurDe(u),
+            ],
+          );
+          if (
+            !presence &&
+            !m.structureId &&
+            !m.statut &&
+            (!donnees || !Object.keys(donnees).length)
+          ) {
+            resultats.push({ cle, ok: true, id: Number(m.agentId) });
+            await this.ds.query(
+              `INSERT INTO envoi_terrain (cle, resultat) VALUES ($1, $2) ON CONFLICT (cle) DO NOTHING`,
+              [cleEnvoi, JSON.stringify({ id: Number(m.agentId) })],
+            );
+            continue;
+          }
+        }
         if (presence && m.agentId && ecoleConstat)
           await this.constats.noterAgent(
             u,
