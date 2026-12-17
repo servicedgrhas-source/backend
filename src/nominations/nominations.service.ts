@@ -730,7 +730,7 @@ export class NominationsService {
          LEFT JOIN structure s ON s.id = a."structureId"
         WHERE ${mots.map((_, i) => `(a."nomNormalise" LIKE $${i + 1} OR coalesce(a.matricule, '') LIKE $${i + 1})`).join(' AND ')}
           ${dep ? `AND a."departementId" = ${Number(dep)}` : ''}
-          AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'
+          AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE'
         ORDER BY a."nomComplet" LIMIT 30`,
       mots.map((m) => `%${m}%`),
     );

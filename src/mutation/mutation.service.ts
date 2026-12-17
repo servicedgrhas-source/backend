@@ -463,8 +463,8 @@ export class MutationService {
    * hiérarchique a eu lieu sur papier).
    */
   /**
-   * Un agent ajouté au recensement n'est pas encore dans la base tant que le bureau du contrôle et le
-   * DG ne l'ont pas accepté (DG, 24/10/2026) : il ne peut pas encore déposer de demande.
+   * Un agent ajouté au recensement compte tout de suite (17/12/2026 : le contrôle vérifie après
+   * coup, rien ne l'attend) ; seul un agent rejeté par le DG ne peut pas déposer de demande.
    */
   private async verifierAgent(agentId: number | null | undefined) {
     if (!agentId) return;
@@ -472,10 +472,6 @@ export class MutationService {
       `SELECT contentieux->>'etat' AS etat FROM agent_recense WHERE id = $1`,
       [agentId],
     );
-    if (a?.etat === 'EN_COURS' || a?.etat === 'CONTROLE')
-      throw new BadRequestException(
-        'Cet agent a été ajouté au recensement et n’est pas encore accepté dans la base (contrôle, puis décision du DG) : il ne peut pas encore déposer de demande.',
-      );
     if (a?.etat === 'REJETE')
       throw new BadRequestException(
         'Cet agent a été rejeté par le DG lors du recensement : il ne peut pas déposer de demande.',
@@ -848,7 +844,7 @@ export class MutationService {
     >(
       `SELECT a.id, a."numeroFiche", a."nomComplet", a.statut, a.matricule, a."departementId", a.donnees
          FROM agent_recense a
-        WHERE ${conds.join(' AND ')} AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'
+        WHERE ${conds.join(' AND ')} AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE'
         ORDER BY a."nomComplet" LIMIT 12`,
       params,
     );

@@ -76,7 +76,7 @@ const entiers = (v: string) => valeursDe(v).map(Number);
 const SQL_BOURSE = (champ: string) =>
   `coalesce(nullif(regexp_replace(${champ}, '^COM_', ''), ''), 'INCONNU')`;
 const SQL_GENRE_V = `CASE upper(coalesce(genre, '')) WHEN 'M' THEN 'M' WHEN 'F' THEN 'F' ELSE 'INCONNU' END`;
-const ADMIS = `a.retrait IS NULL AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'`;
+const ADMIS = `a.retrait IS NULL AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE'`;
 const LISTE_MAX = 300;
 const nf = new Intl.NumberFormat('fr-FR');
 const pourcent = (n: number, total: number) =>

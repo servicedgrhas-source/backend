@@ -265,13 +265,11 @@ export class PrestationsService {
     };
   }
 
-  /** Agent ajouté au recensement mais pas encore accepté (ou rejeté) : pas de demande. */
+  /** Agent rejeté par le DG au recensement : pas de demande (un ajout au contrôle compte tout de suite, 17/12/2026). */
   private verifierAgent(a: AgentRecense) {
-    if (a.contentieux && a.contentieux.etat !== 'CONFIRME')
+    if (a.contentieux?.etat === 'REJETE')
       throw new BadRequestException(
-        a.contentieux.etat === 'REJETE'
-          ? 'Cet agent a été rejeté par le DG lors du recensement : il ne peut pas déposer de demande.'
-          : 'Cet agent a été ajouté au recensement et n’est pas encore accepté dans la base du personnel (contrôle, puis décision du DG) : il ne peut pas encore déposer de demande.',
+        'Cet agent a été rejeté par le DG lors du recensement : il ne peut pas déposer de demande.',
       );
   }
 

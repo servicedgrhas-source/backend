@@ -105,7 +105,7 @@ export class ListeOfficielleService {
         `SELECT DISTINCT ON ("volontaireId") "volontaireId", "structureId"
            FROM agent_recense
           WHERE "volontaireId" = ANY($1) AND statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE')
-            AND retrait IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME'
+            AND retrait IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE'
           ORDER BY "volontaireId", ("structureId" IS NULL), id`,
         [ids],
       );

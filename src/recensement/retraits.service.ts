@@ -448,7 +448,7 @@ export class RetraitsService {
               (a.statut = 'VOLONTAIRE' AND (v.id IS NULL OR v.statut <> 'EN_POSTE')) AS "horsBourse"
          FROM agent_recense a LEFT JOIN volontaire v ON v.id = a."volontaireId"
         WHERE a.retrait IS NULL AND a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE')
-          AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'
+          AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE'
           AND (
             (v.statut = 'EN_POSTE' AND v.population <> a.statut)
             -- (volontaires hors de la bourse : tous, DG 02/12/2026)

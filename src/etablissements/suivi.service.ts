@@ -634,7 +634,7 @@ export class SuiviService implements OnApplicationBootstrap {
       // une sous-requête par structure coûtait plus d'une demi-seconde
       `WITH ag AS (
               SELECT "structureId" AS id, count(*)::int AS agents FROM agent_recense
-               WHERE "structureId" IS NOT NULL AND coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND retrait IS NULL
+               WHERE "structureId" IS NOT NULL AND coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND retrait IS NULL
                GROUP BY 1),
             pr AS (
               SELECT "structureId" AS id,

@@ -40,7 +40,7 @@ export class DashboardController {
       async () => {
         const lignes = await db.query<{ t: string; n: number }[]>(
           `SELECT ${SQL_TYPE_PERSONNEL} AS t, count(*)::int AS n FROM agent_recense a
-            WHERE coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND a.retrait IS NULL
+            WHERE coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL
               AND (a.statut NOT IN ('VOLONTAIRE', 'COMMUNAUTAIRE') OR EXISTS (SELECT 1 FROM volontaire vp
                    WHERE vp.id = a."volontaireId" AND vp.statut = 'EN_POSTE'))
             GROUP BY 1`,
@@ -153,7 +153,7 @@ export class DashboardController {
                  GROUP BY "nomNormalise", "dateNaissance" HAVING count(*) > 1) x),
              'parStatut', (SELECT coalesce(json_object_agg(statut, n), '{}') FROM (
                 SELECT statut, count(*)::int AS n FROM agent_recense
-                 WHERE coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND retrait IS NULL GROUP BY 1) s),
+                 WHERE coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND retrait IS NULL GROUP BY 1) s),
              -- Volontaires et communautaires : payés en bourse (rangés selon la bourse qui les paie)
              -- ou non payés (DG, 02/12/2026 : les cartes ne montrent que la bourse, l'écart est justifié)
              'bourse', (SELECT json_build_object(
@@ -163,10 +163,10 @@ export class DashboardController {
                 'communautairesNonPayes', count(*) FILTER (WHERE v.id IS NULL AND b.statut = 'COMMUNAUTAIRE'))
                 FROM agent_recense b LEFT JOIN volontaire v ON v.id = b."volontaireId" AND v.statut = 'EN_POSTE'
                WHERE b.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE') AND b.retrait IS NULL
-                 AND coalesce(b.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'),
+                 AND coalesce(b.contentieux->>'etat', 'CONFIRME') <> 'REJETE'),
              'retraits', (SELECT count(*) FROM agent_recense WHERE retrait IS NOT NULL))
            FROM (SELECT complet, contentieux, "structureId",
-                   (coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND retrait IS NULL) AS admise FROM agent_recense) a) AS personnel,
+                   (coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND retrait IS NULL) AS admise FROM agent_recense) a) AS personnel,
           (SELECT json_build_object(
              'volontaires', count(*) FILTER (WHERE population = 'VOLONTAIRE' AND statut = 'EN_POSTE'),
              'communautaires', count(*) FILTER (WHERE population = 'COMMUNAUTAIRE' AND statut = 'EN_POSTE'),

@@ -609,7 +609,7 @@ export class BourseService {
       }[]
     >(
       `SELECT "nomComplet", to_char("dateNaissance", 'YYYY-MM-DD') AS "dateNaissance", statut, "numeroFiche", matricule
-         FROM agent_recense WHERE statut IN ('FONCTIONNAIRE', 'CONTRACTUEL') AND "volontaireId" IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME'`,
+         FROM agent_recense WHERE statut IN ('FONCTIONNAIRE', 'CONTRACTUEL') AND "volontaireId" IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE'`,
     ))
       recrutes.ajouter(
         a.nomComplet,

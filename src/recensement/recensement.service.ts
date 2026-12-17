@@ -874,7 +874,7 @@ export class RecensementService {
          FROM agent_recense a
          LEFT JOIN structure s ON s.id = a."structureId"
          LEFT JOIN departement d ON d.id = a."departementId"
-        WHERE ${where} AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'
+        WHERE ${where} AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE'
         ORDER BY a."nomNormalise", a.id`,
       params,
     );
@@ -3182,7 +3182,7 @@ export class RecensementService {
         }[]
       >(
         `SELECT "nomComplet", to_char("dateNaissance", 'YYYY-MM-DD') AS "dateNaissance", "numeroFiche"
-           FROM agent_recense WHERE statut IN ('FONCTIONNAIRE', 'CONTRACTUEL') AND "volontaireId" IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME'`,
+           FROM agent_recense WHERE statut IN ('FONCTIONNAIRE', 'CONTRACTUEL') AND "volontaireId" IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE'`,
       ))
         etat.ajouter(x.nomComplet, x.dateNaissance, x.numeroFiche);
       for (const l of enPoste)

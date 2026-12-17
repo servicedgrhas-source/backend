@@ -171,7 +171,7 @@ export function conditionsCriteres(
   ajouter: (sql: string, ...valeurs: unknown[]) => void,
 ) {
   if (c.admis)
-    ajouter(`coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'`);
+    ajouter(`coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE'`);
   if (c.genre) ajouter(`${SQL_GENRE} ${UNE_DE}`, c.genre);
   if (c.categorie) ajouter(`${SQL_CATEGORIE} ${UNE_DE}`, c.categorie);
   if (c.cycle) ajouter(`${SQL_CYCLE} ${UNE_DE}`, c.cycle);

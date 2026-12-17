@@ -197,7 +197,7 @@ export class RetardsEchelonsService {
          LEFT JOIN structure s ON s.id = a."structureId"
         WHERE ${fp.sql.replace('$X', '$1')}
           AND a.statut IN ('FONCTIONNAIRE', 'CONTRACTUEL')
-          AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'`,
+          AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE'`,
       fp.params,
     );
     const mots = normaliser(f.recherche ?? '')
@@ -598,7 +598,7 @@ export class RetardsEchelonsService {
          LEFT JOIN structure s ON s.id = a."structureId"
         WHERE ${fp.sql.replace('$X', '$1')}
           AND a.statut IN ('FONCTIONNAIRE', 'CONTRACTUEL')
-          AND coalesce(a.contentieux->>'etat', 'CONFIRME') = 'CONFIRME'`,
+          AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE'`,
       fp.params,
     );
     const mots = normaliser(f.recherche ?? '')

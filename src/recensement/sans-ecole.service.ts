@@ -73,7 +73,7 @@ export class SansEcoleService {
       this.ds.query<FicheLieu[]>(
         `SELECT id, statut, "departementId", trim(donnees->>'LIEU_SERVICE') AS lieu, donnees->>'CYCLE' AS cycle
            FROM agent_recense
-          WHERE "structureId" IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND retrait IS NULL
+          WHERE "structureId" IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND retrait IS NULL
             AND coalesce(trim(donnees->>'LIEU_SERVICE'), '') <> ''
           ORDER BY id`,
       ),
@@ -82,7 +82,7 @@ export class SansEcoleService {
         // dans « lieuEcrit » (29/11/2026), à trancher ici
         `SELECT id, "structureId", "departementId", trim("lieuEcrit") AS lieu, donnees->>'CYCLE' AS cycle
            FROM agent_recense
-          WHERE "structureId" IS NOT NULL AND coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND retrait IS NULL
+          WHERE "structureId" IS NOT NULL AND coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND retrait IS NULL
             AND coalesce(trim("lieuEcrit"), '') <> ''
           ORDER BY id`,
       ),
@@ -348,7 +348,7 @@ export class SansEcoleService {
       l.reduce((n, x) => n + x.fiches, 0);
     const [{ n: sansLieu }] = await this.ds.query<{ n: number }[]>(
       `SELECT count(*)::int AS n FROM agent_recense
-        WHERE "structureId" IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME' AND retrait IS NULL
+        WHERE "structureId" IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND retrait IS NULL
           AND coalesce(trim(donnees->>'LIEU_SERVICE'), '') = ''`,
     );
     return {
@@ -410,7 +410,7 @@ export class SansEcoleService {
     const [{ n }] = await this.ds.query<{ n: number }[]>(
       `SELECT count(*)::int AS n FROM agent_recense
         WHERE "lieuEcrit" IS NOT NULL AND "structureId" IS NOT NULL AND retrait IS NULL
-          AND coalesce(contentieux->>'etat', 'CONFIRME') = 'CONFIRME'`,
+          AND coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE'`,
     );
     return { deplacees: d.reduce((s, x) => s + x.ids.length, 0), ecrits: n };
   }
