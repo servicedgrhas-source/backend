@@ -513,7 +513,10 @@ export class ExcelRecensementService {
     );
     const administratives = new Map<string, Structure[]>();
     for (const s of structures) {
-      if (!s.actif || ['ETABLISSEMENT', 'INSPECTION', 'DDEPPSA'].includes(s.type))
+      if (
+        !s.actif ||
+        ['ETABLISSEMENT', 'INSPECTION', 'DDEPPSA'].includes(s.type)
+      )
         continue;
       for (const t of new Set([normaliser(s.nom), normaliser(s.sigle)])) {
         if (!t) continue;
@@ -630,6 +633,7 @@ export class ExcelRecensementService {
       if (x.exemples.length < 5) x.exemples.push(ex);
     };
 
+    const campagneOuverte = await this.rec.campagneOuverte();
     const aCreer: AgentRecense[] = [];
     const aMettreAJour: AgentRecense[] = [];
     const majs: {
@@ -798,8 +802,12 @@ export class ExcelRecensementService {
           creePar: u.nom,
           modifiePar: u.nom,
         });
-        aCreer.push(a);
-        if (a.contentieux) rapport.contentieux++;
+        // Au contrôle : rattaché au recensement ouvert, comme un agent ajouté sur le terrain (sinon
+        // la page de contrôle du recensement ne le montre pas ; 17/12/2026)
+        if (a.contentieux) {
+          a.campagneRecensementId = campagneOuverte;
+          rapport.contentieux++;
+        }
         if (semblable) {
           rapport.memesProbables.n++;
           if (rapport.memesProbables.exemples.length < 5)

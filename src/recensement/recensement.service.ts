@@ -287,7 +287,7 @@ export class RecensementService {
   }
 
   /** Le recensement ouvert : ce que le recensement produit est rangé sous lui. */
-  private async campagneOuverte() {
+  async campagneOuverte() {
     return (await this.campagnes.ouverte())?.id ?? null;
   }
 
