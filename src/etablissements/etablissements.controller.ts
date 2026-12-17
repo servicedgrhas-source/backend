@@ -179,6 +179,7 @@ export class EtablissementsController {
       jours?: number[];
       creneaux?: string;
       heuresEnseignant?: number;
+      horaires?: unknown;
       general?: boolean;
     },
   ) {

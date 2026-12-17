@@ -1057,6 +1057,14 @@ export class Structure {
     jours?: number[];
     creneaux?: string;
     heuresEnseignant?: number;
+    /**
+     * Les horaires jour par jour (17/12/2026) : un samedi de 9 h à 12 h, un jeudi de 8 h à 15 h, avec
+     * une, deux, trois pauses… Clé : le jour (1 = lundi). Absent : les mêmes horaires chaque jour.
+     */
+    horaires?: Record<
+      string,
+      { debut: string; fin: string; pauses: { debut: string; fin: string }[] }
+    >;
   } | null;
   /** Position GPS prélevée sur place (mission de terrain, 21/11/2026). */
   @Column({ type: 'double precision', nullable: true }) latitude: number | null;
@@ -2021,6 +2029,14 @@ export class ConstatEcole {
     string,
     unknown
   > | null;
+  /**
+   * La signature du chef de la structure qui confirme la fin du recensement (17/12/2026) :
+   * image PNG tracée au doigt, son nom, et quand.
+   */
+  @Column({ type: 'text', nullable: true, select: false }) signature:
+    string | null;
+  @Column({ type: 'varchar', nullable: true }) signataire: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) signeeLe: Date | null;
   /** Décision du contrôle : APPLIQUEE, REFUSEE, VUE (rien à changer). */
   @Column({ type: 'varchar', nullable: true }) decision: string | null;
   /** Motif d'un refus (lu par l'équipe). */

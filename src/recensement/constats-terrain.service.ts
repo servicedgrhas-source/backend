@@ -126,6 +126,12 @@ export interface SaisieConstatEcole {
   /** L'équipe a fini cette école (true), ou la rouvre (false). */
   terminee?: boolean;
   /**
+   * La signature du chef de la structure, au doigt sur le téléphone, qui confirme la fin
+   * (17/12/2026) : une image PNG (data:image/png;base64,…), et son nom.
+   */
+  signature?: string | null;
+  signataire?: string | null;
+  /**
    * La base se trompe sur l'école : ce qui est vu sur place (localité, département, inspection,
    * cycle), et la position de l'équipe. Proposé au contrôle, jamais appliqué directement.
    */
@@ -302,6 +308,16 @@ export class ConstatsTerrainService {
       !!correction;
     const terminee =
       s.terminee === undefined ? null : s.terminee ? 'now()' : 'NULL';
+    const signature = s.signature ? String(s.signature) : null;
+    if (
+      signature &&
+      (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(signature) ||
+        signature.length > 600_000)
+    )
+      throw new BadRequestException(
+        'Signature illisible ou trop lourde : faites-la signer de nouveau.',
+      );
+    const signataire = texte(s.signataire, 200);
     await this.ds.query(
       `INSERT INTO constat_ecole ("campagneId", "structureId", etat, "nomSurPlace", responsable, telephone, observation, "termineeLe", par, "utilisateurId", le, traite, correction)
        VALUES (${CAMPAGNE_OUVERTE_SQL}, $1, $2, $3, $4, $5, $6, ${terminee ?? 'NULL'}, $7, $8, now(), $9, $10::jsonb)
@@ -315,7 +331,11 @@ export class ConstatsTerrainService {
                      par = EXCLUDED.par, "utilisateurId" = EXCLUDED."utilisateurId", le = now(),
                      correction = coalesce(EXCLUDED.correction, constat_ecole.correction),
                      decision = CASE WHEN EXCLUDED.correction IS NOT NULL THEN NULL ELSE constat_ecole.decision END,
-                     traite = CASE WHEN $9 THEN constat_ecole.traite ELSE false END`,
+                     traite = CASE WHEN $9 THEN constat_ecole.traite ELSE false END,
+                     -- (rouverte : la signature tombe ; une nouvelle remplace l'ancienne)
+                     signature = CASE WHEN ${terminee === 'NULL'} THEN NULL ELSE coalesce($11, constat_ecole.signature) END,
+                     signataire = CASE WHEN ${terminee === 'NULL'} THEN NULL ELSE coalesce($12, constat_ecole.signataire) END,
+                     "signeeLe" = CASE WHEN ${terminee === 'NULL'} THEN NULL WHEN $11::text IS NOT NULL THEN now() ELSE constat_ecole."signeeLe" END`,
       [
         ecoleId,
         etat,
@@ -327,8 +347,17 @@ export class ConstatsTerrainService {
         u.id,
         !aVerifier,
         correction ? JSON.stringify(correction) : null,
+        signature,
+        signataire,
       ],
     );
+    // (première fois : l'INSERT ne connaît pas encore la signature)
+    if (signature)
+      await this.ds.query(
+        `UPDATE constat_ecole SET signature = $2, signataire = coalesce($3, signataire), "signeeLe" = now()
+          WHERE "campagneId" = ${CAMPAGNE_OUVERTE_SQL} AND "structureId" = $1 AND signature IS DISTINCT FROM $2`,
+        [ecoleId, signature, signataire],
+      );
     return { ok: true };
   }
 
@@ -693,6 +722,39 @@ export class ConstatsTerrainService {
     return creee.id;
   }
 
+  /** La signature du chef de la structure (image), dans le périmètre de celui qui la regarde. */
+  async signature(u: UtilisateurConnecte, id: number) {
+    const [c] = await this.ds.query<
+      {
+        structureId: number | null;
+        departementId: number | null;
+        signature: string | null;
+        signataire: string | null;
+        signeeLe: string | null;
+      }[]
+    >(
+      `SELECT c."structureId", s."departementId", c.signature, c.signataire, c."signeeLe"
+         FROM constat_ecole c LEFT JOIN structure s ON s.id = c."structureId" WHERE c.id = $1`,
+      [id],
+    );
+    if (!c?.signature) throw new NotFoundException('Pas de signature.');
+    const p = await this.rec.perimetre(u);
+    if (
+      !('tous' in p) &&
+      ('departementId' in p
+        ? c.departementId !== p.departementId
+        : c.structureId === null || !p.structures.includes(c.structureId))
+    )
+      throw new ForbiddenException(
+        'Cette structure n’est pas dans votre périmètre.',
+      );
+    return {
+      signature: c.signature,
+      signataire: c.signataire,
+      signeeLe: c.signeeLe,
+    };
+  }
+
   /** Les constats sur les écoles à vérifier (et les écoles signalées absentes de la liste). */
   async liste(u: UtilisateurConnecte, traites = false) {
     const p = await this.rec.perimetre(u);
@@ -717,9 +779,12 @@ export class ConstatsTerrainService {
         motif: string | null;
         ecoleLat: number | null;
         ecoleLng: number | null;
+        signataire: string | null;
+        signeeLe: string | null;
+        signee: boolean;
       }[]
     >(
-      `SELECT c.id, c."structureId", s.nom AS ecole,
+      `SELECT c.id, c."structureId", s.nom AS ecole, c.signataire, c."signeeLe", c.signature IS NOT NULL AS signee,
               coalesce(s."departementId", (c.proposition->>'departementId')::int) AS "departementId",
               c.etat, c."nomSurPlace", c.responsable, c.telephone, c.observation, c.proposition,
               c."termineeLe", c.par, c.le, k.nom AS campagne, c.correction, c.decision, c.motif,

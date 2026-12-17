@@ -682,9 +682,11 @@ export class TerrainService implements OnApplicationBootstrap {
         termineeLe: string | null;
         par: string | null;
         le: string;
+        signataire: string | null;
+        signeeLe: string | null;
       }[]
     >(
-      `SELECT "structureId", etat, "nomSurPlace", responsable, telephone, observation, "termineeLe", par, le
+      `SELECT "structureId", etat, "nomSurPlace", responsable, telephone, observation, "termineeLe", par, le, signataire, "signeeLe"
          FROM constat_ecole WHERE "structureId" = ANY($1) AND "campagneId" = ${CAMPAGNE_OUVERTE_SQL}`,
       [ids],
     );

@@ -38,10 +38,10 @@ export class TerrainController {
     private readonly refs: ReferentielsService,
   ) {}
 
-  private async avecChoix<T extends { colonnes: { code: string }[] }>(c: T): Promise<T> {
-    const choix = await listesDeChoixTerrain((l) =>
-      this.refs.listeEntiere(l),
-    );
+  private async avecChoix<T extends { colonnes: { code: string }[] }>(
+    c: T,
+  ): Promise<T> {
+    const choix = await listesDeChoixTerrain((l) => this.refs.listeEntiere(l));
     return {
       ...c,
       colonnes: c.colonnes.map((x) =>
@@ -278,6 +278,16 @@ export class TerrainController {
     @Query('traites') traites?: string,
   ) {
     return this.constats.liste(u, traites === '1');
+  }
+
+  /** La signature du chef qui a confirmé la fin du recensement de la structure. */
+  @Roles(...ROLES_TRAITEMENT, 'DDEPPSA')
+  @Get('constats-ecoles/:id/signature')
+  signatureConstat(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.constats.signature(u, id);
   }
 
   /** Le contrôle décide : appliquer la correction de l'école, la refuser (motif), ou « vu ». */

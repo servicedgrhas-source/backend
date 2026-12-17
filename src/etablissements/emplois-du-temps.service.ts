@@ -37,6 +37,62 @@ const NOMS_JOURS_EDT = [
  * Emplois du temps (DG, 24/10/2026) : l'emploi du temps général de l'établissement (qui fait
  * français en 6ème 1, anglais en 5ème 2…) et celui de chaque enseignant, qu'on lui remet.
  */
+const HEURE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const enMinutes = (h: string) =>
+  Number(h.slice(0, 2)) * 60 + Number(h.slice(3, 5));
+
+/**
+ * Les horaires jour par jour, vérifiés (17/12/2026) : pour chaque jour travaillé, le début, la fin
+ * et les pauses (dans la journée, sans se chevaucher). Rien de donné : null (mêmes horaires partout).
+ */
+function lireHoraires(
+  brut: unknown,
+  jours: number[],
+): NonNullable<NonNullable<Structure['reglagesEdt']>['horaires']> | null {
+  if (!brut || typeof brut !== 'object') return null;
+  const nom = ['', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
+  const r: NonNullable<NonNullable<Structure['reglagesEdt']>['horaires']> = {};
+  for (const j of jours) {
+    const h = (brut as Record<string, unknown>)[String(j)] as
+      { debut?: unknown; fin?: unknown; pauses?: unknown } | undefined;
+    if (!h) continue;
+    const enTexte = (v: unknown) => (typeof v === 'string' ? v : '');
+    const debut = enTexte(h.debut);
+    const fin = enTexte(h.fin);
+    if (
+      !HEURE.test(debut) ||
+      !HEURE.test(fin) ||
+      enMinutes(fin) <= enMinutes(debut)
+    )
+      throw new BadRequestException(
+        `Horaires du ${nom[j]} : la fin doit être après le début.`,
+      );
+    const pauses = (Array.isArray(h.pauses) ? h.pauses : [])
+      .slice(0, 6)
+      .map((p: { debut?: unknown; fin?: unknown }) => ({
+        debut: enTexte(p?.debut),
+        fin: enTexte(p?.fin),
+      }))
+      .sort((a, b) => a.debut.localeCompare(b.debut));
+    let avant = enMinutes(debut);
+    for (const p of pauses) {
+      if (
+        !HEURE.test(p.debut) ||
+        !HEURE.test(p.fin) ||
+        enMinutes(p.debut) < avant ||
+        enMinutes(p.fin) <= enMinutes(p.debut) ||
+        enMinutes(p.fin) > enMinutes(fin)
+      )
+        throw new BadRequestException(
+          `Horaires du ${nom[j]} : chaque pause doit être dans la journée, sans en chevaucher une autre.`,
+        );
+      avant = enMinutes(p.fin);
+    }
+    r[String(j)] = { debut, fin, pauses };
+  }
+  return Object.keys(r).length ? r : null;
+}
+
 @Injectable()
 export class EmploisDuTempsService {
   constructor(
@@ -71,6 +127,7 @@ export class EmploisDuTempsService {
       creneaux,
       heuresEnseignant:
         propres.heuresEnseignant || this.etab.heuresEnseignant(s.cycle),
+      horaires: propres.horaires ?? null,
       propres: !!s.reglagesEdt,
     };
   }
@@ -86,6 +143,7 @@ export class EmploisDuTempsService {
       jours?: number[];
       creneaux?: string;
       heuresEnseignant?: number;
+      horaires?: unknown;
     } | null,
   ) {
     const s = await this.etab.structure(u, structureId);
@@ -106,10 +164,12 @@ export class EmploisDuTempsService {
         throw new BadRequestException(
           'Heures d’un enseignant par semaine : un nombre de 1 à 40.',
         );
+      const horaires = lireHoraires(dto.horaires, jours);
       reglages = {
         jours,
         creneaux: creneaux.map((c) => `${c.debut}-${c.fin}`).join(', '),
         heuresEnseignant: h,
+        ...(horaires ? { horaires } : {}),
       };
     }
     await this.structures.update(s.id, { reglagesEdt: reglages });
