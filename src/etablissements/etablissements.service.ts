@@ -1011,9 +1011,12 @@ export class EtablissementsService {
         matricule: string | null;
         grade: string | null;
         sexe: string | null;
+        aDesCours: boolean;
       }[]
     >(
       `SELECT id, "structureId", "nomComplet", statut, matricule, donnees->>'GRADE' AS grade,
+              EXISTS (SELECT 1 FROM horaire_agent h WHERE h."agentId" = agent_recense.id
+                        AND jsonb_array_length(coalesce(h.plages, '[]'::jsonb)) > 0) AS "aDesCours",
               coalesce(donnees->>'GENRE', donnees->>'SEXE') AS sexe, donnees->>'FONCTION' AS fonction,
               donnees->>'FONCTION_STRUCTURE' AS "fonctionStructure",
               donnees->>'SPECIALITE' AS specialite, donnees->>'DIPLOME_PRO' AS diplome,
@@ -1038,10 +1041,13 @@ export class EtablissementsService {
         matricule: l.matricule,
         grade: l.grade,
         sexe: l.sexe,
-        // Volontaires et communautaires sans fonction écrite : ce sont des enseignants
+        // Volontaires et communautaires sans fonction écrite : ce sont des enseignants. Celui qui a
+        // des heures de cours dans l'emploi du temps aussi (18/12/2026 : un censeur qui fait cours,
+        // une fonction mal écrite ou vide dans la fiche ne doivent plus faire perdre ses heures)
         enseignant:
           ENSEIGNANT.test(f) ||
-          (!f && ['VOLONTAIRE', 'COMMUNAUTAIRE'].includes(l.statut)),
+          (!f && ['VOLONTAIRE', 'COMMUNAUTAIRE'].includes(l.statut)) ||
+          l.aDesCours,
         enPoste:
           !HORS_POSTE_POSITION.includes(l.position ?? '') &&
           !HORS_POSTE_ACTIVITE.includes(l.activite ?? ''),

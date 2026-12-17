@@ -164,6 +164,11 @@ export interface ModificationTerrain {
   aVerifier?: boolean;
   /** Ce qui n'est pas sûr, écrit par l'équipe. */
   noteAVerifier?: string | null;
+  /**
+   * Le bureau (direction, service…) où il travaille vraiment, choisi sur place parmi ceux de la
+   * structure visitée (ou la structure elle-même) : il y est rangé tout de suite (17/12/2026).
+   */
+  uniteId?: number | null;
 }
 
 /** Un agent de la base qui ressemble à celui que l'équipe veut créer. */
@@ -567,6 +572,40 @@ export class TerrainService implements OnApplicationBootstrap {
    * La structure où noter le constat d'un agent vu en visitant ecoleId : son unité (direction,
    * service, bureau) quand elle est sous la structure visitée, sinon la structure visitée.
    */
+  /**
+   * Range un agent de la structure visitée dans un de ses bureaux (ou à la structure elle-même) :
+   * les deux doivent être dans l'arbre de la structure ; la fiche change tout de suite (modification
+   * au contrôle) et le placement est tracé.
+   */
+  private async rangerDansSonBureau(
+    u: UtilisateurConnecte,
+    agentId: number,
+    ecoleId: number,
+    uniteId: number,
+  ) {
+    const [a] = await this.ds.query<{ avant: number }[]>(
+      `WITH RECURSIVE ${unitesSql('s.id = $2').replace(/^RECURSIVE /, '')}
+       SELECT a."structureId" AS avant FROM agent_recense a
+        WHERE a.id = $1 AND a."structureId" IN (SELECT id FROM u) AND $3::int IN (SELECT id FROM u)`,
+      [agentId, ecoleId, uniteId],
+    );
+    if (!a)
+      throw new BadRequestException(
+        'Ce bureau n’est pas dans la structure visitée : rechargez la structure, puis choisissez de nouveau.',
+      );
+    if (a.avant === uniteId) return;
+    // (même compte que pour un rattachement : un agent noté hors de la mission reste modifiable ici)
+    const qui = await this.auteurDuRattachement(u, agentId, ecoleId);
+    await this.rec.modifier(qui, agentId, {
+      structureId: uniteId,
+      recensement: true,
+    });
+    await this.ds.query(
+      `INSERT INTO placement_fiche ("agentId", avant, apres, regle, lieu) VALUES ($1, $2, $3, 'RECENSEMENT', $4)`,
+      [agentId, a.avant, uniteId, `${LIEU_RECENSEMENT}bureau choisi sur place`],
+    );
+  }
+
   private async uniteDeLAgent(agentId: number, ecoleId: number) {
     const [r] = await this.ds.query<{ id: number }[]>(
       `WITH RECURSIVE ${unitesSql('s.id = $2').replace(/^RECURSIVE /, '')}
@@ -1785,6 +1824,32 @@ export class TerrainService implements OnApplicationBootstrap {
           if (!ecoleConstat)
             throw new BadRequestException('École du constat inconnue.');
           await this.ecoles.structure(u, ecoleConstat);
+        }
+        // Son bureau choisi sur place : rangé tout de suite, le contrôle voit la modification après
+        // coup (rien n'attend la validation, 17/12/2026)
+        if (m.uniteId && m.agentId && !m.structureId) {
+          if (!ecoleConstat)
+            throw new BadRequestException('Structure visitée inconnue.');
+          await this.ecoles.structure(u, ecoleConstat);
+          await this.rangerDansSonBureau(
+            u,
+            Number(m.agentId),
+            ecoleConstat,
+            Number(m.uniteId),
+          );
+          if (
+            !presence &&
+            !m.aVerifier &&
+            !m.statut &&
+            (!donnees || !Object.keys(donnees).length)
+          ) {
+            resultats.push({ cle, ok: true, id: Number(m.agentId) });
+            await this.ds.query(
+              `INSERT INTO envoi_terrain (cle, resultat) VALUES ($1, $2) ON CONFLICT (cle) DO NOTHING`,
+              [cleEnvoi, JSON.stringify({ id: Number(m.agentId) })],
+            );
+            continue;
+          }
         }
         // Rattachement incertain : un signalement à vérifier, l'agent reste où il est
         if (m.aVerifier && m.agentId) {

@@ -364,14 +364,17 @@ export class EmploisDuTempsService {
       );
     const a = this.etab.annee();
     const r = this.reglages(s);
-    const agents = (
+    // Tout agent en poste ici peut recevoir des heures, quelle que soit la fonction écrite dans sa
+    // fiche (18/12/2026) : lui donner des heures en fait un enseignant de l'école (agentsDe)
+    const tous = (
       (await this.etab.agentsDe([structureId])).get(structureId) ?? []
-    ).filter((x) => x.enseignant && x.enPoste);
-    const agent = agents.find((x) => x.id === agentId);
+    ).filter((x) => x.enPoste);
+    const agent = tous.find((x) => x.id === agentId);
     if (!agent)
       throw new BadRequestException(
-        'Cet enseignant n’est pas en poste dans cette école.',
+        'Cet agent n’est pas dans la liste du personnel en poste de cette école : ajoutez-le d’abord au personnel (ou remettez-le s’il a été retiré).',
       );
+    const agents = tous.filter((x) => x.enseignant || x.id === agentId);
     const classes = new Map(
       (
         await this.classes.find({ where: { structureId, anneeScolaire: a } })
