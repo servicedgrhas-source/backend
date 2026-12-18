@@ -140,6 +140,13 @@ export const RUBRIQUES_API: Record<string, string[]> = {
     'recensement/modifications',
     'propositions-ajout',
   ],
+  // Contrôle des données du recensement (18/12/2026) : rubrique à part dans le menu, pour qu'un
+  // compte vide (« Contrôleur du recensement ») puisse l'ouvrir
+  '/recensement/controle': [
+    'recensement/tableau',
+    'recensement/modifications',
+    'propositions-ajout',
+  ],
   '/personnel': [],
   // Agents sans école (21/11/2026) : lieux écrits à rattacher à leur école
   '/personnel/sans-ecole': ['recensement/sans-ecole'],
@@ -149,6 +156,8 @@ export const RUBRIQUES_API: Record<string, string[]> = {
   '/recensement/terrain': ['recensement/terrain'],
   // Recenseurs de la mission (22/11/2026) : comptes, départements, dates, effacement
   '/recensement/recenseurs': ['recensement/recenseurs'],
+  // Suivi des recenseurs : à part, pour l'ouvrir à un compte en plus du DG (18/12/2026)
+  '/recensement/recenseurs/suivi': ['recensement/recenseurs/suivi'],
   '/recensement/campagnes': ['recensement/campagnes'],
   // Rubriques demandées sur le terrain (18/12/2026) : un choix de la configuration de la fiche
   '/recensement/rubriques': ['recensement/configuration'],

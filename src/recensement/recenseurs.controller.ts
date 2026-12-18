@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   Param,
@@ -29,10 +30,24 @@ export class RecenseursController {
     return this.service.liste();
   }
 
-  /** Suivi depuis Brazzaville (DG et administrateur) : positions, signal coupé, trajets, envois. */
-  @Roles('DG', 'ADMIN')
+  /**
+   * Suivi depuis Brazzaville : positions, signal coupé, trajets, envois. Le DG et l'administrateur ;
+   * un autre compte du contrôle seulement si cette page lui est ouverte (Contrôleur du recensement,
+   * 18/12/2026). Ses boutons (bloquer, effacer) suivent la rubrique « Agents recenseurs ».
+   */
+  @Roles(...ROLES_CONTROLE, 'ADMIN')
   @Get('suivi')
-  suivi(@Query('jour') jour?: string) {
+  suivi(@Utilisateur() u: UtilisateurConnecte, @Query('jour') jour?: string) {
+    const n = u.droits?.['/recensement/recenseurs/suivi'];
+    if (
+      u.role !== 'DG' &&
+      u.role !== 'ADMIN' &&
+      n !== 'LECTURE' &&
+      n !== 'MODIFICATION'
+    )
+      throw new ForbiddenException(
+        'Le suivi des recenseurs est réservé au DG : demandez-lui de vous l’ouvrir.',
+      );
     return this.service.suivi(jour);
   }
 
