@@ -711,7 +711,10 @@ export class ConstatsTerrainService {
       : [];
     if (!p)
       throw new BadRequestException(
-        'Choisissez sous quelle structure se trouve l’unité.',
+        parentId
+          ? // (retirée par la DGRHAS pendant que l'appareil était sans réseau)
+            'L’unité au-dessus a été retirée de l’organigramme : ajoutez-la sous une autre.'
+          : 'Choisissez sous quelle structure se trouve l’unité.',
       );
     const per = await this.rec.perimetre(u);
     if (
@@ -828,10 +831,14 @@ export class ConstatsTerrainService {
       [parentId],
     );
     freres.sort(parPreseance);
-    const voulus = ids.map(Number);
-    if (voulus.some((x) => !freres.some((f) => f.id === x)))
+    // Une unité retirée ou déplacée entre-temps par la DGRHAS est laissée de côté : l'ordre que
+    // l'équipe a donné aux autres est gardé (18/12/2026, l'appareil envoie quand il a du réseau)
+    const voulus = ids
+      .map(Number)
+      .filter((x) => freres.some((f) => f.id === x));
+    if (!voulus.length)
       throw new BadRequestException(
-        'Une de ces unités n’est plus sous cette structure : téléchargez-la de nouveau.',
+        'Ces unités ne sont plus sous cette structure : téléchargez-la de nouveau.',
       );
     // Les unités nommées d'abord, dans l'ordre donné ; les autres gardent leur rang après elles
     const suite = [

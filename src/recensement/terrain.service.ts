@@ -273,10 +273,12 @@ export class TerrainService implements OnApplicationBootstrap {
         ORDER BY t.racine, t.niveau, s.nom`,
       [ids],
     );
-    // Dans l'ordre de l'organigramme (le rang donné avec « Monter / Descendre », 18/12/2026)
+    // Dans l'ordre de l'organigramme, comme dans Administration › Organigramme (le rang donné avec
+    // « Monter / Descendre », puis la préséance, puis le sigle), niveau par niveau (18/12/2026)
     lignes.sort(
       (a, b) =>
         a.racine - b.racine ||
+        a.niveau - b.niveau ||
         parPreseance(
           { ...a, sigle: a.sigle ?? '' },
           { ...b, sigle: b.sigle ?? '' },
@@ -801,15 +803,54 @@ export class TerrainService implements OnApplicationBootstrap {
                 FROM u JOIN agent_recense a ON a."structureId" = u.id
                WHERE coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL
                  AND NOT ${sqlALaDisposition('a.id', 'a."structureId"')}
-               GROUP BY u.racine)
-       SELECT s.id, md5(s.xmin::text || '|' ||
-              coalesce((SELECT ag.e FROM ag WHERE ag.racine = s.id), '') || '|' ||
-              coalesce((SELECT string_agg(b.id || ':' || b.xmin::text, ',' ORDER BY b.id) FROM batiment b WHERE b."structureId" = s.id), '') || '|' ||
-              coalesce((SELECT string_agg(x.id || ':' || x.xmin::text, ',' ORDER BY x.id) FROM salle x WHERE x."structureId" = s.id), '') || '|' ||
-              coalesce((SELECT string_agg(x.id || ':' || x.xmin::text, ',' ORDER BY x.id) FROM classe x WHERE x."structureId" = s.id), '') || '|' ||
-              coalesce((SELECT string_agg(k.id || ':' || k.xmin::text, ',' ORDER BY k.id) FROM constat_agent k WHERE k."structureId" = s.id AND k."campagneId" = ${CAMPAGNE_OUVERTE_SQL}), '') || '|' ||
-              coalesce((SELECT max(c.id || ':' || c.xmin::text) FROM constat_ecole c WHERE c."structureId" = s.id AND c."campagneId" = ${CAMPAGNE_OUVERTE_SQL}), '')) AS e
+               GROUP BY u.racine),
+       -- L'organigramme sous la structure (18/12/2026) : une unité créée, renommée, rangée,
+       -- retirée, ce qu'une équipe en a dit, une unité envoyée ou décidée par la DGRHAS
+       o AS (
+         SELECT s.id, s.id AS racine, 0 AS n FROM structure s WHERE s.actif ${ids ? 'AND s.id = ANY($1)' : ''}
+         UNION ALL
+         SELECT t.id, o.racine, o.n + 1 FROM structure t JOIN o ON t."parentId" = o.id
+          WHERE t.actif AND t.type <> 'ETABLISSEMENT' AND o.n < 4),
+       org AS (
+         SELECT o.racine, string_agg(t.id || ':' || t.xmin::text || ':' ||
+                  coalesce((SELECT max(c.id || ':' || c.xmin::text) FROM constat_ecole c
+                             WHERE c."structureId" = t.id AND c."campagneId" = ${CAMPAGNE_OUVERTE_SQL}), ''),
+                  ',' ORDER BY t.id) AS e
+           FROM o JOIN structure t ON t.id = o.id WHERE o.n > 0 GROUP BY o.racine),
+       prop AS (
+         SELECT o.racine, string_agg(c.id || ':' || c.xmin::text, ',' ORDER BY c.id) AS e
+           FROM constat_ecole c
+           JOIN o ON o.id = CASE WHEN c.proposition->'unite'->>'parentId' ~ '^[0-9]+$'
+                                 THEN (c.proposition->'unite'->>'parentId')::int END
+          WHERE c."campagneId" = ${CAMPAGNE_OUVERTE_SQL} AND c."structureId" IS NULL
+            AND c.proposition->'unite' IS NOT NULL AND NOT c.traite
+          GROUP BY o.racine),
+       -- En jointures plutôt qu'une sous-requête par structure (18/12/2026) : les mêmes textes, donc
+       -- les mêmes empreintes, en 2 s au lieu de 11 à 19 s pour tout le pays (chaque appareil, toutes
+       -- les 5 minutes)
+       bat AS (SELECT b."structureId" AS id, string_agg(b.id || ':' || b.xmin::text, ',' ORDER BY b.id) AS e
+                 FROM batiment b ${ids ? 'WHERE b."structureId" = ANY($1)' : ''} GROUP BY 1),
+       sal AS (SELECT x."structureId" AS id, string_agg(x.id || ':' || x.xmin::text, ',' ORDER BY x.id) AS e
+                 FROM salle x ${ids ? 'WHERE x."structureId" = ANY($1)' : ''} GROUP BY 1),
+       cla AS (SELECT x."structureId" AS id, string_agg(x.id || ':' || x.xmin::text, ',' ORDER BY x.id) AS e
+                 FROM classe x ${ids ? 'WHERE x."structureId" = ANY($1)' : ''} GROUP BY 1),
+       ka AS (SELECT k."structureId" AS id, string_agg(k.id || ':' || k.xmin::text, ',' ORDER BY k.id) AS e
+                FROM constat_agent k WHERE k."campagneId" = ${CAMPAGNE_OUVERTE_SQL} ${ids ? 'AND k."structureId" = ANY($1)' : ''} GROUP BY 1),
+       ke AS (SELECT c."structureId" AS id, max(c.id || ':' || c.xmin::text) AS e
+                FROM constat_ecole c WHERE c."campagneId" = ${CAMPAGNE_OUVERTE_SQL} AND c."structureId" IS NOT NULL ${ids ? 'AND c."structureId" = ANY($1)' : ''} GROUP BY 1)
+       SELECT s.id, md5(s.xmin::text || '|' || coalesce(ag.e, '') || '|' || coalesce(bat.e, '') || '|' ||
+              coalesce(sal.e, '') || '|' || coalesce(cla.e, '') || '|' || coalesce(ka.e, '') || '|' || coalesce(ke.e, '') ||
+              -- (rien sous elle : l'empreinte reste celle d'avant, l'appareil ne reprend pas tout)
+              coalesce('|org:' || nullif(coalesce(org.e, '') || '|' || coalesce(prop.e, ''), '|'), '')) AS e
          FROM structure s
+         LEFT JOIN ag ON ag.racine = s.id
+         LEFT JOIN bat ON bat.id = s.id
+         LEFT JOIN sal ON sal.id = s.id
+         LEFT JOIN cla ON cla.id = s.id
+         LEFT JOIN ka ON ka.id = s.id
+         LEFT JOIN ke ON ke.id = s.id
+         LEFT JOIN org ON org.racine = s.id
+         LEFT JOIN prop ON prop.racine = s.id
         WHERE s.actif ${ids ? 'AND s.id = ANY($1)' : ''}`,
       ids ? [ids] : [],
     );
