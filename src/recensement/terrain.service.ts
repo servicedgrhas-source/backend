@@ -31,6 +31,7 @@ import {
   PRESENCES_CONSTAT,
 } from './constats-terrain.service';
 import { auteurDe, RecensementService } from './recensement.service';
+import { demandeeSurLeTerrain } from './configuration';
 import { sqlALaDisposition } from './types-personnel';
 
 /**
@@ -105,35 +106,16 @@ const CONSTAT_DE_L_AGENT = `(SELECT jsonb_build_object('presence', k.presence, '
      FROM constat_agent k WHERE k."agentId" = agent_recense.id AND k."structureId" = agent_recense."structureId"
       AND k."campagneId" = ${CAMPAGNE_OUVERTE_SQL}) AS constat`;
 
-export const COLONNES_TERRAIN = [
-  'NOMS_PRENOMS',
-  'GENRE',
-  'DATE_NAISSANCE',
-  'MATRICULE_SOLDE',
-  'GRADE',
-  'ECHELON',
-  // Une seule fonction à remplir sur le terrain (16/12/2026) : « Fonction dans la structure » (le
-  // poste de chef écrit par la nomination) est seulement montrée, voir LUES_SUR_LE_TERRAIN
-  'FONCTION',
-  'DIPLOME_PRO',
-  'CYCLE',
-  'SPECIALITE',
-  // Une ligne par diplôme, comme les enfants (25/11/2026)
-  'AUTRES_DIPLOMES',
-  'DATE_PRISE_SERVICE',
-  'PRESENCE_POSTE',
-  'TELEPHONE_1',
-  // Facultative (18/12/2026)
-  'MAIL',
-  // Le conjoint, demandé seulement pour un marié (15/12/2026)
-  'SITUATION_MATRIMONIALE',
-  'NOM_CONJOINT',
-  'NOMBRE_ENFANTS',
-  'ENFANTS',
-];
+/**
+ * Les rubriques du terrain viennent de la configuration de la fiche (18/12/2026) : toutes celles qui
+ * ne se remplissent pas toutes seules, sauf celles que le DG retire (« Demandée sur le terrain »).
+ */
 
-/** Demandées sur le terrain sans être exigées : la fiche est complète sans elles. */
-const FACULTATIVES_TERRAIN = ['MAIL'];
+/**
+ * Rubriques sans type d'agent « obligatoire » que le terrain exige quand même (depuis le début du
+ * recensement) ; les autres rubriques sans obligation sont facultatives, comme dans la fiche.
+ */
+const EXIGEES_SUR_LE_TERRAIN = ['TELEPHONE_1', 'FONCTION', 'ENFANTS'];
 
 /** Lues pour l'affichage seulement (pas à remplir) : le poste de chef écrit par la nomination. */
 export const LUES_SUR_LE_TERRAIN = ['FONCTION_STRUCTURE'];
@@ -671,7 +653,13 @@ export class TerrainService implements OnApplicationBootstrap {
               SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(donnees) AS e(k, v) WHERE k = ANY($2)
             ) AS donnees
          FROM agent_recense WHERE id = $1`,
-      [id, [...COLONNES_TERRAIN, ...LUES_SUR_LE_TERRAIN]],
+      [
+        id,
+        [
+          ...this.colonnes().colonnes.map((c) => c.code),
+          ...LUES_SUR_LE_TERRAIN,
+        ],
+      ],
     );
     if (!a) throw new NotFoundException('Agent introuvable.');
     if (
@@ -1430,39 +1418,40 @@ export class TerrainService implements OnApplicationBootstrap {
   colonnes() {
     const c = this.rec.config.get();
     return {
-      colonnes: COLONNES_TERRAIN.map((code) =>
-        c.champs.find((ch) => ch.code === code && ch.actif),
-      )
-        .filter((ch): ch is NonNullable<typeof ch> => !!ch)
-        .map((ch) => ({
-          code: ch.code,
-          // Une seule fonction sur le terrain : ce que l'agent fait (16/12/2026)
-          libelle: ch.code === 'FONCTION' ? 'Fonction' : ch.libelle,
-          type: ch.type,
-          options: (ch.options ?? []).map((o) => ({
+      colonnes: c.champs.filter(demandeeSurLeTerrain).map((ch) => ({
+        code: ch.code,
+        // La partie de la fiche (Identité, Famille…) : sur téléphone, une partie repliable
+        section: ch.section,
+        // Une seule fonction sur le terrain : ce que l'agent fait (16/12/2026)
+        libelle: ch.code === 'FONCTION' ? 'Fonction' : ch.libelle,
+        type: ch.type,
+        options: (ch.options ?? []).map((o) => ({
+          code: o.code,
+          libelle: o.libelle,
+        })),
+        colonnes: (ch.colonnes ?? []).map((x) => ({
+          code: x.code,
+          libelle: x.libelle,
+          type: x.type,
+          // Une case « liste » d'un tableau (le diplôme) : ses choix
+          options: (x.options ?? []).map((o) => ({
             code: o.code,
             libelle: o.libelle,
           })),
-          colonnes: (ch.colonnes ?? []).map((x) => ({
-            code: x.code,
-            libelle: x.libelle,
-            type: x.type,
-            // Une case « liste » d'un tableau (le diplôme) : ses choix
-            options: (x.options ?? []).map((o) => ({
-              code: o.code,
-              libelle: o.libelle,
-            })),
-          })),
-          obligatoirePour: ch.obligatoirePour ?? [],
-          // Demandée sans être exigée (18/12/2026) : beaucoup d'agents n'ont pas d'adresse e-mail
-          facultatif: FACULTATIVES_TERRAIN.includes(ch.code),
-          // Demandée seulement si… (le conjoint : marié)
-          si: ch.si ?? null,
-          aide:
-            ch.code === 'FONCTION'
-              ? 'Ce que l’agent fait ici : enseignant, directeur d’école, surveillant général, secrétaire… Une seule fonction.'
-              : (ch.aide ?? ''),
         })),
+        obligatoirePour: ch.obligatoirePour ?? [],
+        // Demandée sans être exigée (18/12/2026) : l'adresse e-mail, le téléphone 2…
+        facultatif:
+          !(ch.obligatoirePour ?? []).length &&
+          !EXIGEES_SUR_LE_TERRAIN.includes(ch.code),
+        // Demandée seulement si… (le conjoint : marié)
+        si: ch.si ?? null,
+        aide:
+          ch.code === 'FONCTION'
+            ? 'Ce que l’agent fait ici : enseignant, directeur d’école, surveillant général, secrétaire… Une seule fonction.'
+            : (ch.aide ?? ''),
+      })),
+      sections: c.sections.map((s) => ({ code: s.code, libelle: s.libelle })),
       statuts: c.statuts
         .filter((s) => s.actif)
         .map((s) => ({ code: s.code, libelle: s.libelle })),

@@ -121,6 +121,27 @@ export class RecensementController {
     };
   }
 
+  /** Rubriques demandées sur le terrain (18/12/2026) : rien d'autre ne change, rien à recalculer. */
+  @Roles('DG')
+  @Put('configuration/terrain')
+  async enregistrerRubriquesTerrain(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Body() corps: { retirees?: unknown },
+  ) {
+    const c = await this.rec.config.enregistrerTerrain(corps?.retirees);
+    const retirees = c.champs
+      .filter((x) => x.terrain === false)
+      .map((x) => x.code);
+    await this.journal.log(
+      u,
+      'RECENSEMENT_RUBRIQUES_TERRAIN',
+      'parametre',
+      'RECENSEMENT_CONFIG',
+      { retirees },
+    );
+    return c;
+  }
+
   @Roles('DG')
   @Put('configuration')
   async enregistrerConfiguration(

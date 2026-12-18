@@ -150,6 +150,8 @@ export const RUBRIQUES_API: Record<string, string[]> = {
   // Recenseurs de la mission (22/11/2026) : comptes, départements, dates, effacement
   '/recensement/recenseurs': ['recensement/recenseurs'],
   '/recensement/campagnes': ['recensement/campagnes'],
+  // Rubriques demandées sur le terrain (18/12/2026) : un choix de la configuration de la fiche
+  '/recensement/rubriques': ['recensement/configuration'],
   '/personnel/agents': [
     'recensement/agents',
     'rattachement/fiches',

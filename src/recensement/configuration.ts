@@ -104,7 +104,46 @@ export interface ChampFiche {
    * la valeur se choisit avec une recherche, une autre valeur reste possible.
    */
   referentiel: string | null;
+  /**
+   * Demandée aux recenseurs sur le terrain (18/12/2026) : vide = oui, sauf les rubriques qui se
+   * remplissent toutes seules (voir AUTOMATIQUES_TERRAIN).
+   */
+  terrain?: boolean | null;
 }
+
+/**
+ * Rubriques jamais demandées sur le terrain : elles se remplissent toutes seules (le lieu et les
+ * rattachements viennent de la structure et du bureau, la position du constat, le poste de chef de
+ * la nomination).
+ */
+export const AUTOMATIQUES_TERRAIN = [
+  'LIEU_SERVICE',
+  'VILLE',
+  'DIRECTION_GENERALE',
+  'DIRECTION_CENTRALE',
+  'SERVICE',
+  'BUREAU',
+  'DEPARTEMENT',
+  'INSPECTION',
+  'POSITION',
+  'FONCTION_STRUCTURE',
+];
+/** Types de rubrique que le formulaire du terrain sait faire remplir. */
+export const TYPES_TERRAIN: TypeChamp[] = [
+  'TEXTE',
+  'NOMBRE',
+  'DATE',
+  'LISTE',
+  'TELEPHONE',
+  'EMAIL',
+  'TABLEAU',
+];
+/** La rubrique peut-elle être demandée sur le terrain ? */
+export const possibleSurLeTerrain = (ch: ChampFiche) =>
+  !AUTOMATIQUES_TERRAIN.includes(ch.code) && TYPES_TERRAIN.includes(ch.type);
+/** La rubrique est-elle demandée sur le terrain (active, possible, et pas retirée par le DG) ? */
+export const demandeeSurLeTerrain = (ch: ChampFiche) =>
+  ch.actif && possibleSurLeTerrain(ch) && ch.terrain !== false;
 
 /** Listes de référence possibles pour une rubrique texte. */
 export const LISTES_REFERENCE = [
@@ -1126,6 +1165,24 @@ export class ConfigRecensementService {
     return this.get();
   }
 
+  /**
+   * Rubriques demandées sur le terrain (18/12/2026) : seulement ce choix change, la fiche reste la même
+   * (rien à recalculer). « retirees » : les codes que les recenseurs ne demandent plus.
+   */
+  async enregistrerTerrain(retirees: unknown): Promise<ConfigRecensement> {
+    const codes = new Set(
+      Array.isArray(retirees) ? retirees.map((x) => String(x)) : [],
+    );
+    const c = this.get();
+    return this.enregistrer({
+      ...c,
+      champs: c.champs.map((x) => ({
+        ...x,
+        terrain: codes.has(x.code) ? false : null,
+      })),
+    });
+  }
+
   statut(code: string | null | undefined) {
     return this.get().statuts.find((s) => s.code === code) ?? null;
   }
@@ -1322,6 +1379,7 @@ export function valider(brut: unknown): ConfigRecensement {
         type === 'TEXTE' && LISTES_REFERENCE.includes(String(x?.referentiel))
           ? String(x.referentiel)
           : null,
+      terrain: x?.terrain === false ? false : null,
     };
   });
   uniques(champs, 'rubriques');
