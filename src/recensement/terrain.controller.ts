@@ -1,4 +1,5 @@
 import {
+  NotFoundException,
   Body,
   Controller,
   Get,
@@ -248,6 +249,24 @@ export class TerrainController {
     @Body() corps: Record<string, unknown>,
   ) {
     return this.service.ajouterClasse(u, id, corps ?? {});
+  }
+
+  /**
+   * Un bâtiment, une salle ou une classe déjà enregistré, vu sur place (18/12/2026) : le renommer
+   * (corps { nom }) ou le supprimer (corps { supprimer: true }).
+   */
+  @Post('ecole/:id/:quoi/:x')
+  @HttpCode(200)
+  changerInfrastructure(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('quoi') quoi: string,
+    @Param('x', ParseIntPipe) x: number,
+    @Body() corps: { nom?: unknown; supprimer?: unknown },
+  ) {
+    if (quoi !== 'batiment' && quoi !== 'salle' && quoi !== 'classe')
+      throw new NotFoundException('Élément inconnu');
+    return this.service.changerInfrastructure(u, id, quoi, x, corps ?? {});
   }
 
   /** Ce que l'équipe constate sur l'école (fermée, introuvable, autre nom…), « école terminée ». */

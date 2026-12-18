@@ -1234,6 +1234,45 @@ export class TerrainService implements OnApplicationBootstrap {
     return { id: r.id, nom };
   }
 
+  /**
+   * Renommer ou supprimer un bâtiment, une salle ou une classe déjà enregistré (18/12/2026). Un
+   * renvoi après une coupure ne fait pas d'erreur : ce qui est déjà supprimé l'est.
+   */
+  async changerInfrastructure(
+    u: UtilisateurConnecte,
+    ecoleId: number,
+    quoi: 'batiment' | 'salle' | 'classe',
+    id: number,
+    d: { nom?: unknown; supprimer?: unknown },
+  ) {
+    if (d.supprimer === true)
+      return this.ecoles.supprimer(u, ecoleId, quoi, id);
+    const nom = typeof d.nom === 'string' ? d.nom.trim() : '';
+    if (!nom) throw new BadRequestException('Écrivez le nouveau nom.');
+    // (les tables portent le même nom : batiment, salle, classe)
+    const [ligne] = await this.ds.query<Record<string, unknown>[]>(
+      `SELECT * FROM "${quoi}" WHERE id = $1 AND "structureId" = $2`,
+      [id, ecoleId],
+    );
+    if (!ligne)
+      throw new NotFoundException('Il n’existe plus : rechargez la structure.');
+    // (tout le reste comme il était, seulement le nom change)
+    const enregistrer = {
+      batiment: () =>
+        this.ecoles.enregistrerBatiment(u, ecoleId, id, { ...ligne, nom }),
+      salle: () =>
+        this.ecoles.enregistrerSalle(u, ecoleId, id, { ...ligne, nom }),
+      classe: () =>
+        this.ecoles.enregistrerClasse(u, ecoleId, id, {
+          ...ligne,
+          nom,
+          anneeScolaire: ligne.anneeScolaire,
+        }),
+    }[quoi];
+    const r = await enregistrer();
+    return { id: r.id, nom };
+  }
+
   /** Les signalements du terrain (absent, parti, inconnu ici), à traiter par la DGRHAS. */
   async signalements(u: UtilisateurConnecte, traites = false) {
     const p = await this.rec.perimetre(u);

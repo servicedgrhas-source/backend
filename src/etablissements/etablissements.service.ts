@@ -1764,11 +1764,14 @@ export class EtablissementsService {
     id: number,
   ) {
     await this.structure(u, structureId);
+    // Tout se supprime (18/12/2026) : ce qui en dépend suit au lieu de bloquer. Les salles d'un
+    // bâtiment supprimé restent, sans bâtiment ; les classes d'une salle restent, sans salle ;
+    // les heures d'une classe supprimée sortent des emplois du temps.
     if (quoi === 'batiment') {
-      if (await this.salles.exist({ where: { batimentId: id } }))
-        throw new BadRequestException(
-          'Des salles sont dans ce bâtiment : déplacez-les ou supprimez-les d’abord.',
-        );
+      await this.salles.update(
+        { batimentId: id, structureId },
+        { batimentId: null },
+      );
       await this.batiments.delete({ id, structureId });
     } else if (quoi === 'salle') {
       await this.classes.update(
@@ -1776,7 +1779,15 @@ export class EtablissementsService {
         { salleId: null },
       );
       await this.salles.delete({ id, structureId });
-    } else await this.classes.delete({ id, structureId });
+    } else {
+      await this.classes.manager.query(
+        `UPDATE horaire_agent SET plages = coalesce((SELECT jsonb_agg(p) FROM jsonb_array_elements(plages) p
+          WHERE (p->>'classeId')::int IS DISTINCT FROM $2), '[]'::jsonb)
+         WHERE "structureId" = $1 AND plages @> $3::jsonb`,
+        [structureId, id, JSON.stringify([{ classeId: id }])],
+      );
+      await this.classes.delete({ id, structureId });
+    }
     await this.journal.log(u, 'ECOLE_SUPPRESSION', 'structure', structureId, {
       quoi,
       id,
