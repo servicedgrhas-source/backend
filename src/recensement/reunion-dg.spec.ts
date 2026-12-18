@@ -185,7 +185,28 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
     );
     expect(promo.obligatoirePour).toEqual([]);
     expect(m.ageRetraite).toBeNull();
-    expect(m.revision).toBe(7);
+    expect(m.revision).toBe(8);
+  });
+
+  it('révision 8 : « Fonction / profession » devient « Profession (métier) », un libellé du DG reste (18/12/2026)', () => {
+    const avec = (libelle: string) => ({
+      ...configDefaut(),
+      revision: 7,
+      champs: configDefaut().champs.map((x) =>
+        x.code === 'FONCTION' ? { ...x, libelle } : x,
+      ),
+    });
+    const lib = (c: ReturnType<typeof configDefaut>) =>
+      c.champs.find((x) => x.code === 'FONCTION')?.libelle;
+    expect(lib(mettreAJour(avec('Fonction / profession'), 7))).toBe(
+      'Profession (métier)',
+    );
+    expect(lib(mettreAJour(avec('Qualification'), 7))).toBe('Qualification');
+    expect(lib(configDefaut())).toBe('Profession (métier)');
+    const aide = mettreAJour(avec('Fonction / profession'), 7).champs.find(
+      (x) => x.code === 'FONCTION_STRUCTURE',
+    )?.aide;
+    expect(aide).toContain('« Profession (métier) »');
   });
 
   it('révision 6 : la photo d’identité n’est plus exigée (12/12/2026)', () => {

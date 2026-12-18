@@ -302,6 +302,17 @@ export class ConstatsTerrainService {
     const responsable = texte(s.responsable, 200);
     const telephone = texte(s.telephone, 40);
     const observation = texte(s.observation, 1000);
+    // Une case vidée sur le téléphone efface l'ancien texte (18/12/2026) ; une case non envoyée garde le sien
+    const effaces = [
+      'etat',
+      'nomSurPlace',
+      'responsable',
+      'telephone',
+      'observation',
+    ].filter((k) => {
+      const x: unknown = (s as Record<string, unknown>)[k];
+      return x === null || (typeof x === 'string' && x.trim() === '');
+    });
     // À vérifier par la DGRHAS : tout ce qui n'est pas « elle fonctionne, rien à signaler »
     const aVerifier =
       (!!etat && etat !== 'FONCTIONNE') ||
@@ -326,11 +337,11 @@ export class ConstatsTerrainService {
       `INSERT INTO constat_ecole ("campagneId", "structureId", etat, "nomSurPlace", responsable, telephone, observation, "termineeLe", par, "utilisateurId", le, traite, correction)
        VALUES (${CAMPAGNE_OUVERTE_SQL}, $1, $2, $3, $4, $5, $6, ${terminee ?? 'NULL'}, $7, $8, now(), $9, $10::jsonb)
        ON CONFLICT ("campagneId", "structureId") WHERE "structureId" IS NOT NULL
-       DO UPDATE SET etat = coalesce(EXCLUDED.etat, constat_ecole.etat),
-                     "nomSurPlace" = coalesce(EXCLUDED."nomSurPlace", constat_ecole."nomSurPlace"),
-                     responsable = coalesce(EXCLUDED.responsable, constat_ecole.responsable),
-                     telephone = coalesce(EXCLUDED.telephone, constat_ecole.telephone),
-                     observation = coalesce(EXCLUDED.observation, constat_ecole.observation),
+       DO UPDATE SET etat = CASE WHEN 'etat' = ANY($13::text[]) THEN NULL ELSE coalesce(EXCLUDED.etat, constat_ecole.etat) END,
+                     "nomSurPlace" = CASE WHEN 'nomSurPlace' = ANY($13::text[]) THEN NULL ELSE coalesce(EXCLUDED."nomSurPlace", constat_ecole."nomSurPlace") END,
+                     responsable = CASE WHEN 'responsable' = ANY($13::text[]) THEN NULL ELSE coalesce(EXCLUDED.responsable, constat_ecole.responsable) END,
+                     telephone = CASE WHEN 'telephone' = ANY($13::text[]) THEN NULL ELSE coalesce(EXCLUDED.telephone, constat_ecole.telephone) END,
+                     observation = CASE WHEN 'observation' = ANY($13::text[]) THEN NULL ELSE coalesce(EXCLUDED.observation, constat_ecole.observation) END,
                      "termineeLe" = ${terminee === null ? 'constat_ecole."termineeLe"' : terminee},
                      par = EXCLUDED.par, "utilisateurId" = EXCLUDED."utilisateurId", le = now(),
                      correction = coalesce(EXCLUDED.correction, constat_ecole.correction),
@@ -353,6 +364,7 @@ export class ConstatsTerrainService {
         correction ? JSON.stringify(correction) : null,
         signature,
         signataire,
+        effaces,
       ],
     );
     // (première fois : l'INSERT ne connaît pas encore la signature)

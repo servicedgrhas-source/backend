@@ -215,7 +215,10 @@ const CLE = 'RECENSEMENT_CONFIG';
  * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…) ;
  * 6 : la photo d'identité devient facultative (12/12/2026) ; 7 : le nom du conjoint (15/12/2026).
  */
-const REVISION = 7;
+const REVISION = 8;
+/** Révision 8 (18/12/2026) : « Fonction / profession » devient « Profession (métier) ». */
+const ANCIEN_LIBELLE_FONCTION = 'Fonction / profession';
+const LIBELLE_FONCTION = 'Profession (métier)';
 
 /* ------------------------------ Valeurs par défaut ------------------------------ */
 
@@ -575,7 +578,9 @@ function champsDefaut(): ChampFiche[] {
         aide: 'Fonctionnaire : dernière promotion (tous les 2 ans) ; contractuel : dernier avancement (tous les 2 ans et 4 mois). Le prochain en est calculé.',
       },
     ),
-    c('CARRIERE', 'FONCTION', 'Fonction / profession', 'TEXTE', [], {
+    // « Profession (métier) » (DG, 18/12/2026) : ce que l'agent sait faire ; le poste qu'il occupe
+    // est « Fonction dans la structure ». Les valeurs déjà écrites restent (régularisées au recensement).
+    c('CARRIERE', 'FONCTION', LIBELLE_FONCTION, 'TEXTE', [], {
       referentiel: 'POSTE',
       entetes: ['FONCTION/PROFESSION', 'PROFESSION', 'FONCTION'],
       exemple: 'Enseignant',
@@ -667,7 +672,7 @@ function champsDefaut(): ChampFiche[] {
         exemple: 'École primaire de Mfilou',
       },
     ),
-    // Ce que l'agent fait dans sa structure (DG, 26/10/2026) ; « Fonction / profession » est sa qualification
+    // Ce que l'agent fait dans sa structure (DG, 26/10/2026) ; « Profession (métier) » est sa qualification
     c(
       'POSTE',
       'FONCTION_STRUCTURE',
@@ -681,7 +686,7 @@ function champsDefaut(): ChampFiche[] {
           'POSTE OCCUPE',
           'EMPLOI OCCUPE',
         ],
-        aide: 'Ce que l’agent fait dans sa structure : chef de bureau, secrétaire, comptable, surveillant général… Sa qualification (instituteur, professeur…) est dans « Fonction / profession ».',
+        aide: 'Ce que l’agent fait dans sa structure : chef de bureau, secrétaire, comptable, surveillant général… Sa qualification (instituteur, professeur…) est dans « Profession (métier) ».',
         exemple: 'Chef du bureau des mutations',
       },
     ),
@@ -988,7 +993,7 @@ export function mettreAJour(
 ): ConfigRecensement {
   if (depuis >= REVISION) return { ...enregistree, revision: REVISION };
   // Révision 6 (12/12/2026) : la photo d'identité n'est plus exigée (elle reste demandée)
-  const c =
+  const c0 =
     depuis < 6
       ? {
           ...enregistree,
@@ -997,6 +1002,26 @@ export function mettreAJour(
           ),
         }
       : enregistree;
+  // Révision 8 : le libellé par défaut de la fonction est renommé (pas un libellé choisi par le DG)
+  const c =
+    depuis < 8
+      ? {
+          ...c0,
+          champs: (c0.champs ?? []).map((x) =>
+            x.code === 'FONCTION' && x.libelle === ANCIEN_LIBELLE_FONCTION
+              ? { ...x, libelle: LIBELLE_FONCTION }
+              : x.code === 'FONCTION_STRUCTURE' && x.aide
+                ? {
+                    ...x,
+                    aide: x.aide.replace(
+                      `« ${ANCIEN_LIBELLE_FONCTION} »`,
+                      `« ${LIBELLE_FONCTION} »`,
+                    ),
+                  }
+                : x,
+          ),
+        }
+      : c0;
   const defaut = configDefaut();
   // Révisions 3 et 4 : chaque rubrique reçoit les en-têtes reconnus par défaut et les autres
   // écritures de ses valeurs (« PRESOLAIRE »…) ; ceux du DG sont gardés

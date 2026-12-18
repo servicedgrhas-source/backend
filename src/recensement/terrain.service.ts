@@ -1461,8 +1461,8 @@ export class TerrainService implements OnApplicationBootstrap {
         code: ch.code,
         // La partie de la fiche (Identité, Famille…) : sur téléphone, une partie repliable
         section: ch.section,
-        // Une seule fonction sur le terrain : ce que l'agent fait (16/12/2026)
-        libelle: ch.code === 'FONCTION' ? 'Fonction' : ch.libelle,
+        // « Profession (métier) » (18/12/2026) : le libellé de la fiche, le même partout
+        libelle: ch.libelle,
         type: ch.type,
         options: (ch.options ?? []).map((o) => ({
           code: o.code,
@@ -1487,7 +1487,7 @@ export class TerrainService implements OnApplicationBootstrap {
         si: ch.si ?? null,
         aide:
           ch.code === 'FONCTION'
-            ? 'Ce que l’agent fait ici : enseignant, directeur d’école, surveillant général, secrétaire… Une seule fonction.'
+            ? 'Son métier : enseignant, secrétaire, gardien, surveillant… Son poste de chef (directeur, proviseur…), s’il en a un, vient de sa nomination.'
             : (ch.aide ?? ''),
       })),
       sections: c.sections.map((s) => ({ code: s.code, libelle: s.libelle })),
@@ -1836,7 +1836,11 @@ export class TerrainService implements OnApplicationBootstrap {
         `SELECT resultat FROM envoi_terrain WHERE cle = $1`,
         [cleEnvoi],
       );
-      if (deja) {
+      // Seul ce qui ne se refait pas sans dommage est reconnu comme un renvoi : créer un agent, un
+      // constat (signalement), un « à vérifier ». Une simple correction de la fiche se réapplique
+      // (la même valeur ne change rien) : sinon A → B → A le même jour laissait B (18/12/2026)
+      const aNePasRefaire = !m?.agentId || !!m?.presence || !!m?.aVerifier;
+      if (deja && aNePasRefaire) {
         resultats.push({ cle, ok: true, id: deja.resultat.id });
         continue;
       }
@@ -2025,38 +2029,64 @@ export class TerrainService implements OnApplicationBootstrap {
               'Nouvel agent : choisissez son statut.',
             );
           // Déjà dans la base sous une autre école (ou un nom mal écrit) : on ne le recrée pas
-          if (!m.forcer) {
-            const texte = (v: unknown) =>
-              typeof v === 'string' || typeof v === 'number' ? String(v) : '';
-            const deja = await this.semblables(
+          const texte = (v: unknown) =>
+            typeof v === 'string' || typeof v === 'number' ? String(v) : '';
+          const chercherSemblables = () =>
+            this.semblables(
               texte(aEcrire?.NOMS_PRENOMS),
               texte(aEcrire?.DATE_NAISSANCE) || null,
             );
+          const arreter = (deja: Semblable[]) =>
+            resultats.push({
+              cle,
+              ok: false,
+              erreur: `Déjà dans la base : ${deja
+                .map(
+                  (d) =>
+                    `${d.nomComplet}${d.dateNaissance ? `, né(e) le ${d.dateNaissance.split('-').reverse().join('/')}` : ''} (${d.ecole ?? 'sans école'})`,
+                )
+                .join(' ; ')}. Si c'est lui : « Il travaille ici ».`,
+              semblables: deja,
+            });
+          if (!m.forcer) {
+            const deja = await chercherSemblables();
             if (deja.length) {
-              resultats.push({
-                cle,
-                ok: false,
-                erreur: `Déjà dans la base : ${deja
-                  .map(
-                    (d) =>
-                      `${d.nomComplet}${d.dateNaissance ? `, né(e) le ${d.dateNaissance.split('-').reverse().join('/')}` : ''} (${d.ecole ?? 'sans école'})`,
-                  )
-                  .join(' ; ')}. Si c'est lui : « Il travaille ici ».`,
-                semblables: deja,
-              });
+              arreter(deja);
               continue;
             }
           }
-          const r = (await this.rec.creer(u, {
-            statut: m.statut,
-            structureId: m.structureId ? Number(m.structureId) : null,
-            donnees: aEcrire ?? {},
-            contentieux: 'Ajouté par la mission de recensement sur le terrain',
-            recensement: true,
-            forcer: !!m.forcer,
-            // Une fiche rejetée par le DG n'existe plus pour les équipes (elle ne bloque pas)
-            ignorerRejetes: true,
-          })) as { id?: number } | undefined;
+          let r: { id?: number } | undefined;
+          try {
+            r = await this.rec.creer(u, {
+              statut: m.statut,
+              structureId: m.structureId ? Number(m.structureId) : null,
+              donnees: aEcrire ?? {},
+              contentieux:
+                'Ajouté par la mission de recensement sur le terrain',
+              recensement: true,
+              forcer: !!m.forcer,
+              // Une fiche rejetée par le DG n'existe plus pour les équipes (elle ne bloque pas)
+              ignorerRejetes: true,
+            });
+          } catch (e) {
+            // La fiche l'a reconnu, mais la recherche du terrain (refaite toutes les 10 minutes) ne le
+            // connaissait pas encore (ajouté depuis, par un import ou une saisie) : elle est refaite, et
+            // l'équipe reçoit les mêmes choix (« C'est lui » / « Ce n'est pas lui ») qu'un semblable connu
+            if (
+              e instanceof BadRequestException &&
+              /^Déjà recensé/.test(e.message)
+            ) {
+              await (this.reconstruction ??= this.construireIndex().finally(
+                () => (this.reconstruction = null),
+              ));
+              const deja = await chercherSemblables();
+              if (deja.length) {
+                arreter(deja);
+                continue;
+              }
+            }
+            throw e;
+          }
           // Tout de suite reconnu par les autres équipes (pas de doublon dans les minutes qui suivent)
           if (r?.id) await this.ajouterALIndex(r.id);
           // Ajouté sur place : l'équipe l'a vu (présent) dans cette école
