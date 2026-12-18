@@ -190,6 +190,8 @@ export interface SaisiePropositionEcole {
   longitude?: number | null;
   precision?: number | null;
   agentsSurPlace?: number | null;
+  /** Ce que c'est (18/12/2026) : une école, ou une structure administrative (service, inspection…). */
+  nature?: string | null;
   responsable?: string | null;
   telephone?: string | null;
   observation?: string | null;
@@ -578,6 +580,7 @@ export class ConstatsTerrainService {
       longitude: lng !== null && lng >= -180 && lng <= 180 ? lng : null,
       precision: nombreOuNull(s.precision),
       agentsSurPlace: nombreOuNull(s.agentsSurPlace),
+      nature: texte(s.nature, 80),
       ...(unite
         ? { unite: unite.unite, departementId: unite.departementId }
         : {}),

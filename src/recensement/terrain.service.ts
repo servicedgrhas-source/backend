@@ -76,7 +76,10 @@ const UNITE_DE_L_AGENT = `CASE WHEN u.n > 0 THEN agent_recense."structureId" END
 const PAS_A_LA_DISPOSITION = `NOT ${sqlALaDisposition('agent_recense.id', 'agent_recense."structureId"')}`;
 /** Ligne de placement écrite par le recensement (lieu commence ainsi : pas compté par le placement automatique). */
 /** Les papiers déjà photographiés de l'agent (le recenseur ne les reprend pas, 15/12/2026). */
-const PIECES_PRISES = `coalesce((SELECT array_agg(DISTINCT pr.type) FROM piece_recensement pr WHERE pr."agentId" = agent_recense.id), '{}') AS "piecesPrises"`;
+// (l'acte d'un enfant compte aussi avec son numéro, « ACTE_NAISSANCE_ENFANT:2 », 18/12/2026)
+const PIECES_PRISES = `coalesce((SELECT array_agg(DISTINCT x) FROM piece_recensement pr,
+     LATERAL unnest(ARRAY[pr.type] || CASE WHEN pr.ligne IS NOT NULL THEN ARRAY[pr.type || ':' || pr.ligne] ELSE '{}'::text[] END) x
+    WHERE pr."agentId" = agent_recense.id), '{}') AS "piecesPrises"`;
 
 const LIEU_RECENSEMENT = 'Recensement · ';
 const EN_CONTROLE = `coalesce(contentieux->>'etat', 'CONFIRME') IN ('EN_COURS', 'CONTROLE')`;
@@ -120,12 +123,17 @@ export const COLONNES_TERRAIN = [
   'DATE_PRISE_SERVICE',
   'PRESENCE_POSTE',
   'TELEPHONE_1',
+  // Facultative (18/12/2026)
+  'MAIL',
   // Le conjoint, demandé seulement pour un marié (15/12/2026)
   'SITUATION_MATRIMONIALE',
   'NOM_CONJOINT',
   'NOMBRE_ENFANTS',
   'ENFANTS',
 ];
+
+/** Demandées sur le terrain sans être exigées : la fiche est complète sans elles. */
+const FACULTATIVES_TERRAIN = ['MAIL'];
 
 /** Lues pour l'affichage seulement (pas à remplir) : le poste de chef écrit par la nomination. */
 export const LUES_SUR_LE_TERRAIN = ['FONCTION_STRUCTURE'];
@@ -1446,6 +1454,8 @@ export class TerrainService implements OnApplicationBootstrap {
             })),
           })),
           obligatoirePour: ch.obligatoirePour ?? [],
+          // Demandée sans être exigée (18/12/2026) : beaucoup d'agents n'ont pas d'adresse e-mail
+          facultatif: FACULTATIVES_TERRAIN.includes(ch.code),
           // Demandée seulement si… (le conjoint : marié)
           si: ch.si ?? null,
           aide:
@@ -1456,9 +1466,13 @@ export class TerrainService implements OnApplicationBootstrap {
       statuts: c.statuts
         .filter((s) => s.actif)
         .map((s) => ({ code: s.code, libelle: s.libelle })),
-      // Les pièces qu'on peut photographier sur place (une par agent : pas celles « par enfant »)
+      // Les pièces qu'on peut photographier sur place ; l'acte d'un enfant se prend devant chaque
+      // enfant, dans la fenêtre des enfants (18/12/2026)
       pieces: c.pieces
-        .filter((p) => p.actif && !p.nombreSelon)
+        .filter(
+          (p) =>
+            p.actif && (!p.nombreSelon || p.code === 'ACTE_NAISSANCE_ENFANT'),
+        )
         .map((p) => ({ code: p.code, libelle: p.libelle })),
     };
   }
@@ -1593,7 +1607,7 @@ export class TerrainService implements OnApplicationBootstrap {
   async pieceTerrain(
     u: UtilisateurConnecte,
     agentId: number,
-    s: { type?: string; cle?: string; ecoleId?: string },
+    s: { type?: string; cle?: string; ecoleId?: string; ligne?: string },
     f: Express.Multer.File | undefined,
   ) {
     if (!f)
@@ -1610,7 +1624,15 @@ export class TerrainService implements OnApplicationBootstrap {
       Number(s.ecoleId) || null,
     );
     return this.uneFois(u, `piece:${agentId}`, s.cle, async () => {
-      await this.rec.ajouterPiece(qui, agentId, String(s.type ?? ''), f);
+      // L'acte de naissance d'un enfant : rangé devant cet enfant (1 = le premier), 18/12/2026
+      const ligne = Number(s.ligne);
+      await this.rec.ajouterPiece(
+        qui,
+        agentId,
+        String(s.type ?? ''),
+        f,
+        Number.isInteger(ligne) && ligne > 0 && ligne < 50 ? ligne : null,
+      );
       return { id: agentId };
     });
   }
