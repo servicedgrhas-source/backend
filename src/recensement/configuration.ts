@@ -357,6 +357,11 @@ const COLONNES_ENFANTS = [
   col('NAISSANCE', 'Date de naissance', 'DATE'),
   col('PERE', 'Noms et prénoms du père'),
   col('MERE', 'Noms et prénoms de la mère'),
+  // Utile à la solde (allocations familiales) : gardé comme information (18/12/2026)
+  col('A_CHARGE', 'Enfant à charge', 'LISTE', [
+    o('OUI', 'Oui', 'O', 'A CHARGE', 'VRAI'),
+    o('NON', 'Non', 'N', 'PAS A CHARGE', 'FAUX'),
+  ]),
 ];
 
 const COLONNES_DIPLOMES = [

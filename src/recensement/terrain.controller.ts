@@ -280,6 +280,17 @@ export class TerrainController {
     return this.constats.ecole(u, id, corps ?? {});
   }
 
+  /** L'ordre des unités sous une structure, vu sur place (corps { ids } dans l'ordre). */
+  @Post('ecole/:id/ordre-unites')
+  @HttpCode(200)
+  ordonnerUnites(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() corps: { ids?: unknown },
+  ) {
+    return this.constats.ordonnerUnites(u, id, corps?.ids);
+  }
+
   /** Une école trouvée sur place mais absente de la liste : signalée à la DGRHAS. */
   @Post('ecoles-signalees')
   @HttpCode(200)

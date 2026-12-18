@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { voitToutLePays, type UtilisateurConnecte } from '../auth/auth';
-import { posteResponsable } from '../circuit/catalogue';
+import { parPreseance, posteResponsable } from '../circuit/catalogue';
 import { ETATS } from '../etablissements/etablissements.service';
 import {
   chercher,
@@ -254,6 +254,7 @@ export class TerrainService implements OnApplicationBootstrap {
         sigle: string | null;
         agents: number;
         etat: string | null;
+        ordre: number;
       }[]
     >(
       `WITH RECURSIVE t AS (
@@ -266,15 +267,91 @@ export class TerrainService implements OnApplicationBootstrap {
        )
        SELECT t.racine, t.id, t."parentId", t.niveau, s.type, s.nom, nullif(s.sigle, s.nom) AS sigle,
               (SELECT count(*)::int FROM agent_recense a WHERE a."structureId" = s.id AND a.retrait IS NULL) AS agents,
-              (SELECT c.etat FROM constat_ecole c WHERE c."structureId" = s.id AND c."campagneId" = ${CAMPAGNE_OUVERTE_SQL}) AS etat
+              (SELECT c.etat FROM constat_ecole c WHERE c."structureId" = s.id AND c."campagneId" = ${CAMPAGNE_OUVERTE_SQL}) AS etat,
+              s.ordre
          FROM t JOIN structure s ON s.id = t.id
         ORDER BY t.racine, t.niveau, s.nom`,
       [ids],
     );
-    for (const { racine, ...u } of lignes) {
+    // Dans l'ordre de l'organigramme (le rang donné avec « Monter / Descendre », 18/12/2026)
+    lignes.sort(
+      (a, b) =>
+        a.racine - b.racine ||
+        parPreseance(
+          { ...a, sigle: a.sigle ?? '' },
+          { ...b, sigle: b.sigle ?? '' },
+        ),
+    );
+    for (const { racine, ordre: _o, ...u } of lignes) {
+      void _o;
       const l = m.get(racine) ?? [];
       if (l.length < 300) l.push(u);
       m.set(racine, l);
+    }
+    return m;
+  }
+
+  /**
+   * Les unités qui manquent, envoyées par les équipes et pas encore créées par la DGRHAS
+   * (18/12/2026) : elles restent dans l'organigramme du téléphone, « envoyée », au lieu de
+   * disparaître jusqu'au contrôle.
+   */
+  private async unitesProposeesDe(
+    racines: number[],
+    unites: Map<number, { id: number }[]>,
+  ) {
+    type Proposee = {
+      cle: string;
+      nom: string;
+      sigle: string | null;
+      niveau: string;
+      parent: string;
+    };
+    const m = new Map<number, Proposee[]>();
+    if (!racines.length) return m;
+    const lignes = await this.ds.query<
+      {
+        cle: string | null;
+        nom: string;
+        sigle: string | null;
+        niveau: string;
+        parentId: number | null;
+        parentCle: string | null;
+        utilisateurId: number | null;
+      }[]
+    >(
+      `SELECT proposition->>'cle' AS cle, proposition->>'nom' AS nom, proposition->>'sigle' AS sigle,
+              proposition->'unite'->>'niveau' AS niveau,
+              (proposition->'unite'->>'parentId')::int AS "parentId",
+              proposition->'unite'->>'parentCle' AS "parentCle", "utilisateurId"
+         FROM constat_ecole
+        WHERE "campagneId" = ${CAMPAGNE_OUVERTE_SQL} AND "structureId" IS NULL
+          AND proposition->'unite' IS NOT NULL AND NOT traite
+        ORDER BY id`,
+    );
+    for (const r of racines) {
+      const ids = new Set([r, ...(unites.get(r) ?? []).map((u) => u.id)]);
+      const prises = new Set<string>();
+      const l: Proposee[] = [];
+      // (une unité proposée sous une autre proposée : on la prend après celle du dessus)
+      for (let k = 0; k < 5; k++)
+        for (const x of lignes) {
+          const cle = `${x.utilisateurId}:${x.cle}`;
+          if (!x.cle || prises.has(cle)) continue;
+          const sous = x.parentId
+            ? ids.has(x.parentId)
+            : !!x.parentCle && prises.has(`${x.utilisateurId}:${x.parentCle}`);
+          if (!sous) continue;
+          prises.add(cle);
+          l.push({
+            cle: x.cle,
+            nom: x.nom,
+            sigle: x.sigle,
+            niveau: x.niveau,
+            parent: x.parentId ? `id:${x.parentId}` : `cle:${x.parentCle}`,
+          });
+        }
+      if (l.length) m.set(r, l);
     }
     return m;
   }
@@ -885,8 +962,13 @@ export class TerrainService implements OnApplicationBootstrap {
     const nomResp = new Map(responsables.map((x) => [x.id, x.nom]));
     const constatsEcoles = await this.constatsEcoles(ids);
     const plages = await this.plagesDe(ids);
-    const unitesParStructure = await this.unitesDe(
-      ecoles.filter((e) => e.type !== 'ETABLISSEMENT').map((e) => e.id),
+    const administratives = ecoles
+      .filter((e) => e.type !== 'ETABLISSEMENT')
+      .map((e) => e.id);
+    const unitesParStructure = await this.unitesDe(administratives);
+    const proposees = await this.unitesProposeesDe(
+      administratives,
+      unitesParStructure,
     );
     const telechargeLe = new Date().toISOString();
     return ecoles.map((s) => ({
@@ -921,6 +1003,7 @@ export class TerrainService implements OnApplicationBootstrap {
       // L'organigramme sous une structure administrative (directions, services, bureaux), à
       // confirmer sur place (protocole du 17/12/2026)
       unites: unitesParStructure.get(s.id) ?? [],
+      unitesProposees: proposees.get(s.id) ?? [],
       edt: this.edtDe(
         s,
         plages.get(s.id) ?? new Map<number, PlageEnseignant[]>(),
@@ -1787,10 +1870,16 @@ export class TerrainService implements OnApplicationBootstrap {
       batiments,
       listeSalles: salles,
       listeClasses: classes,
-      unites:
-        s.type === 'ETABLISSEMENT'
-          ? []
-          : ((await this.unitesDe([id])).get(id) ?? []),
+      ...(await (async () => {
+        if (s.type === 'ETABLISSEMENT')
+          return { unites: [], unitesProposees: [] };
+        const m = await this.unitesDe([id]);
+        return {
+          unites: m.get(id) ?? [],
+          unitesProposees:
+            (await this.unitesProposeesDe([id], m)).get(id) ?? [],
+        };
+      })()),
       edt: this.edtDe(
         s,
         (await this.plagesDe([id])).get(id) ??

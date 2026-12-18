@@ -13,6 +13,7 @@ import { ModuleRef } from '@nestjs/core';
 import { DataSource } from 'typeorm';
 import { Structure } from '../entities';
 import { CircuitService } from '../circuit/circuit.service';
+import { parPreseance } from '../circuit/catalogue';
 import { cycleInspectionDe } from '../circuit/inspection-du-cycle';
 import type { UtilisateurConnecte } from '../auth/auth';
 import { JournalService } from '../core/core.service';
@@ -122,6 +123,8 @@ export interface SaisieConstatEcole {
   nomSurPlace?: string | null;
   /** Une unité de l'organigramme renommée sur place : le nom change tout de suite (17/12/2026). */
   renommer?: boolean;
+  /** Le sigle de l'unité tel qu'on l'écrit sur place (avec « renommer ») ; vide : plus de sigle (18/12/2026). */
+  sigleSurPlace?: string | null;
   responsable?: string | null;
   telephone?: string | null;
   observation?: string | null;
@@ -197,6 +200,8 @@ export interface SaisiePropositionEcole {
   observation?: string | null;
   /** Clé de la proposition sur l'appareil (un renvoi ne la crée pas deux fois). */
   cle?: string;
+  /** Le sigle d'une unité qui manque, s'il y en a un (18/12/2026). */
+  sigle?: string | null;
   /**
    * Une unité de l'organigramme qui manque (direction, service, bureau, secrétariat), sous une
    * structure de la base (parentId) ou sous une autre unité proposée dans la même visite (parentCle).
@@ -376,19 +381,45 @@ export class ConstatsTerrainService {
       );
     // Une unité (direction, service, bureau) renommée dans l'organigramme : le nouveau nom vaut tout
     // de suite, l'ancien est gardé ; le contrôle vérifie après coup (rien n'attend, 17/12/2026)
-    if (
-      s.renommer &&
-      nomSurPlace &&
-      !['ETABLISSEMENT', 'INSPECTION'].includes(e.type)
-    )
+    const unite =
+      s.renommer && !['ETABLISSEMENT', 'INSPECTION'].includes(e.type);
+    if (unite && nomSurPlace)
       await this.ds.query(
         `UPDATE structure
             SET "anciensNoms" = CASE WHEN coalesce("anciensNoms", '[]'::jsonb) ? nom THEN "anciensNoms"
                                      ELSE coalesce("anciensNoms", '[]'::jsonb) || to_jsonb(nom) END,
-                nom = $2
+                nom = $2,
+                -- (sans sigle, le sigle est le nom : il suit)
+                sigle = CASE WHEN sigle = nom THEN $2 ELSE sigle END
           WHERE id = $1 AND upper(trim(nom)) <> upper(trim($2))`,
         [ecoleId, nomSurPlace],
       );
+    // Son sigle aussi (18/12/2026) : l'ancien reste connu pour la recherche ; vide, plus de sigle
+    if (unite && s.sigleSurPlace !== undefined) {
+      const sigle = texte(s.sigleSurPlace, 30);
+      const [x] = await this.ds.query<{ sigle: string; nom: string }[]>(
+        `SELECT sigle, nom FROM structure WHERE id = $1`,
+        [ecoleId],
+      );
+      const avant = x.sigle && x.sigle !== x.nom ? x.sigle : null;
+      if ((sigle ?? '').toUpperCase() !== (avant ?? '').toUpperCase()) {
+        await this.ds.query(
+          `UPDATE structure
+              SET "anciensNoms" = CASE WHEN $3::text IS NULL OR coalesce("anciensNoms", '[]'::jsonb) ? $3 THEN "anciensNoms"
+                                       ELSE coalesce("anciensNoms", '[]'::jsonb) || to_jsonb($3::text) END,
+                  sigle = coalesce($2, nom)
+            WHERE id = $1`,
+          [ecoleId, sigle, avant],
+        );
+        await this.journal.log(
+          u,
+          'UNITE_SIGLE_TERRAIN',
+          'structure',
+          String(ecoleId),
+          { avant, apres: sigle },
+        );
+      }
+    }
     return { ok: true };
   }
 
@@ -594,7 +625,11 @@ export class ConstatsTerrainService {
       agentsSurPlace: nombreOuNull(s.agentsSurPlace),
       nature: texte(s.nature, 80),
       ...(unite
-        ? { unite: unite.unite, departementId: unite.departementId }
+        ? {
+            unite: unite.unite,
+            departementId: unite.departementId,
+            sigle: texte(s.sigle, 30),
+          }
         : {}),
     };
     const [r] = await this.ds.query<{ id: number }[]>(
@@ -749,9 +784,74 @@ export class ConstatsTerrainService {
     const creee = (await circuit.enregistrerStructure(u, null, {
       type,
       nom: String(prop.nom),
+      sigle: typeof prop.sigle === 'string' ? prop.sigle : null,
       parentId,
     })) as { id: number };
+    // (les unités d'à côté ont un rang : la nouvelle vient en dernier, pas en premier)
+    await this.ds.query(
+      `UPDATE structure SET ordre = sub.m + 1
+         FROM (SELECT max(ordre) AS m FROM structure WHERE "parentId" = $2 AND id <> $1) sub
+        WHERE id = $1 AND sub.m > 0`,
+      [creee.id, parentId],
+    );
     return creee.id;
+  }
+
+  /**
+   * L'ordre des unités sous une structure, tel qu'on le voit sur place (« Monter / Descendre »,
+   * 18/12/2026) : vaut tout de suite, comme dans Administration › Organigramme.
+   */
+  async ordonnerUnites(u: UtilisateurConnecte, parentId: number, ids: unknown) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 300)
+      throw new BadRequestException('Donnez les unités dans leur ordre.');
+    const [p] = await this.ds.query<
+      { id: number; departementId: number | null }[]
+    >(`SELECT id, "departementId" FROM structure WHERE id = $1 AND actif`, [
+      parentId,
+    ]);
+    if (!p) throw new NotFoundException('Structure introuvable.');
+    const per = await this.rec.perimetre(u);
+    if (
+      !('tous' in per) &&
+      ('departementId' in per
+        ? per.departementId !== p.departementId
+        : !per.structures.includes(p.id))
+    )
+      throw new ForbiddenException(
+        'Cette structure n’est pas dans votre mission.',
+      );
+    const freres = await this.ds.query<
+      { id: number; ordre: number; type: string; sigle: string; nom: string }[]
+    >(
+      `SELECT id, ordre, type, sigle, nom FROM structure
+        WHERE "parentId" = $1 AND actif AND type <> 'ETABLISSEMENT'`,
+      [parentId],
+    );
+    freres.sort(parPreseance);
+    const voulus = ids.map(Number);
+    if (voulus.some((x) => !freres.some((f) => f.id === x)))
+      throw new BadRequestException(
+        'Une de ces unités n’est plus sous cette structure : téléchargez-la de nouveau.',
+      );
+    // Les unités nommées d'abord, dans l'ordre donné ; les autres gardent leur rang après elles
+    const suite = [
+      ...voulus.map((x) => freres.find((f) => f.id === x)!),
+      ...freres.filter((f) => !voulus.includes(f.id)),
+    ];
+    for (const [k, x] of suite.entries())
+      if (x.ordre !== k + 1)
+        await this.ds.query(`UPDATE structure SET ordre = $2 WHERE id = $1`, [
+          x.id,
+          k + 1,
+        ]);
+    await this.journal.log(
+      u,
+      'UNITES_ORDONNEES_TERRAIN',
+      'structure',
+      String(parentId),
+      { ordre: suite.map((x) => x.id) },
+    );
+    return { ok: true };
   }
 
   /** La signature du chef de la structure (image), dans le périmètre de celui qui la regarde. */
