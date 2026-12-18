@@ -3,6 +3,7 @@
  * choisissent dans une liste avec une recherche, gardée sur le téléphone (sans réseau). Une valeur
  * absente de la liste reste possible (« Autre »).
  */
+import { LIEUX_NAISSANCE } from '../enrolement/lieux-naissance';
 import { SPECIALITES_ENROLEMENT } from '../enrolement/enrolement.service';
 import { normaliser } from '../common/texte';
 
@@ -57,6 +58,26 @@ function cle(t: string) {
     .replace(/[^A-Z0-9]/g, '');
 }
 
+/** Nationalités proposées : celle des agents d'abord, puis celles des pays voisins. */
+const NATIONALITES = [
+  'Congolaise',
+  'Congolaise (RDC)',
+  'Camerounaise',
+  'Gabonaise',
+  'Centrafricaine',
+  'Angolaise',
+  'Tchadienne',
+  'Rwandaise',
+  'Béninoise',
+  'Togolaise',
+  'Sénégalaise',
+  'Malienne',
+  'Ivoirienne',
+  'Française',
+];
+const HORS_CONGO = new Set(['Kinshasa', 'Cameroun']);
+const DEPARTEMENTS_CONGO = new Set(LIEUX_NAISSANCE.slice(0, 12));
+
 /** Les listes, par code de rubrique. `liste` lit une liste entière des référentiels. */
 export async function listesDeChoixTerrain(
   liste: (l: string) => Promise<ChoixTerrain[]>,
@@ -83,6 +104,20 @@ export async function listesDeChoixTerrain(
       })),
       ...SPECIALITES_AUTRES,
     ]),
+    // Proposées, pas imposées (18/12/2026) : « Congolaise » d'abord ; une autre se tape (« Autre »)
+    NATIONALITE: NATIONALITES.map((x, i) => ({
+      valeur: x,
+      libelle: x,
+      detail: i ? undefined : 'la plupart des agents',
+    })),
+    // Les lieux du Congo, dans l'écriture unique des lieux de naissance (08/12/2026)
+    LIEU_NAISSANCE: LIEUX_NAISSANCE.filter((x) => !HORS_CONGO.has(x))
+      .sort((x, y) => x.localeCompare(y, 'fr'))
+      .map((x) => ({
+        valeur: x,
+        libelle: x,
+        detail: DEPARTEMENTS_CONGO.has(x) ? 'département' : undefined,
+      })),
     // « Enseignant » d'abord : c'est la fonction de la plupart des agents recensés
     FONCTION: sansDoublons(postes).sort(
       (a, b) =>
