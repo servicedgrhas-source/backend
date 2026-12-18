@@ -13,7 +13,7 @@ import { ModuleRef } from '@nestjs/core';
 import { DataSource } from 'typeorm';
 import { Structure } from '../entities';
 import { CircuitService } from '../circuit/circuit.service';
-import { parPreseance } from '../circuit/catalogue';
+import { parPreseance, TYPES_STRUCTURE } from '../circuit/catalogue';
 import { cycleInspectionDe } from '../circuit/inspection-du-cycle';
 import type { UtilisateurConnecte } from '../auth/auth';
 import { JournalService } from '../core/core.service';
@@ -150,6 +150,9 @@ export interface SaisieConstatEcole {
      */
     inspectionNouvelle?: string | null;
     cycle?: string | null;
+    /** Une direction, un service… : son sigle (vide : plus de sigle) et son type, vus sur place (18/12/2026). */
+    sigle?: string | null;
+    type?: string | null;
     latitude?: number | null;
     longitude?: number | null;
     precision?: number | null;
@@ -447,9 +450,12 @@ export class ConstatsTerrainService {
         departementId: number | null;
         parentId: number | null;
         cycle: string | null;
+        nom: string;
+        sigle: string | null;
+        type: string;
       }[]
     >(
-      `SELECT localite, "departementId", "parentId", cycle FROM structure WHERE id = $1`,
+      `SELECT localite, "departementId", "parentId", cycle, nom, sigle, type FROM structure WHERE id = $1`,
       [ecoleId],
     );
     if (!s) return null;
@@ -459,6 +465,8 @@ export class ConstatsTerrainService {
       inspectionId?: number;
       inspectionNouvelle?: string;
       cycle?: string;
+      sigle?: string;
+      type?: string;
       latitude?: number;
       longitude?: number;
       precision?: number;
@@ -469,6 +477,8 @@ export class ConstatsTerrainService {
         departementId: s.departementId,
         inspectionId: s.parentId,
         cycle: s.cycle,
+        sigle: s.sigle && s.sigle !== s.nom ? s.sigle : null,
+        type: s.type,
       },
     };
     const meme = (a: string | null | undefined, b: string | null | undefined) =>
@@ -524,12 +534,27 @@ export class ConstatsTerrainService {
         throw new BadRequestException('Cycle inconnu.');
       out.cycle = cycle;
     }
+    // Une structure administrative : son sigle (vide : plus de sigle) et son type (18/12/2026)
+    if (s.type !== 'ETABLISSEMENT') {
+      if (c.sigle !== undefined) {
+        const sigle = texte(c.sigle, 30) ?? '';
+        if (!meme(sigle, out.avant.sigle as string | null)) out.sigle = sigle;
+      }
+      const type = c.type ? String(c.type) : null;
+      if (type && type !== s.type) {
+        if (!TYPES_STRUCTURE[type] || type === 'ETABLISSEMENT')
+          throw new BadRequestException('Type de structure inconnu.');
+        out.type = type;
+      }
+    }
     if (
       out.localite === undefined &&
       out.departementId === undefined &&
       out.inspectionId === undefined &&
       out.inspectionNouvelle === undefined &&
-      out.cycle === undefined
+      out.cycle === undefined &&
+      out.sigle === undefined &&
+      out.type === undefined
     )
       return null;
     const lat = nombreOuNull(c.latitude);
@@ -971,6 +996,7 @@ export class ConstatsTerrainService {
       return 6371 * 2 * Math.asin(Math.sqrt(h));
     };
     const lisible = (k: string, v: unknown): string => {
+      if (k === 'sigle' && (v === null || v === '')) return 'pas de sigle';
       if (v === null || v === undefined || v === '') return '';
       const t =
         typeof v === 'string' || typeof v === 'number'
@@ -981,6 +1007,7 @@ export class ConstatsTerrainService {
       if (k === 'inspectionNouvelle')
         return `${t} (pas dans la liste : à créer)`;
       if (k === 'cycle') return CYCLES_ECOLE_TERRAIN[t] ?? t;
+      if (k === 'type') return TYPES_STRUCTURE[t]?.libelle ?? t;
       return t;
     };
     const LIBELLES: Record<string, string> = {
@@ -989,6 +1016,8 @@ export class ConstatsTerrainService {
       inspectionId: 'Inspection',
       inspectionNouvelle: 'Inspection',
       cycle: 'Cycle',
+      sigle: 'Sigle',
+      type: 'Type',
     };
     return lignes
       .filter(
@@ -1145,6 +1174,18 @@ export class ConstatsTerrainService {
         s.cycle = k.cycle;
         changes.push('cycle');
       }
+      // Une structure administrative : son sigle (l'ancien reste connu pour la recherche) et son type
+      if (typeof k.sigle === 'string') {
+        const avant = s.sigle && s.sigle !== s.nom ? s.sigle : null;
+        if (avant)
+          s.anciensNoms = [...new Set([...(s.anciensNoms ?? []), avant])];
+        s.sigle = k.sigle || s.nom;
+        changes.push('sigle');
+      }
+      if (typeof k.type === 'string' && TYPES_STRUCTURE[k.type]) {
+        s.type = k.type;
+        changes.push('type');
+      }
       // Inspection absente de la liste : le DG la crée (sous la DDEPPSA du département, préfixe de
       // son cycle), puis l'école y est rattachée (15/12/2026)
       if (typeof k.inspectionNouvelle === 'string') {
@@ -1158,12 +1199,14 @@ export class ConstatsTerrainService {
         c.nomSurPlace.trim().toUpperCase() !== s.nom.trim().toUpperCase()
       ) {
         s.anciensNoms = [...new Set([...(s.anciensNoms ?? []), s.nom])];
+        // (sans sigle, le sigle est le nom : il suit)
+        if (s.sigle === s.nom) s.sigle = c.nomSurPlace.trim();
         s.nom = c.nomSurPlace.trim();
         changes.push('nom');
       }
       if (!changes.length)
         throw new BadRequestException(
-          'Rien à appliquer sur cette école : marquez-la « Vu ».',
+          'Rien à appliquer sur cette structure : marquez-la « Vu ».',
         );
       // (enregistrée normalement : le nom reprend le préfixe de son cycle, EP, CEG…)
       await repo.save(s);
