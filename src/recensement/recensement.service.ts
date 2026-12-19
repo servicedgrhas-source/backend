@@ -785,6 +785,7 @@ export class RecensementService {
               a.taux, a.complet, a.manques, a.source, a."modifieLe", a.contentieux->>'etat' AS contentieux,
               a.contentieux->>'ouvertLe' AS "ajouteLe", a.contentieux->>'ouvertPar' AS "ajoutePar",
               a.contentieux->>'motif' AS "motifAjout", a.contentieux->>'avisControle' AS "avisControle",
+              a.contentieux->>'noteControle' AS "noteControle", a.contentieux->>'note' AS "noteDecision",
               a.contentieux->>'controlePar' AS "controlePar"
          FROM agent_recense a LEFT JOIN structure s ON s.id = a."structureId"
         WHERE ${where}
@@ -1627,7 +1628,11 @@ export class RecensementService {
    * Modifications faites au recensement qui attendent le contrôle, dans le périmètre du compte :
    * l'agent, qui a modifié et quand, et chaque rubrique avec son ancienne et sa nouvelle valeur.
    */
-  async modificationsAControler(u: UtilisateurConnecte, campagne?: number) {
+  async modificationsAControler(
+    u: UtilisateurConnecte,
+    campagne?: number,
+    recherche?: string,
+  ) {
     const p = await this.perimetre(u);
     const fp = this.filtrePerimetre(p);
     let i = 0;
@@ -1636,6 +1641,16 @@ export class RecensementService {
     if (campagne) {
       fp.params.push(campagne);
       where = `${where ? `${where} AND ` : ''}m."campagneId" = $${++i}`;
+    }
+    // Un agent, une école ou une équipe, les mots dans n'importe quel ordre (19/12/2026)
+    const net = (x: string) =>
+      `upper(translate(coalesce(${x}, ''), 'àâäáéèêëíîïóôöúûüùçÀÂÄÁÉÈÊËÍÎÏÓÔÖÚÛÜÙÇ', 'aaaaeeeeiiiooouuuucAAAAEEEEIIIOOOUUUUC'))`;
+    for (const mot of normaliser(recherche ?? '')
+      .split(/[\s,;-]+/)
+      .filter((m) => m.length >= 2)
+      .slice(0, 6)) {
+      fp.params.push(`%${mot}%`);
+      where = `${where ? `${where} AND ` : ''}(${net('a."nomComplet"')} || ' ' || ${net('m."faitePar"')} || ' ' || ${net('(SELECT sq.nom FROM structure sq WHERE sq.id = a."structureId")')}) LIKE $${++i}`;
     }
     const lignes = await this.agents.query<
       {
@@ -1689,11 +1704,12 @@ export class RecensementService {
         ),
       ),
     ].filter((x): x is number => typeof x === 'number');
-    const structures = new Map(
-      (ids.length
-        ? await this.structures.find({ where: { id: In(ids) } })
-        : []
-      ).map((s) => [s.id, s.nom]),
+    const trouvees = ids.length
+      ? await this.structures.find({ where: { id: In(ids) } })
+      : [];
+    const structures = new Map(trouvees.map((s) => [s.id, s.nom]));
+    const ecoles = new Set(
+      trouvees.filter((s) => s.type === 'ETABLISSEMENT').map((s) => s.id),
     );
     const lisible = (k: string, v: unknown) => {
       if (v === null || v === undefined || v === '') return '';
@@ -1704,23 +1720,32 @@ export class RecensementService {
       const ch = c.champs.find((x) => x.code === k);
       return ch ? valeurLisible(ch, v, nomDep) : enTexte(v);
     };
-    const libelle = (k: string) =>
+    const libelle = (k: string, apres: unknown) =>
       k === 'TYPE_AGENT'
         ? 'Type d’agent'
         : k === 'STRUCTURE'
-          ? 'Établissement de rattachement'
+          ? ecoles.has(Number(apres))
+            ? 'Établissement de rattachement'
+            : 'Structure de rattachement'
           : (c.champs.find((x) => x.code === k)?.libelle ?? k);
     return {
       total,
       enRetrait,
       lignes: lignes.map((l) => ({
         ...l,
-        champs: Object.entries(l.champs).map(([k, x]) => ({
-          code: k,
-          libelle: libelle(k),
-          avant: lisible(k, x.avant),
-          apres: lisible(k, x.apres),
-        })),
+        champs: Object.entries(l.champs)
+          .map(([k, x]) => ({
+            code: k,
+            libelle: libelle(k, x.apres),
+            avant: lisible(k, x.avant),
+            apres: lisible(k, x.apres),
+          }))
+          // (vide avant et après : rien à contrôler ; le rattachement d'abord, ce qui le suit ensuite)
+          .filter((x) => x.avant || x.apres)
+          .sort(
+            (a, b) =>
+              Number(b.code === 'STRUCTURE') - Number(a.code === 'STRUCTURE'),
+          ),
       })),
     };
   }

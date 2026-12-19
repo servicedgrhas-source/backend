@@ -204,8 +204,13 @@ export class TerrainController {
   signalements(
     @Utilisateur() u: UtilisateurConnecte,
     @Query('traites') traites?: string,
+    @Query('campagne') campagne?: string,
   ) {
-    return this.service.signalements(u, traites === '1');
+    return this.service.signalements(
+      u,
+      traites === '1',
+      Number(campagne) || undefined,
+    );
   }
 
   @Roles(...ROLES_TRAITEMENT)
@@ -318,8 +323,13 @@ export class TerrainController {
   constatsEcoles(
     @Utilisateur() u: UtilisateurConnecte,
     @Query('traites') traites?: string,
+    @Query('campagne') campagne?: string,
   ) {
-    return this.constats.liste(u, traites === '1');
+    return this.constats.liste(
+      u,
+      traites === '1',
+      Number(campagne) || undefined,
+    );
   }
 
   /** La signature du chef qui a confirmé la fin du recensement de la structure. */

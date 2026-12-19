@@ -920,7 +920,7 @@ export class ConstatsTerrainService {
   }
 
   /** Les constats sur les écoles à vérifier (et les écoles signalées absentes de la liste). */
-  async liste(u: UtilisateurConnecte, traites = false) {
+  async liste(u: UtilisateurConnecte, traites = false, campagneId?: number) {
     const p = await this.rec.perimetre(u);
     const lignes = await this.ds.query<
       {
@@ -946,9 +946,15 @@ export class ConstatsTerrainService {
         signataire: string | null;
         signeeLe: string | null;
         signee: boolean;
+        dejaId: number | null;
       }[]
     >(
-      `SELECT c.id, c."structureId", s.nom AS ecole, c.signataire, c."signeeLe", c.signature IS NOT NULL AS signee,
+      `SELECT c.id, c."structureId",
+              -- L'école signalée absente est déjà dans l'organigramme (créée depuis) : pas deux fois
+              CASE WHEN c."structureId" IS NULL AND c.proposition->>'unite' IS NULL THEN
+                (SELECT min(sd.id) FROM structure sd WHERE sd.actif AND upper(trim(sd.nom)) = upper(trim(c.proposition->>'nom'))
+                    AND sd."departementId" IS NOT DISTINCT FROM (c.proposition->>'departementId')::int) END AS "dejaId",
+              s.nom AS ecole, c.signataire, c."signeeLe", c.signature IS NOT NULL AS signee,
               coalesce(s."departementId", (c.proposition->>'departementId')::int) AS "departementId",
               c.etat, c."nomSurPlace", c.responsable, c.telephone, c.observation, c.proposition,
               c."termineeLe", c.par, c.le, k.nom AS campagne, c.correction, c.decision, c.motif,
@@ -957,8 +963,16 @@ export class ConstatsTerrainService {
          LEFT JOIN structure s ON s.id = c."structureId"
          LEFT JOIN campagne_recensement k ON k.id = c."campagneId"
         WHERE c.traite = $1
+          AND ($2::int IS NULL OR c."campagneId" = $2)
+          AND ($3::int IS NULL OR coalesce(s."departementId", (c.proposition->>'departementId')::int) = $3 OR (c.correction->>'departementId')::int = $3)
+          AND ($4::int[] IS NULL OR c."structureId" = ANY($4))
         ORDER BY c.le DESC LIMIT 500`,
-      [traites],
+      [
+        traites,
+        campagneId ?? null,
+        'departementId' in p ? p.departementId : null,
+        'structures' in p ? p.structures : null,
+      ],
     );
     // Les noms lisibles (départements, inspections) de ce que disent la base et l'équipe
     const deps = new Map(
@@ -1019,52 +1033,44 @@ export class ConstatsTerrainService {
       sigle: 'Sigle',
       type: 'Type',
     };
-    return lignes
-      .filter(
-        (l) =>
-          'tous' in p ||
-          ('departementId' in p
-            ? l.departementId === p.departementId ||
-              Number(l.correction?.departementId) === p.departementId
-            : l.structureId !== null && p.structures.includes(l.structureId)),
-      )
-      .map(({ correction, ecoleLat, ecoleLng, ...l }) => {
-        const avant = (correction?.avant ?? {}) as Record<string, unknown>;
-        const lat = Number(correction?.latitude);
-        const lng = Number(correction?.longitude);
-        return {
-          ...l,
-          etatLibelle: l.etat ? (ETATS_ECOLE[l.etat] ?? l.etat) : null,
-          // Ce que l'équipe propose de corriger : rubrique, base, vu sur place
-          corrections: correction
-            ? Object.keys(LIBELLES)
-                .filter((k) => correction[k] !== undefined)
-                .map((k) => {
-                  // Une inspection à créer : « avant », c'est l'inspection de la base
-                  const ka = k === 'inspectionNouvelle' ? 'inspectionId' : k;
-                  return {
-                    code: k,
-                    libelle: LIBELLES[k],
-                    avant: lisible(ka, avant[ka]),
-                    apres: lisible(k, correction[k]),
-                  };
-                })
-            : [],
-          // Où était l'équipe : à combien de l'école (position connue dans la base)
-          distanceKm:
-            correction &&
-            Number.isFinite(lat) &&
-            Number.isFinite(lng) &&
-            ecoleLat !== null &&
-            ecoleLng !== null
-              ? Math.round(distanceKm(lat, lng, ecoleLat, ecoleLng) * 10) / 10
-              : null,
-          positionEquipe:
-            correction && Number.isFinite(lat) && Number.isFinite(lng)
-              ? { latitude: lat, longitude: lng }
-              : null,
-        };
-      });
+    return lignes.map(({ correction, ecoleLat, ecoleLng, ...l }) => {
+      const avant = (correction?.avant ?? {}) as Record<string, unknown>;
+      const lat = Number(correction?.latitude);
+      const lng = Number(correction?.longitude);
+      return {
+        ...l,
+        departement: deps.get(l.departementId ?? -1) ?? null,
+        etatLibelle: l.etat ? (ETATS_ECOLE[l.etat] ?? l.etat) : null,
+        // Ce que l'équipe propose de corriger : rubrique, base, vu sur place
+        corrections: correction
+          ? Object.keys(LIBELLES)
+              .filter((k) => correction[k] !== undefined)
+              .map((k) => {
+                // Une inspection à créer : « avant », c'est l'inspection de la base
+                const ka = k === 'inspectionNouvelle' ? 'inspectionId' : k;
+                return {
+                  code: k,
+                  libelle: LIBELLES[k],
+                  avant: lisible(ka, avant[ka]),
+                  apres: lisible(k, correction[k]),
+                };
+              })
+          : [],
+        // Où était l'équipe : à combien de l'école (position connue dans la base)
+        distanceKm:
+          correction &&
+          Number.isFinite(lat) &&
+          Number.isFinite(lng) &&
+          ecoleLat !== null &&
+          ecoleLng !== null
+            ? Math.round(distanceKm(lat, lng, ecoleLat, ecoleLng) * 10) / 10
+            : null,
+        positionEquipe:
+          correction && Number.isFinite(lat) && Number.isFinite(lng)
+            ? { latitude: lat, longitude: lng }
+            : null,
+      };
+    });
   }
 
   /**

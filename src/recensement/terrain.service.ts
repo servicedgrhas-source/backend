@@ -92,9 +92,13 @@ export interface FicheASignaler {
   statut: string;
   matricule: string | null;
   dateNaissance: string | null;
+  lieuNaissance: string | null;
+  specialite: string | null;
+  ecole: string | null;
+  statutLibelle?: string;
 }
 const FICHE_A_SIGNALER = (t: string) =>
-  `jsonb_build_object('id', ${t}.id, 'nomComplet', ${t}."nomComplet", 'numeroFiche', ${t}."numeroFiche", 'statut', ${t}.statut, 'matricule', ${t}.matricule, 'dateNaissance', to_char(${t}."dateNaissance", 'YYYY-MM-DD'))`;
+  `jsonb_build_object('id', ${t}.id, 'nomComplet', ${t}."nomComplet", 'numeroFiche', ${t}."numeroFiche", 'statut', ${t}.statut, 'matricule', ${t}.matricule, 'dateNaissance', to_char(${t}."dateNaissance", 'YYYY-MM-DD'), 'lieuNaissance', ${t}.donnees->>'LIEU_NAISSANCE', 'specialite', ${t}.donnees->>'SPECIALITE', 'ecole', (SELECT se.nom FROM structure se WHERE se.id = ${t}."structureId"))`;
 const EN_CONTROLE = `coalesce(contentieux->>'etat', 'CONFIRME') IN ('EN_COURS', 'CONTROLE')`;
 /** Un texte de la fiche en majuscules, sans accents (pour reconnaître une fonction). */
 const aPlat = (code: string) =>
@@ -1013,7 +1017,13 @@ export class TerrainService implements OnApplicationBootstrap {
       }
       return m;
     };
-    const parEcole = grouper(agents);
+    const dejaLa = new Set(agents.map((a) => `${a.structureId}:${a.id}`));
+    const parEcole = grouper([
+      ...agents,
+      ...(await this.aussiIci(ids, codes)).filter(
+        (a) => !dejaLa.has(`${a.structureId}:${a.id}`),
+      ),
+    ]);
     const batParEcole = grouper(batiments);
     const sallesParEcole = grouper(salles);
     const classesParEcole = grouper(classes);
@@ -1415,8 +1425,14 @@ export class TerrainService implements OnApplicationBootstrap {
   }
 
   /** Les signalements du terrain (absent, parti, inconnu ici), à traiter par la DGRHAS. */
-  async signalements(u: UtilisateurConnecte, traites = false) {
+  async signalements(
+    u: UtilisateurConnecte,
+    traites = false,
+    campagneId?: number,
+  ) {
     const p = await this.rec.perimetre(u);
+    // (le périmètre et le recensement d'abord, la limite ensuite : un département voyait sa liste
+    // coupée par les signalements des autres, 19/12/2026)
     const lignes = await this.ds.query<
       {
         id: number;
@@ -1440,7 +1456,7 @@ export class TerrainService implements OnApplicationBootstrap {
       }[]
     >(
       `SELECT g.id, g."agentId", a."nomComplet", a.statut, g."structureId", s.nom AS ecole, s."departementId",
-              g.etat, g.observation, g.par, g.le, g."traitePar", g."traiteLe",
+              g.etat, g.observation, g.par, g.le AT TIME ZONE current_setting('TimeZone') AS le, g."traitePar", g."traiteLe",
               -- Retiré de sa structure tout de suite (15/12/2026) : où il est, et si c'est encore vrai
               (SELECT coalesce(nullif(d.sigle, ''), d.nom) FROM placement_fiche pf JOIN structure d ON d.id = pf.apres
                 WHERE pf.lieu = '${LIEU_RECENSEMENT}retrait · signalement ' || g.id AND a."structureId" = pf.apres
@@ -1454,17 +1470,28 @@ export class TerrainService implements OnApplicationBootstrap {
          JOIN agent_recense a ON a.id = g."agentId"
          JOIN structure s ON s.id = g."structureId"
         WHERE g.traite = $1
+          AND ($2::int IS NULL OR g."campagneId" = $2)
+          AND ($3::int IS NULL OR s."departementId" = $3)
+          AND ($4::int[] IS NULL OR g."structureId" = ANY($4))
         ORDER BY g.le DESC
         LIMIT 500`,
-      [traites],
+      [
+        traites,
+        campagneId ?? null,
+        'departementId' in p ? p.departementId : null,
+        'structures' in p ? p.structures : null,
+      ],
     );
-    return lignes.filter(
-      (l) =>
-        'tous' in p ||
-        ('departementId' in p
-          ? l.departementId === p.departementId
-          : p.structures.includes(l.structureId)),
-    );
+    // Le statut en clair : deux fiches au même nom se départagent avant une fusion
+    const enClair = (f: FicheASignaler) => ({
+      ...f,
+      statutLibelle: this.rec.config.statut(f.statut)?.libelle ?? f.statut,
+    });
+    return lignes.map((l) => ({
+      ...l,
+      agent: enClair(l.agent),
+      garder: l.garder && enClair(l.garder),
+    }));
   }
 
   /**
@@ -1604,6 +1631,128 @@ export class TerrainService implements OnApplicationBootstrap {
    * passe à la disposition de la DDEPPSA de son département (de la DGRHAS pour l'administration
    * centrale) ; la ligne de placement garde d'où il vient, pour annuler (15/12/2026).
    */
+  /**
+   * Absent, parti, inconnu, décédé, même personne : un signalement que le contrôle voit et traite.
+   */
+  private async signalerConstat(
+    u: UtilisateurConnecte,
+    agentId: number,
+    ecole: number,
+    presence: string,
+    precision: {
+      observation: string | null;
+      donnees?: unknown;
+    },
+  ) {
+    const { observation } = precision;
+    // Noté « travaille aussi ici » par erreur, puis retiré (19/12/2026) : il garde son école, il n'y a
+    // rien à retirer ni à confirmer, l'ancien signalement est réglé
+    if (
+      (presence === 'PARTI' || presence === 'INCONNU') &&
+      (await this.plusAussiIci(u, agentId, ecole))
+    )
+      return;
+    // Décédé, même personne : l'équipe corrige ce qu'elle a dit, un seul signalement reste à confirmer
+    if (presence === 'DECEDE' || presence === 'DOUBLON')
+      await this.ds.query(
+        `DELETE FROM signalement_terrain WHERE "agentId" = $1 AND "structureId" = $2 AND NOT traite AND etat IN ('DECEDE', 'DOUBLON')`,
+        [agentId, ecole],
+      );
+    // Le même constat déjà signalé et pas encore traité (ligne refusée pour une autre raison, puis
+    // renvoyée) : il est mis à jour, un seul reste à traiter (19/12/2026)
+    const [memeConstat] = await this.ds.query<{ id: number }[]>(
+      `SELECT id FROM signalement_terrain
+          WHERE "agentId" = $1 AND "structureId" = $2 AND etat = $3 AND NOT traite
+          ORDER BY id DESC LIMIT 1`,
+      [agentId, ecole, presence],
+    );
+    if (memeConstat)
+      await this.ds.query(
+        `UPDATE signalement_terrain SET observation = $2, par = $3 WHERE id = $1`,
+        [memeConstat.id, observation, auteurDe(u)],
+      );
+    const [sig] = memeConstat
+      ? [memeConstat]
+      : await this.ds.query<{ id: number }[]>(
+          `INSERT INTO signalement_terrain ("agentId", "structureId", etat, observation, par, donnees, "campagneId")
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, (SELECT id FROM campagne_recensement WHERE "clotureLe" IS NULL ORDER BY debut DESC, id DESC LIMIT 1))
+         RETURNING id`,
+          [
+            agentId,
+            ecole,
+            presence,
+            observation,
+            auteurDe(u),
+            precision.donnees ? JSON.stringify(precision.donnees) : null,
+          ],
+        );
+    // Ne travaille plus ici, inconnu ici : retiré de la structure tout de suite (15/12/2026 :
+    // « pas obligé d'être validé pour prendre effet ») ; le contrôle peut annuler
+    if (presence === 'PARTI' || presence === 'INCONNU')
+      await this.retirerDeLaStructure(u, agentId, ecole, sig.id);
+  }
+
+  /** Vrai s'il n'était ici qu'« en plus » de son école (constat « travaille aussi ici »). */
+  private async plusAussiIci(
+    u: UtilisateurConnecte,
+    agentId: number,
+    ecole: number,
+  ) {
+    const r = await this.ds.query<{ id: number }[]>(
+      `SELECT sg.id FROM signalement_terrain sg JOIN agent_recense a ON a.id = sg."agentId"
+        WHERE sg."agentId" = $1 AND sg."structureId" = $2 AND sg.etat = 'AUSSI_ICI'
+          AND a."structureId" IS DISTINCT FROM $2`,
+      [agentId, ecole],
+    );
+    if (!r.length) return false;
+    await this.ds.query(
+      `UPDATE signalement_terrain SET traite = true, "traitePar" = $2, "traiteLe" = now()
+        WHERE "agentId" = $1 AND "structureId" = $3 AND etat IN ('AUSSI_ICI', 'ABSENT') AND NOT traite`,
+      [agentId, `${u.nom} (corrigé par l’équipe : ne vient pas ici)`, ecole],
+    );
+    return true;
+  }
+
+  /**
+   * Ceux qui travaillent aussi dans la structure (deux écoles) sans y être rattachés : ils restent
+   * dans la liste de l'appareil après une mise à jour (19/12/2026 : ils disparaissaient, l'équipe
+   * les ajoutait de nouveau).
+   */
+  private aussiIci(ids: number[], codes: string[]) {
+    return this.ds.query<
+      {
+        id: number;
+        structureId: number;
+        nomComplet: string;
+        statut: string;
+        matricule: string | null;
+        donnees: Record<string, unknown>;
+        modifieLe: string;
+        aControler: boolean;
+        constat: unknown;
+        rang: number;
+        piecesPrises: string[];
+        uniteId: number | null;
+        unite: string | null;
+        aussi: boolean;
+      }[]
+    >(
+      `SELECT agent_recense.id, ka."structureId", "nomComplet", statut, matricule, (
+              SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(donnees) AS e(k, v) WHERE k = ANY($2)
+            ) AS donnees, "modifieLe", ${EN_CONTROLE} AS "aControler",
+              jsonb_build_object('presence', ka.presence, 'observation', ka.observation, 'par', ka.par, 'le', ka.le) AS constat,
+              4 AS rang, ${PIECES_PRISES}, NULL::int AS "uniteId", NULL::text AS unite, true AS aussi
+         FROM constat_agent ka JOIN agent_recense ON agent_recense.id = ka."agentId"
+        WHERE ka."structureId" = ANY($1) AND ka."campagneId" = ${CAMPAGNE_OUVERTE_SQL}
+          AND ka.presence IN ('AUSSI_ICI', 'ABSENT') AND ${SUR_LES_TABLETTES} AND retrait IS NULL
+          AND agent_recense."structureId" IS DISTINCT FROM ka."structureId"
+          AND EXISTS (SELECT 1 FROM signalement_terrain sg WHERE sg."agentId" = ka."agentId"
+                       AND sg."structureId" = ka."structureId" AND sg.etat = 'AUSSI_ICI')
+        ORDER BY "nomComplet"`,
+      [ids, codes],
+    );
+  }
+
   private async retirerDeLaStructure(
     u: UtilisateurConnecte,
     agentId: number,
@@ -1617,7 +1766,10 @@ export class TerrainService implements OnApplicationBootstrap {
         nom: string;
       }[]
     >(
-      `SELECT "structureId", "departementId", "nomComplet" AS nom FROM agent_recense WHERE id = $1`,
+      // (fiche sans département : celui de son école ou de son service départemental, 19/12/2026 ;
+      // une structure centrale n'en a pas : la DGRHAS)
+      `SELECT a."structureId", a."nomComplet" AS nom, coalesce(a."departementId", s."departementId") AS "departementId"
+         FROM agent_recense a LEFT JOIN structure s ON s.id = a."structureId" WHERE a.id = $1`,
       [agentId],
     );
     // (déjà ailleurs : une autre équipe ou le bureau l'a déplacé entre-temps)
@@ -1707,6 +1859,7 @@ export class TerrainService implements OnApplicationBootstrap {
       `UPDATE signalement_terrain SET traite = true, "traitePar" = $2, "traiteLe" = now() WHERE id = $1`,
       [id, `${u.nom} (retrait annulé)`],
     );
+    await this.oublierDepart(r.agentId, r.avant);
     await this.journal.log(
       u,
       'RECENSEMENT_RETRAIT_ANNULE',
@@ -1715,6 +1868,18 @@ export class TerrainService implements OnApplicationBootstrap {
       { de: r.apres, vers: r.avant, signalement: id },
     );
     return { ok: true };
+  }
+
+  /**
+   * Remis dans l'école qu'on lui avait dit quitter (19/12/2026) : le constat « parti » ou « inconnu »
+   * ne tient plus, sinon l'appareil disait encore « Ne travaille plus ici ». La ligne redevient « à
+   * voir » ; le signalement, lui, garde l'histoire.
+   */
+  private async oublierDepart(agentId: number, structureId: number) {
+    await this.ds.query(
+      `DELETE FROM constat_agent WHERE "agentId" = $1 AND "structureId" = $2 AND presence IN ('PARTI', 'INCONNU')`,
+      [agentId, structureId],
+    );
   }
 
   /** Les colonnes de la grille et les statuts possibles, d'après la configuration de la fiche. */
@@ -1837,9 +2002,12 @@ export class TerrainService implements OnApplicationBootstrap {
         motif: string | null;
         par: string | null;
         ecole: string | null;
+        absente: boolean;
+        unite: boolean;
       }[]
     >(
-      `SELECT c.id, c."traiteLe" AS le, c.motif, c."traitePar" AS par, s.nom AS ecole
+      `SELECT c.id, c."traiteLe" AS le, c.motif, c."traitePar" AS par,
+              c."structureId" IS NULL AS absente, c.proposition->>'unite' IS NOT NULL AS unite, coalesce(s.nom, c.proposition->>'nom') AS ecole
          FROM constat_ecole c
          LEFT JOIN structure s ON s.id = c."structureId"
         WHERE c."utilisateurId" = $1 AND c.decision = 'REFUSEE'
@@ -1882,7 +2050,11 @@ export class TerrainService implements OnApplicationBootstrap {
       }),
       ...ecoles.map((e) => ({
         cle: `e${e.id}`,
-        quoi: 'Correction de l’école refusée',
+        quoi: e.unite
+          ? 'Unité à ajouter : refusée'
+          : e.absente
+            ? 'École ou structure signalée : refusée'
+            : 'Correction de la structure refusée',
         sujet: e.ecole ?? 'École',
         ecole: null,
         detail: null,
@@ -2071,7 +2243,12 @@ export class TerrainService implements OnApplicationBootstrap {
       ),
       ...champs,
       referentiels: await this.referentielsEcole(),
-      agents,
+      agents: [
+        ...agents,
+        ...(await this.aussiIci([id], codes)).filter(
+          (a) => !agents.some((x) => x.id === a.id),
+        ),
+      ],
     };
   }
 
@@ -2081,6 +2258,35 @@ export class TerrainService implements OnApplicationBootstrap {
    * bases part au contrôle puis à la décision du DG. Une ligne refusée n'empêche pas les autres.
    */
   async envoyer(u: UtilisateurConnecte, liste: ModificationTerrain[]) {
+    // Un envoi à la fois par compte (19/12/2026) : le réseau coupe, l'appareil renvoie pendant que
+    // le serveur traite encore le premier envoi ; sans attendre, l'agent était créé deux fois
+    const avant = this.envoisEnCours.get(u.id) ?? Promise.resolve();
+    const celuiCi = avant
+      .catch(() => undefined)
+      .then(() => this.envoyerLignes(u, liste));
+    this.envoisEnCours.set(u.id, celuiCi);
+    try {
+      return await celuiCi;
+    } finally {
+      if (this.envoisEnCours.get(u.id) === celuiCi)
+        this.envoisEnCours.delete(u.id);
+    }
+  }
+  private envoisEnCours = new Map<string, Promise<unknown>>();
+
+  /** La clé d'un nouvel agent créé sur l'appareil (la même tant qu'il n'a pas reçu la réponse). */
+  private cleNouvelAgent(u: UtilisateurConnecte, m: ModificationTerrain) {
+    const cle = String(m?.cle ?? '');
+    if (m?.agentId || cle.length < 6) return null;
+    return createHash('sha256')
+      .update(`${u.id}|nouvel-agent|${cle}`)
+      .digest('hex');
+  }
+
+  private async envoyerLignes(
+    u: UtilisateurConnecte,
+    liste: ModificationTerrain[],
+  ) {
     if (!Array.isArray(liste) || !liste.length)
       throw new BadRequestException('Rien à envoyer.');
     if (liste.length > 500)
@@ -2102,9 +2308,22 @@ export class TerrainService implements OnApplicationBootstrap {
       createHash('sha256')
         .update(`${u.id}|${jour}|${JSON.stringify(m)}`)
         .digest('hex');
-    for (const m of liste) {
+    for (const ligne of liste) {
+      let m = ligne;
       const cle = String(m?.cle ?? '');
       const cleEnvoi = empreinte(m);
+      // Déjà créé par un envoi dont l'appareil n'a pas reçu la réponse, et complété depuis : ce qui
+      // a été ajouté va dans SA fiche, il n'est pas créé une deuxième fois (19/12/2026)
+      const cleNouveau = this.cleNouvelAgent(u, m);
+      if (cleNouveau) {
+        const [cree] = await this.ds.query<{ resultat: { id?: number } }[]>(
+          `SELECT resultat FROM envoi_terrain WHERE cle = $1`,
+          [cleNouveau],
+        );
+        const id = Number(cree?.resultat?.id) || null;
+        if (id && (await this.existent([id])).has(id))
+          m = { ...m, agentId: id, structureId: undefined };
+      }
       const [deja] = await this.ds.query<{ resultat: { id?: number } }[]>(
         `SELECT resultat FROM envoi_terrain WHERE cle = $1`,
         [cleEnvoi],
@@ -2248,34 +2467,10 @@ export class TerrainService implements OnApplicationBootstrap {
           const ecole = lieuDuConstat ?? Number(m.ecoleId ?? m.structureId);
           if (!ecole)
             throw new BadRequestException('École du signalement inconnue.');
-          // Décédé, même personne : l'équipe corrige ce qu'elle a dit, un seul signalement reste à confirmer
-          if (presence === 'DECEDE' || presence === 'DOUBLON')
-            await this.ds.query(
-              `DELETE FROM signalement_terrain WHERE "agentId" = $1 AND "structureId" = $2 AND NOT traite AND etat IN ('DECEDE', 'DOUBLON')`,
-              [Number(m.agentId), ecole],
-            );
-          const [sig] = await this.ds.query<{ id: number }[]>(
-            `INSERT INTO signalement_terrain ("agentId", "structureId", etat, observation, par, donnees, "campagneId")
-             VALUES ($1, $2, $3, $4, $5, $6::jsonb, (SELECT id FROM campagne_recensement WHERE "clotureLe" IS NULL ORDER BY debut DESC, id DESC LIMIT 1))
-             RETURNING id`,
-            [
-              Number(m.agentId),
-              ecole,
-              presence,
-              observation,
-              auteurDe(u),
-              precision.donnees ? JSON.stringify(precision.donnees) : null,
-            ],
-          );
-          // Ne travaille plus ici, inconnu ici : retiré de la structure tout de suite (15/12/2026 :
-          // « pas obligé d'être validé pour prendre effet ») ; le contrôle peut annuler
-          if (presence === 'PARTI' || presence === 'INCONNU')
-            await this.retirerDeLaStructure(
-              u,
-              Number(m.agentId),
-              ecole,
-              sig.id,
-            );
+          await this.signalerConstat(u, Number(m.agentId), ecole, presence, {
+            observation,
+            donnees: precision.donnees,
+          });
           if (!donnees || !Object.keys(donnees).length) {
             resultats.push({ cle, ok: true, id: Number(m.agentId) });
             // (gardé : un renvoi ne refait pas le signalement)
@@ -2318,14 +2513,17 @@ export class TerrainService implements OnApplicationBootstrap {
           // Trouvé ici alors qu'une autre équipe l'avait dit « parti » ou « inconnu » ailleurs : réglé
           if (m.structureId)
             await this.ds.query(
-              `UPDATE signalement_terrain SET traite = true, "traitePar" = $3, "traiteLe" = now()
-                WHERE "agentId" = $1 AND NOT traite AND etat IN ('PARTI', 'INCONNU') AND "structureId" <> $2`,
+              `UPDATE signalement_terrain SET traite = true, "traitePar" = CASE WHEN "structureId" = $2 THEN $4 ELSE $3 END, "traiteLe" = now()
+                WHERE "agentId" = $1 AND NOT traite AND etat IN ('PARTI', 'INCONNU')`,
               [
                 Number(m.agentId),
                 Number(m.structureId),
                 `${u.nom} (retrouvé dans une autre école par la mission)`,
+                `${u.nom} (remis dans cette école par l’équipe)`,
               ],
             );
+          if (m.structureId && !presence)
+            await this.oublierDepart(Number(m.agentId), Number(m.structureId));
           resultats.push({ cle, ok: true, id: Number(m.agentId) });
         } else {
           if (!m.statut)
@@ -2391,6 +2589,11 @@ export class TerrainService implements OnApplicationBootstrap {
             }
             throw e;
           }
+          if (r?.id && cleNouveau)
+            await this.ds.query(
+              `INSERT INTO envoi_terrain (cle, resultat) VALUES ($1, $2) ON CONFLICT (cle) DO UPDATE SET resultat = EXCLUDED.resultat, le = now()`,
+              [cleNouveau, JSON.stringify({ id: r.id })],
+            );
           // Tout de suite reconnu par les autres équipes (pas de doublon dans les minutes qui suivent)
           if (r?.id) await this.ajouterALIndex(r.id);
           // Ajouté sur place : l'équipe l'a vu (présent) dans cette école

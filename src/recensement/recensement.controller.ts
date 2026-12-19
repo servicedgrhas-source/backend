@@ -282,8 +282,9 @@ export class RecensementController {
   modifications(
     @Utilisateur() u: UtilisateurConnecte,
     @Query('campagne') campagne?: string,
+    @Query('recherche') recherche?: string,
   ) {
-    return this.rec.modificationsAControler(u, nombre(campagne));
+    return this.rec.modificationsAControler(u, nombre(campagne), recherche);
   }
 
   /** Bureau du contrôle : valider ou rejeter une ou plusieurs modifications à la fois. */
