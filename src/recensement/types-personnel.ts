@@ -7,8 +7,8 @@
  * fonction à quelqu'un, il bascule dans son type »). Règle redite le 15/12/2026 : le personnel
  * enseignant, c'est dans les écoles ; directeur, DE, proviseur, censeur, économe, intendant,
  * surveillant… sont de l'administratif et économique, même dans une école. Dans cet ordre :
- *  1. la fonction : d'abord la fonction dans la structure (FONCTION_STRUCTURE, écrite quand on le
- *     nomme chef) si elle dit autre chose qu'enseignant, puis FONCTION, puis FONCTION_STRUCTURE. Un
+ *  1. la fonction : d'abord la fonction dans la structure (FONCTION_STRUCTURE : sa nomination, ou ce
+ *     que le recensement a constaté sur place, 19/12/2026), puis FONCTION (le métier). Un
  *     directeur dont la fiche dit aussi « Enseignant » reste un directeur (vérification du
  *     15/12/2026 : 523 chefs comptés comme enseignants). « Enseignant » écrit pour quelqu'un dont
  *     le lieu connu n'est pas une école : c'est le lieu qui l'emporte ;
@@ -68,7 +68,7 @@ export const CODES_TYPES_PERSONNEL = TYPES_PERSONNEL.map((t) => t.code);
 export const REGLES_TYPES_PERSONNEL: [string, string][] = [
   [
     'INSPECTION',
-    'INSPECTEUR|INSPECTRICE|CONSEILLER PEDAGOGIQUE|^I[. ]?DELEGUE|^CONS.{0,3}PEDAG|CONSEILLERE PEDAGOGIQUE|ENCADREUR PEDAGOGIQUE|^ICAP|^IDCAP|^ICCS|^CP[PDI]?$|^C[.]P[.]?$',
+    'INSPECTEUR|INSPECTRICE|CHEF D.{1,5}INSPECTION|CONSEILLER PEDAGOGIQUE|^I[. ]?DELEGUE|^CONS.{0,3}PEDAG|CONSEILLERE PEDAGOGIQUE|ENCADREUR PEDAGOGIQUE|^ICAP|^IDCAP|^ICCS|^CP[PDI]?$|^C[.]P[.]?$',
   ],
   ['ORIENTATION', 'ORIENTATION|ORIENTEUR'],
   [
@@ -80,7 +80,7 @@ export const REGLES_TYPES_PERSONNEL: [string, string][] = [
   // (« Directrice du préscolaire », « Directeur de l'école »…)
   [
     'ADMINISTRATIF',
-    '^DIRECT|DIRECT(EUR|RICE)|^D[.]? ?E[.]?$|PROVISEUR|CENSEUR|CHEF D.{1,3}ETABLISSEMENT|CHARGE.? D.{1,3}ECOLE|ECONOM|^ECON|INTENDANT|SURVEILLANT|^SURG|SCOLARITE|^CH[/ .]*D.?EC|^DIR$|^D[.]?E (A|B|V/A)$|^PROVI|^SG$|^SURV|^SUR/|^DCAR$|^CDAR$|^DCAENF$|^CSAENF$',
+    '^DIRECT|DIRECT(EUR|RICE)|^D[.]? ?E[.]?$|PROVISEUR|CENSEUR|CHEF D.{1,3}ETABLISSEMENT|CHARGE.? D.{1,3}ECOLE|RESPONSABLE|ECONOM|^ECON|INTENDANT|SURVEILLANT|^SURG|SCOLARITE|^CH[/ .]*D.?EC|^DIR$|^D[.]?E (A|B|V/A)$|^PROVI|^SG$|^SURV|^SUR/|^DCAR$|^CDAR$|^DCAENF$|^CSAENF$',
   ],
   [
     'ENSEIGNANT',
@@ -92,7 +92,7 @@ export const REGLES_TYPES_PERSONNEL: [string, string][] = [
   ],
   [
     'ADMINISTRATIF',
-    'ECONOM|^ECON|INTENDANT|COMPTABLE|SECRETAIRE|SECRETARIAT|ADMINISTRAT|ATTACHE|COMMIS|^COM\\.|GESTIONNAIRE|AGENT SPECIAL|CHEF D.{1,3} BUREAU|CHEF D.{1,3} SERVICE|DIRECT(EUR|RICE) (GENERAL|CENTRAL|DEPARTEMENTAL|ADJOINT|DE LA|DES|DU)|CAISSIER|CAISSIERE|DACTYLO|ARCHIVISTE|SURVEILLANT|DES SAF|DE SAF|^SAF$|S\.A\.F|AGENT SUBALTERNE|COLLABORATEUR|CONSEILLER|JURISTE|ASSISTANT|CABINET|PROTOCOLE|CHEF D.{1,4} SECURITE|MINISTRE|^GEST|^SEC$|^COLLAB|^COLL$|STATISTI|^C[.]?B$|^D[.]?G$|^SPAA$',
+    'ECONOM|^ECON|INTENDANT|COMPTABLE|SECRETAIRE|SECRETARIAT|ADMINISTRAT|ATTACHE|COMMIS|DE SAISIE|^COM\\.|GESTIONNAIRE|AGENT SPECIAL|CHEF D.{1,3} BUREAU|CHEF D.{1,3} SERVICE|(CHEF|CHEFFE)( DE)? DIVISION|DIRECT(EUR|RICE) (GENERAL|CENTRAL|DEPARTEMENTAL|ADJOINT|DE LA|DES|DU)|CAISSIER|CAISSIERE|DACTYLO|ARCHIVISTE|SURVEILLANT|DES SAF|DE SAF|^SAF$|S\.A\.F|AGENT SUBALTERNE|COLLABORATEUR|CONSEILLER|JURISTE|ASSISTANT|CABINET|PROTOCOLE|CHEF D.{1,4} SECURITE|MINISTRE|^GEST|^SEC$|^COLLAB|^COLL$|STATISTI|^C[.]?B$|^D[.]?G$|^SPAA$',
   ],
 ];
 
@@ -149,14 +149,10 @@ export function typePersonnelDe(f: {
 }): { code: string; source: string | null } {
   const duLieu = typeDuLieu(f.lieu);
   const lieu = `le lieu de travail « ${f.lieu?.nom ?? f.lieu?.sigle ?? ''} »`;
-  // La fonction dans la structure d'abord, si elle dit autre chose qu'enseignant (un chef nommé)
-  const chef = typeDuTexte(f.donnees?.FONCTION_STRUCTURE);
+  // La fonction dans la structure d'abord : ce qu'il fait vraiment là où il travaille
   for (const [champ, source] of [
-    ...(chef && chef !== 'ENSEIGNANT'
-      ? ([['FONCTION_STRUCTURE', 'la fonction dans la structure']] as const)
-      : []),
-    ['FONCTION', 'la fonction'],
     ['FONCTION_STRUCTURE', 'la fonction dans la structure'],
+    ['FONCTION', 'la fonction'],
   ] as const) {
     const code = typeDuTexte(f.donnees?.[champ]);
     if (!code) continue;
@@ -208,7 +204,7 @@ export const SQL_TYPE_PERSONNEL = (() => {
       WHEN tq.lieu IS NOT NULL THEN tq.lieu
       WHEN tq.cat IS NOT NULL THEN 'ENSEIGNANT'
       ELSE 'A_PRECISER' END
-  FROM (SELECT CASE WHEN tm.cs <> 'ENSEIGNANT' THEN tm.cs ELSE coalesce(tm.cfn, tm.cs) END AS cf,
+  FROM (SELECT coalesce(tm.cs, tm.cfn) AS cf,
     tm.lieu, tm.cat FROM (SELECT ${motifs('tp.f')} AS cfn, ${motifs('tp.s')} AS cs,
     CASE WHEN tp.st IS NULL OR tp.inconnu THEN NULL WHEN tp.st = 'ETABLISSEMENT' THEN 'ENSEIGNANT'
       WHEN tp.sigle ILIKE 'INRAP%' THEN 'CURRICULA' ELSE 'ADMINISTRATIF' END AS lieu,

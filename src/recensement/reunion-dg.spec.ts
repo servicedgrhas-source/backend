@@ -185,7 +185,11 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
     );
     expect(promo.obligatoirePour).toEqual([]);
     expect(m.ageRetraite).toBeNull();
-    expect(m.revision).toBe(10);
+    expect(m.revision).toBe(11);
+    // Révision 11 (19/12/2026) : un instituteur en poste dans un bureau n'est pas une anomalie
+    expect(
+      m.regles.find((r) => r.code === 'CFEEN_SECONDAIRE')!.alors.valeurs,
+    ).toContain('ADMINISTRATION');
     // Révision 9 (19/12/2026) : l’acte de décès, facultatif, une seule fois
     const deces = m.pieces.filter((x) => x.code === 'ACTE_DECES');
     expect(deces.map((x) => x.exigeePour)).toEqual([[]]);

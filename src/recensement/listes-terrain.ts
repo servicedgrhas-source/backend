@@ -6,6 +6,7 @@
 import { LIEUX_NAISSANCE } from '../enrolement/lieux-naissance';
 import { SPECIALITES_ENROLEMENT } from '../enrolement/enrolement.service';
 import { normaliser } from '../common/texte';
+import { estUnTitre, METIERS } from './fonctions-du-lieu';
 
 export interface ChoixTerrain {
   valeur: string;
@@ -118,8 +119,14 @@ export async function listesDeChoixTerrain(
         libelle: x,
         detail: DEPARTEMENTS_CONGO.has(x) ? 'département' : undefined,
       })),
-    // « Enseignant » d'abord : c'est la fonction de la plupart des agents recensés
-    FONCTION: sansDoublons(postes).sort(
+    // La fonction : celles du lieu de travail d'abord (voir fonctions-du-lieu), puis tous les postes
+    FONCTION_STRUCTURE: sansDoublons(postes),
+    // Le métier : « Enseignant » d'abord (la plupart des agents), sans les titres de chef, qui sont
+    // des fonctions (19/12/2026)
+    FONCTION: sansDoublons([
+      ...postes.filter((x) => !estUnTitre(x.valeur)),
+      ...METIERS.map((x) => ({ valeur: x, libelle: x })),
+    ]).sort(
       (a, b) =>
         Number(cle(b.valeur) === 'ENSEIGNANT') -
         Number(cle(a.valeur) === 'ENSEIGNANT'),

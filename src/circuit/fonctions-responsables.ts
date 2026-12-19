@@ -78,6 +78,11 @@ const AUTRES_ECRITURES: Record<string, string[]> = {
     'Inspecteur coordonnateur',
     'Chef de l’inspection',
     'Chef d’inspection',
+    // Comme l'écrivent les notes de nomination (19/12/2026)
+    'Inspecteur chef de circonscription scolaire du primaire',
+    'Inspecteur chef de circonscription du préscolaire',
+    'Inspecteur coordonnateur des CEG',
+    'Inspecteur coordonnateur des lycées',
   ],
   ETABLISSEMENT: [
     'Chef d’établissement',
@@ -86,6 +91,12 @@ const AUTRES_ECRITURES: Record<string, string[]> = {
     'Directeur de collège',
     'Proviseur',
     'Directeur',
+    // Comme l'écrivent les notes de nomination (19/12/2026)
+    'Proviseur de lycée',
+    'Directeur de CEG',
+    'Directeur d’école primaire',
+    'Directeur de centre d’éducation préscolaire',
+    'Directeur de centre d’alphabétisation et de rescolarisation',
   ],
 };
 

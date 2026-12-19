@@ -33,6 +33,7 @@ import {
 import { auteurDe, RecensementService } from './recensement.service';
 import { CarriereService } from './carriere.service';
 import { demandeeSurLeTerrain } from './configuration';
+import { CATEGORIE } from '../nominations/categories';
 import { sqlALaDisposition } from './types-personnel';
 
 /**
@@ -131,9 +132,14 @@ const CONSTAT_DE_L_AGENT = `(SELECT jsonb_build_object('presence', k.presence, '
  * Rubriques sans type d'agent « obligatoire » que le terrain exige quand même (depuis le début du
  * recensement) ; les autres rubriques sans obligation sont facultatives, comme dans la fiche.
  */
-const EXIGEES_SUR_LE_TERRAIN = ['TELEPHONE_1', 'FONCTION', 'ENFANTS'];
+const EXIGEES_SUR_LE_TERRAIN = [
+  'TELEPHONE_1',
+  'FONCTION',
+  'FONCTION_STRUCTURE',
+  'ENFANTS',
+];
 
-/** Lues pour l'affichage seulement (pas à remplir) : le poste de chef écrit par la nomination. */
+/** Toujours envoyée au téléphone, même si le DG ne la demande pas sur le terrain : elle y est alors seulement lue. */
 export const LUES_SUR_LE_TERRAIN = ['FONCTION_STRUCTURE'];
 
 export interface ModificationTerrain {
@@ -261,6 +267,7 @@ export class TerrainService implements OnApplicationBootstrap {
         sigle: string | null;
         agents: number;
         etat: string | null;
+        poste: string;
       }[]
     >();
     if (!ids.length) return m;
@@ -308,7 +315,8 @@ export class TerrainService implements OnApplicationBootstrap {
     for (const { racine, ordre: _o, ...u } of lignes) {
       void _o;
       const l = m.get(racine) ?? [];
-      if (l.length < 300) l.push(u);
+      // (le titre de son chef : proposé à qui travaille dans ce bureau, 19/12/2026)
+      if (l.length < 300) l.push({ ...u, poste: posteResponsable(u) });
       m.set(racine, l);
     }
     return m;
@@ -694,6 +702,13 @@ export class TerrainService implements OnApplicationBootstrap {
       `INSERT INTO placement_fiche ("agentId", avant, apres, regle, lieu) VALUES ($1, $2, $3, 'RECENSEMENT', $4)`,
       [agentId, a.avant, uniteId, `${LIEU_RECENSEMENT}bureau choisi sur place`],
     );
+    // Il a été vu : le constat déjà fait le suit dans son bureau
+    await this.ds.query(
+      `UPDATE constat_agent k SET "structureId" = $3
+        WHERE k."agentId" = $1 AND k."structureId" = $2 AND k."campagneId" = ${CAMPAGNE_OUVERTE_SQL}
+          AND NOT EXISTS (SELECT 1 FROM constat_agent x WHERE x."agentId" = $1 AND x."structureId" = $3 AND x."campagneId" = k."campagneId")`,
+      [agentId, a.avant, uniteId],
+    );
   }
 
   private async uniteDeLAgent(agentId: number, ecoleId: number) {
@@ -770,7 +785,36 @@ export class TerrainService implements OnApplicationBootstrap {
     const { departementId: _d, structureId: _s, ...agent } = a;
     void _d;
     void _s;
-    return { agent };
+    const nomination = (await this.nominationsDe([a.id])).get(a.id) ?? null;
+    return { agent: { ...agent, nomination } };
+  }
+
+  /**
+   * La dernière nomination signée de chaque agent (« Directeur de CEG », année) : le téléphone la
+   * montre à côté de la fonction (19/12/2026). Un agent relevé n'occupe plus le poste.
+   */
+  private async nominationsDe(ids: number[]) {
+    const m = new Map<number, { fonction: string; annee: string }>();
+    if (!ids.length) return m;
+    const lignes = await this.ds.query<
+      {
+        agentId: number;
+        categorie: string;
+        annee: string;
+        observation: string;
+      }[]
+    >(
+      `SELECT DISTINCT ON ("agentId") "agentId", categorie, annee, observation
+         FROM nomination WHERE "agentId" = ANY($1) AND statut = 'VALIDEE'
+        ORDER BY "agentId", annee DESC, id DESC`,
+      [ids],
+    );
+    for (const n of lignes) {
+      const fonction = CATEGORIE.get(n.categorie)?.libelle;
+      if (fonction && n.observation !== 'RELEVE')
+        m.set(n.agentId, { fonction, annee: n.annee });
+    }
+    return m;
   }
 
   async annuaireNational(u: UtilisateurConnecte) {
@@ -1018,8 +1062,11 @@ export class TerrainService implements OnApplicationBootstrap {
       return m;
     };
     const dejaLa = new Set(agents.map((a) => `${a.structureId}:${a.id}`));
+    const nominations = await this.nominationsDe(agents.map((a) => a.id));
     const parEcole = grouper([
-      ...agents,
+      ...agents.map((a) =>
+        nominations.has(a.id) ? { ...a, nomination: nominations.get(a.id) } : a,
+      ),
       ...(await this.aussiIci(ids, codes)).filter(
         (a) => !dejaLa.has(`${a.structureId}:${a.id}`),
       ),
@@ -1916,7 +1963,7 @@ export class TerrainService implements OnApplicationBootstrap {
         si: ch.si ?? null,
         aide:
           ch.code === 'FONCTION'
-            ? 'Son métier : enseignant, secrétaire, gardien, surveillant… Son poste de chef (directeur, proviseur…), s’il en a un, vient de sa nomination.'
+            ? 'Son métier : enseignant, secrétaire, gardien… Ce qu’il fait ici (directeur, surveillant, collaborateur…) se choisit dans « Fonction dans la structure ».'
             : (ch.aide ?? ''),
       })),
       sections: c.sections.map((s) => ({ code: s.code, libelle: s.libelle })),
@@ -2208,6 +2255,7 @@ export class TerrainService implements OnApplicationBootstrap {
           [id, codes],
         ),
       ]);
+    const nominations = await this.nominationsDe(agents.map((a) => a.id));
     return {
       telechargeLe: new Date().toISOString(),
       ecole: {
@@ -2252,7 +2300,10 @@ export class TerrainService implements OnApplicationBootstrap {
       ...champs,
       referentiels: await this.referentielsEcole(),
       agents: [
-        ...agents,
+        ...agents.map((a) => ({
+          ...a,
+          nomination: nominations.get(a.id) ?? null,
+        })),
         ...(await this.aussiIci([id], codes)).filter(
           (a) => !agents.some((x) => x.id === a.id),
         ),
@@ -2312,6 +2363,9 @@ export class TerrainService implements OnApplicationBootstrap {
     const jour = new Date().toLocaleDateString('en-CA', {
       timeZone: 'Africa/Brazzaville',
     });
+    // La fonction se choisit sur place, sauf si le DG l'a retirée des rubriques du terrain
+    const demandees = new Set(this.colonnes().colonnes.map((c) => c.code));
+    const pasEcrites = LUES_SUR_LE_TERRAIN.filter((k) => !demandees.has(k));
     const empreinte = (m: ModificationTerrain) =>
       createHash('sha256')
         .update(`${u.id}|${jour}|${JSON.stringify(m)}`)
@@ -2350,8 +2404,7 @@ export class TerrainService implements OnApplicationBootstrap {
           m.donnees && typeof m.donnees === 'object'
             ? { ...m.donnees }
             : undefined;
-        // Le poste de chef vient de la nomination : le terrain ne l'écrit pas (16/12/2026)
-        if (donnees) for (const k of LUES_SUR_LE_TERRAIN) delete donnees[k];
+        if (donnees) for (const k of pasEcrites) delete donnees[k];
         const presence = PRESENCES.includes(m.presence as never)
           ? m.presence
           : null;
@@ -2361,12 +2414,6 @@ export class TerrainService implements OnApplicationBootstrap {
           );
         // Ce que l'équipe a constaté est gardé (bilan du recensement : qui a été vu, et comment)
         const ecoleConstat = Number(m.ecoleId ?? m.structureId) || null;
-        // Un agent d'une unité de la structure visitée (un bureau de la DGRHAS…) : son constat est
-        // noté dans son unité, là où il travaille (17/12/2026)
-        const lieuDuConstat =
-          m.agentId && ecoleConstat && !m.structureId
-            ? await this.uniteDeLAgent(Number(m.agentId), ecoleConstat)
-            : ecoleConstat;
         const precision = await this.precisionDuConstat(m, presence);
         const observation =
           [
@@ -2412,6 +2459,12 @@ export class TerrainService implements OnApplicationBootstrap {
             continue;
           }
         }
+        // Un agent d'une unité de la structure visitée (un bureau de la DGRHAS…) : son constat est
+        // noté dans son unité, là où il travaille (17/12/2026), celle qu'on vient de choisir
+        const lieuDuConstat =
+          m.agentId && ecoleConstat && !m.structureId
+            ? await this.uniteDeLAgent(Number(m.agentId), ecoleConstat)
+            : ecoleConstat;
         // Rattachement incertain : un signalement à vérifier, l'agent reste où il est
         if (m.aVerifier && m.agentId) {
           if (!ecoleConstat)
@@ -2532,6 +2585,14 @@ export class TerrainService implements OnApplicationBootstrap {
             );
           if (m.structureId && !presence)
             await this.oublierDepart(Number(m.agentId), Number(m.structureId));
+          // Il arrive ici, et l'équipe a dit dans quel bureau
+          if (m.structureId && m.uniteId)
+            await this.rangerDansSonBureau(
+              u,
+              Number(m.agentId),
+              Number(m.structureId),
+              Number(m.uniteId),
+            );
           resultats.push({ cle, ok: true, id: Number(m.agentId) });
         } else {
           if (!m.statut)
@@ -2614,6 +2675,14 @@ export class TerrainService implements OnApplicationBootstrap {
               null,
               null,
               m.dureeSecondes,
+            );
+          // Le bureau où il travaille, choisi avant l'envoi (19/12/2026)
+          if (r?.id && m.structureId && m.uniteId)
+            await this.rangerDansSonBureau(
+              u,
+              r.id,
+              Number(m.structureId),
+              Number(m.uniteId),
             );
           resultats.push({ cle, ok: true, id: r?.id });
         }

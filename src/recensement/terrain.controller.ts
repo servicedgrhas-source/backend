@@ -27,6 +27,7 @@ import { RecenseursService } from './recenseurs.service';
 import { type ModificationTerrain, TerrainService } from './terrain.service';
 import { ReferentielsService } from '../referentiels/referentiels.service';
 import { listesDeChoixTerrain } from './listes-terrain';
+import { FONCTIONS_PAR_LIEU } from './fonctions-du-lieu';
 
 /** Recensement sur le terrain : paquet d'une école, puis envoi de ce qui a été complété. */
 @Roles(...ROLES_TRAITEMENT, 'DDEPPSA', 'STRUCTURE', 'RECENSEUR')
@@ -45,9 +46,14 @@ export class TerrainController {
     const choix = await listesDeChoixTerrain((l) => this.refs.listeEntiere(l));
     return {
       ...c,
-      colonnes: c.colonnes.map((x) =>
-        choix[x.code] ? { ...x, choix: choix[x.code] } : x,
-      ),
+      colonnes: c.colonnes.map((x) => ({
+        ...x,
+        ...(choix[x.code] ? { choix: choix[x.code] } : {}),
+        // La fonction dépend du lieu : un bureau, un lycée, une inspection… (19/12/2026)
+        ...(x.code === 'FONCTION_STRUCTURE'
+          ? { parLieu: FONCTIONS_PAR_LIEU }
+          : {}),
+      })),
     };
   }
 

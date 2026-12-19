@@ -113,8 +113,8 @@ export interface ChampFiche {
 
 /**
  * Rubriques jamais demandées sur le terrain : elles se remplissent toutes seules (le lieu et les
- * rattachements viennent de la structure et du bureau, la position du constat, le poste de chef de
- * la nomination).
+ * rattachements viennent de la structure et du bureau, la position du constat). La fonction dans la
+ * structure se choisit sur place depuis le 19/12/2026.
  */
 export const AUTOMATIQUES_TERRAIN = [
   'LIEU_SERVICE',
@@ -126,7 +126,6 @@ export const AUTOMATIQUES_TERRAIN = [
   'DEPARTEMENT',
   'INSPECTION',
   'POSITION',
-  'FONCTION_STRUCTURE',
 ];
 /** Types de rubrique que le formulaire du terrain sait faire remplir. */
 export const TYPES_TERRAIN: TypeChamp[] = [
@@ -215,7 +214,7 @@ const CLE = 'RECENSEMENT_CONFIG';
  * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…) ;
  * 6 : la photo d'identité devient facultative (12/12/2026) ; 7 : le nom du conjoint (15/12/2026).
  */
-const REVISION = 10;
+const REVISION = 11;
 /** Révision 8 (18/12/2026) : « Fonction / profession » devient « Profession (métier) ». */
 /** L'acte de divorce (19/12/2026) : facultatif, proposé dès qu'on choisit « Divorcé(e) ». */
 const pieceActeDivorce = () =>
@@ -965,7 +964,13 @@ export function configDefaut(): ConfigRecensement {
         si: { champ: 'DIPLOME_PRO', valeurs: ['CFEEN'] },
         alors: {
           champ: 'CYCLE',
-          valeurs: ['PRESCOLAIRE', 'PRIMAIRE', 'ALPHABETISATION'],
+          // (un instituteur qui travaille dans un bureau : « Administration », 19/12/2026)
+          valeurs: [
+            'PRESCOLAIRE',
+            'PRIMAIRE',
+            'ALPHABETISATION',
+            'ADMINISTRATION',
+          ],
         },
         actif: true,
       },
@@ -1041,6 +1046,21 @@ export function mettreAJour(
         (n) => !(c1.pieces ?? []).some((x) => x.code === n.code),
       ),
     ],
+    // Révision 11 (19/12/2026) : un instituteur qui travaille dans un bureau n'est pas une anomalie
+    regles: (c1.regles ?? []).map((r) =>
+      r.code === 'CFEEN_SECONDAIRE' &&
+      r.alors.champ === 'CYCLE' &&
+      r.alors.valeurs.length &&
+      !r.alors.valeurs.includes('ADMINISTRATION')
+        ? {
+            ...r,
+            alors: {
+              ...r.alors,
+              valeurs: [...r.alors.valeurs, 'ADMINISTRATION'],
+            },
+          }
+        : r,
+    ),
   };
   // Révision 8 : le libellé par défaut de la fonction est renommé (pas un libellé choisi par le DG)
   const c =
