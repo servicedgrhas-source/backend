@@ -39,6 +39,7 @@ import {
   cycleDuPrefixe,
   nomPropreInspection,
 } from './catalogue';
+import { TYPES_INTERNES, unitesDesEtapes } from './etapes-internes';
 import {
   cycleInspectionDe,
   duCycle,
@@ -163,22 +164,21 @@ export class CircuitService implements OnModuleInit {
   /* ---------------------- Mise en place au démarrage ---------------------- */
 
   async onModuleInit() {
-    // Structures internes de la DGRHAS
-    const existantes = new Map(
-      (await this.structures.find()).map((s) => [`${s.type}|${s.sigle}`, s]),
-    );
-    const parSigle = new Map<string, Structure>();
-    for (const d of STRUCTURES_DGRHAS) {
-      let s = existantes.get(`${d.type}|${d.sigle}`);
-      if (!s) {
-        s = await this.structures.save({
-          type: d.type,
-          sigle: d.sigle,
-          nom: d.nom,
-          parentId: d.parent ? (parSigle.get(d.parent)?.id ?? null) : null,
-        });
-      }
-      parSigle.set(d.sigle, s);
+    // Structures internes de la DGRHAS : seulement dans une base neuve. Ensuite l'organigramme est
+    // celui de la DGRHAS : un sigle changé (SD → BS, BR → BCRP, 19/12/2026) ou un bureau supprimé
+    // revenait, vide, au démarrage suivant (« Service SD (intitulé à compléter) »).
+    if (!(await this.structures.exists({ where: { type: 'DGRHAS' } }))) {
+      const parSigle = new Map<string, Structure>();
+      for (const d of STRUCTURES_DGRHAS)
+        parSigle.set(
+          d.sigle,
+          await this.structures.save({
+            type: d.type,
+            sigle: d.sigle,
+            nom: d.nom,
+            parentId: d.parent ? (parSigle.get(d.parent)?.id ?? null) : null,
+          }),
+        );
     }
     // Intitulés corrigés à la demande du DG (« SR » → « Service de recrutement ») : aussi dans les
     // circuits déjà enregistrés, qui gardent une copie du nom de chaque étape
@@ -233,6 +233,14 @@ export class CircuitService implements OnModuleInit {
     await this.mettreEnCircuit();
   }
 
+  /** Les unités de la DGRHAS d'un circuit écrit en sigles (le BS de la bonne direction, 19/12/2026). */
+  private async unitesInternes(sigles: string[]) {
+    return unitesDesEtapes(
+      sigles,
+      await this.structures.find({ where: { type: In(TYPES_INTERNES) } }),
+    );
+  }
+
   /** Demandes sans circuit (enregistrées avant, ou importées d'Excel) : entrée au bureau de la DGRHAS. */
   async mettreEnCircuit() {
     const anciennes = await this.demandes
@@ -263,20 +271,8 @@ export class CircuitService implements OnModuleInit {
             'Avis repris de l’ancien enregistrement',
           surPapier: true,
         });
-      for (const sigle of type.etapesInternes) {
-        const s = await this.structures.findOne({
-          where: {
-            sigle,
-            type: In([
-              'BUREAU_DGRHAS',
-              'SERVICE_DGRHAS',
-              'DIRECTION_DGRHAS',
-              'DGRHAS',
-            ]),
-          },
-        });
-        if (s) circuit.push(this.etape('INTERNE', s, null));
-      }
+      for (const s of await this.unitesInternes(type.etapesInternes))
+        circuit.push(this.etape('INTERNE', s, null));
       const premierInterne = circuit.findIndex((e) => e.phase === 'INTERNE');
       if (premierInterne >= 0) circuit[premierInterne].arriveeLe = date;
       let courante: number | null = premierInterne >= 0 ? premierInterne : null;
@@ -1849,20 +1845,8 @@ export class CircuitService implements OnModuleInit {
       circuit.push(this.etape('EXTERNE', dd, null));
     }
     if (decideur === 'DGRHAS')
-      for (const sigle of type.etapesInternes) {
-        const s = await this.structures.findOne({
-          where: {
-            sigle,
-            type: In([
-              'BUREAU_DGRHAS',
-              'SERVICE_DGRHAS',
-              'DIRECTION_DGRHAS',
-              'DGRHAS',
-            ]),
-          },
-        });
-        if (s) circuit.push(this.etape('INTERNE', s, null));
-      }
+      for (const s of await this.unitesInternes(type.etapesInternes))
+        circuit.push(this.etape('INTERNE', s, null));
     if (!circuit.length)
       throw new BadRequestException(
         'Le circuit de cette demande est vide : vérifiez l’organigramme.',

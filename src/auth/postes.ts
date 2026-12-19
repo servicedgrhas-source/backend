@@ -316,7 +316,7 @@ export const ATTRIBUTIONS_DGRHAS: Attribution[] = [
     consulte: ['/statistiques', '/mutations/statistiques', '/enrolement/base'],
   },
   {
-    sigles: ['BR'],
+    sigles: ['BCRP', 'BR'],
     intitule: 'Bureau du contrôle et du recensement physique',
     court: 'Bureau du contrôle et du recensement physique',
     chef: 'Chef de bureau',
@@ -836,7 +836,57 @@ export const ATTRIBUTIONS_DGRHAS: Attribution[] = [
     consulte: ['/structures/besoins-administratifs'],
     limite: 'Le système ne gère pas les besoins en matériel et en équipement.',
   },
+  {
+    // Un par direction centrale (DRSC, DFC, DAAF, DCDD), tous au sigle BS : le même poste (19/12/2026)
+    sigles: ['BS'],
+    intitule: 'Bureau du Secrétariat',
+    court: 'Bureau du Secrétariat (direction centrale)',
+    chef: 'Secrétaire (rang de chef de bureau)',
+    texte: `${A8271}, article 60`,
+    missions: [
+      'chaque direction centrale dispose d’un secrétariat dirigé et animé par un secrétaire qui a rang de chef de bureau',
+    ],
+    base: 'AGENT',
+    travaille: [],
+    consulte: [],
+    limite: 'L’arrêté ne détaille pas ses missions.',
+  },
 ];
+
+/**
+ * Le Bureau du Secrétariat d'une direction centrale hors de la DGRHAS (19/12/2026) : ce que dit le
+ * texte de sa direction générale. L'IGEPSA seule détaille ses missions.
+ */
+export function attributionDuSecretariat(
+  directionGenerale: string | null,
+  direction: string | null,
+) {
+  const article: Record<string, string> = {
+    DGEB: 'Décret n° 2017-516 du 29 décembre 2017, article 14',
+    DGES: 'Arrêté n° 8267/MEPSA-CAB du 21 septembre 2018, article 69',
+    DGAENF: 'Arrêté n° 8268/MEPSA-CAB du 21 septembre 2018, article 45',
+    IGEPSA: `Arrêté n° 9646/MEPSA/CAB${direction === 'IPA' ? ', article 10' : direction === 'DAAF-IGEPSA' ? ', article 47' : ''}`,
+  };
+  const texte = article[directionGenerale ?? ''];
+  if (!texte) return null;
+  const igepsa = directionGenerale === 'IGEPSA';
+  return {
+    intitule: 'Bureau du Secrétariat',
+    chef: 'Secrétaire (rang de chef de bureau)',
+    texte,
+    missions: igepsa
+      ? [
+          'réceptionner et expédier le courrier',
+          'analyser sommairement les correspondances et autres documents administratifs',
+          'saisir et reprographier les correspondances et autres documents administratifs',
+          'et, d’une manière générale, exécuter toute autre tâche qui peut lui être confiée',
+        ]
+      : [
+          'chaque direction dispose d’un secrétariat dirigé et animé par un secrétaire qui a rang de chef de bureau',
+        ],
+    limite: igepsa ? undefined : 'Le texte ne détaille pas ses missions.',
+  };
+}
 
 /**
  * Directions départementales (arrêté 15351 du 11/07/2024) : le secrétariat et les 13 services,
@@ -1091,9 +1141,14 @@ export const NIVEAU_DU_TYPE: Record<string, string> = {
   BUREAU_DGRHAS: 'BUREAU',
 };
 
+/**
+ * Un bureau dont le sigle a changé garde le rôle enregistré sous l'ancien : ses comptes ne perdent
+ * pas leurs rubriques (BR → BCRP, 19/12/2026).
+ */
+const SIGLE_DU_ROLE: Record<string, string> = { BCRP: 'BR' };
 /** Code du rôle proposé pour un poste (« PERSO_POSTE_SR_BMP »). */
 export const codeDuPoste = (sigle: string) =>
-  `PERSO_POSTE_${sigle
+  `PERSO_POSTE_${(SIGLE_DU_ROLE[sigle] ?? sigle)
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toUpperCase()

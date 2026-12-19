@@ -15,6 +15,7 @@ import {
 } from '../auth/auth';
 import { posteResponsable } from '../circuit/catalogue';
 import { CircuitService } from '../circuit/circuit.service';
+import { TYPES_INTERNES, unitesDesEtapes } from '../circuit/etapes-internes';
 import { StockageService } from '../common/stockage';
 import { cleCompacte, nettoyer, normaliser } from '../common/texte';
 import { JournalService, ParametresService } from '../core/core.service';
@@ -143,21 +144,10 @@ export class PrestationsService {
       ).map((t) => [t.code, t]),
     );
     // Noms des structures de la DGRHAS (« BMP » : Bureau des mouvements du personnel…)
-    const noms = new Map(
-      (
-        await this.structures.find({
-          where: {
-            type: In([
-              'BUREAU_DGRHAS',
-              'SERVICE_DGRHAS',
-              'DIRECTION_DGRHAS',
-              'DGRHAS',
-            ]),
-          },
-          select: ['sigle', 'nom'],
-        })
-      ).map((s) => [s.sigle, s.nom]),
-    );
+    const unites = await this.structures.find({
+      where: { type: In(TYPES_INTERNES) },
+      select: ['id', 'type', 'sigle', 'nom', 'parentId', 'actif'],
+    });
     const ouverte = (code: string) => reglages.get(code)?.actif ?? false;
     return PRESTATIONS.filter((p) => !ouvertesSeulement || ouverte(p.code)).map(
       (p) => ({
@@ -179,7 +169,14 @@ export class PrestationsService {
         circuit: [
           ...this.circuitEnClair(reglages.get(p.code)).map((e) => ({
             ...e,
-            nom: e.phase === 'INTERNE' ? (noms.get(e.libelle) ?? null) : null,
+            // (« BS » : le Bureau du Secrétariat de la direction de ce circuit)
+            nom:
+              e.phase === 'INTERNE'
+                ? (unitesDesEtapes(
+                    reglages.get(p.code)?.etapesInternes ?? [],
+                    unites,
+                  ).find((s) => s.sigle === e.libelle)?.nom ?? null)
+                : null,
           })),
           // Au-delà de la DGRHAS, l'autorité qui signe (DG, 01/12/2026 : la nomination d'un chef
           // de service passe par la DGRHAS puis par le Ministre)

@@ -36,6 +36,21 @@ describe('fonction du chef sur la fiche (05/12/2026)', () => {
       'Chef de service',
     );
   });
+  it('le Bureau du Secrétariat d’une direction centrale a son chef (arrêté 8271, art. 60)', () => {
+    const bs = { type: 'BUREAU_DGRHAS', sigle: 'BS' };
+    expect(posteResponsable(bs)).toBe('Chef du bureau du secrétariat');
+    expect(posteResponsable({ type: 'BUREAU', sigle: 'BS' })).toBe(
+      'Chef du bureau du secrétariat',
+    );
+    expect(estLaFonctionDuChef('Chef du secrétariat de direction', bs)).toBe(
+      true,
+    );
+    expect(estLaFonctionDuChef('Secrétaire', bs)).toBe(false);
+    // Celui de la direction générale reste un service
+    expect(
+      posteResponsable({ type: 'SERVICE_DGRHAS', sigle: 'SD-DGRHAS' }),
+    ).toBe('Chef de service');
+  });
   it('reconnaît la fonction du chef, au féminin, en capitales, abrégée', () => {
     expect(estLaFonctionDuChef('DIRECTRICE DE CABINET', cab)).toBe(true);
     expect(estLaFonctionDuChef('Directeur de Cabinet', cab)).toBe(true);

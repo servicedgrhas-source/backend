@@ -1,5 +1,5 @@
 import { normaliser } from '../common/texte';
-import { posteResponsable } from './catalogue';
+import { estBureauDuSecretariat, posteResponsable } from './catalogue';
 
 /**
  * La fonction écrite sur la fiche du personnel (« Fonction dans la structure ») et le responsable
@@ -96,7 +96,14 @@ export function ecrituresDuChef(s: {
   sigle?: string | null;
 }) {
   return new Set(
-    [posteResponsable(s), ...(AUTRES_ECRITURES[s.type] ?? [])]
+    [
+      posteResponsable(s),
+      ...(AUTRES_ECRITURES[s.type] ?? []),
+      // Le Bureau du Secrétariat s'appelait « secrétariat de direction » jusqu'au 19/12/2026
+      ...(estBureauDuSecretariat(s)
+        ? ['Chef du secrétariat', 'Chef du secrétariat de direction']
+        : []),
+    ]
       .map(aComparer)
       .filter(Boolean),
   );

@@ -31,10 +31,12 @@ import {
   validerDroits,
   type ConfigDroits,
 } from './droits';
+import { estBureauDuSecretariat } from '../circuit/catalogue';
 import { ATTRIBUTIONS_DGES_DGAENF } from './attributions-dges-dgaenf';
 import {
   ATTRIBUTIONS_DDEPPSA,
   ATTRIBUTIONS_DGRHAS,
+  attributionDuSecretariat,
   ATTRIBUTIONS_INSPECTION,
   codeDuPoste,
   rubriquesDuPoste,
@@ -359,10 +361,13 @@ export class DroitsController {
         nom: string;
         type: string;
         parentType: string | null;
+        parentSigle: string | null;
+        dg: string | null;
       }[]
     >(
-      `SELECT s.sigle, s.nom, s.type, p.type AS "parentType"
-         FROM structure s LEFT JOIN structure p ON p.id = s."parentId" WHERE s.id = $1`,
+      `SELECT s.sigle, s.nom, s.type, p.type AS "parentType", p.sigle AS "parentSigle", g.sigle AS dg
+         FROM structure s LEFT JOIN structure p ON p.id = s."parentId"
+         LEFT JOIN structure g ON g.id = p."parentId" WHERE s.id = $1`,
       [id],
     );
     if (!s) return null;
@@ -397,6 +402,11 @@ export class DroitsController {
       return a
         ? forme(a, a.base === 'DG' ? null : codeDuPoste(s.sigle!))
         : null;
+    }
+    // Le Bureau du Secrétariat des autres directions centrales : le texte de leur direction générale
+    if (estBureauDuSecretariat(s)) {
+      const a = attributionDuSecretariat(s.dg, s.parentSigle);
+      return a ? forme(a, null) : null;
     }
     // DGES et DGAENF (arrêtés 8267 et 8268) : le texte, et sa place dans le circuit des demandes
     const t = s.sigle

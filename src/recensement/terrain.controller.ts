@@ -71,7 +71,13 @@ export class TerrainController {
     @Utilisateur() u: UtilisateurConnecte,
     @Param('id', ParseIntPipe) id: number,
     @Body()
-    corps: { type?: string; cle?: string; ecoleId?: string; ligne?: string },
+    corps: {
+      type?: string;
+      cle?: string;
+      ecoleId?: string;
+      ligne?: string;
+      remplace?: string;
+    },
     @UploadedFile() fichier?: Express.Multer.File,
   ) {
     return this.service.pieceTerrain(u, id, corps ?? {}, fichier);

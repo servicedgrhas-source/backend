@@ -110,8 +110,8 @@ const aPlat = (code: string) =>
  */
 export const RANG_DANS_LA_STRUCTURE = `(CASE WHEN agent_recense.id = (SELECT "responsableId" FROM structure WHERE id = agent_recense."structureId") THEN 0
   ELSE (SELECT CASE
-    WHEN r.x ~ 'CHEF(FE)? DE BUREAU' THEN 3
-    WHEN r.x ~ 'CHEF(FE)? DE SERVICE' THEN 2
+    WHEN r.x ~ 'CHEF(FE)? D[EU] BUREAU' THEN 3
+    WHEN r.x ~ 'CHEF(FE)? D[EU] SERVICE' THEN 2
     WHEN r.x ~ '(^|[^A-Z])(DIRECTEUR|DIRECTRICE|PROVISEUR|PRINCIPAL|INSPECTEUR|INSPECTRICE|COORDONNATEUR|COORDONNATRICE|CHEF(FE)? D.(ETABLISSEMENT|INSPECTION|ECOLE))' THEN 1
     ELSE 4 END
   FROM (SELECT ${aPlat('FONCTION_STRUCTURE')} || ' | ' || ${aPlat('FONCTION')} AS x) r) END)`;
@@ -2074,7 +2074,14 @@ export class TerrainService implements OnApplicationBootstrap {
   async pieceTerrain(
     u: UtilisateurConnecte,
     agentId: number,
-    s: { type?: string; cle?: string; ecoleId?: string; ligne?: string },
+    s: {
+      type?: string;
+      cle?: string;
+      ecoleId?: string;
+      ligne?: string;
+      /** « 1 » : reprise d'un papier déjà envoyé, la nouvelle remplace la sienne (19/12/2026). */
+      remplace?: string;
+    },
     f: Express.Multer.File | undefined,
   ) {
     if (!f)
@@ -2099,6 +2106,7 @@ export class TerrainService implements OnApplicationBootstrap {
         String(s.type ?? ''),
         f,
         Number.isInteger(ligne) && ligne > 0 && ligne < 50 ? ligne : null,
+        s.remplace === '1',
       );
       return { id: agentId };
     });

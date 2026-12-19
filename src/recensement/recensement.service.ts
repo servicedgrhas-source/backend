@@ -12,7 +12,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, IsNull, Repository } from 'typeorm';
 import { type UtilisateurConnecte, voitToutLePays } from '../auth/auth';
 import { CalculMemorise } from '../common/calcul-memorise';
 import {
@@ -2731,15 +2731,28 @@ export class RecensementService {
     f: Express.Multer.File,
     /** Pièce d'une ligne de tableau (l'acte de naissance du 2ᵉ enfant : 2). */
     ligne: number | null = null,
+    /** Reprise sur le terrain : remplace le dernier scan du même papier fait par la même personne. */
+    remplace = false,
   ) {
     const a = await this.trouver(u, id);
     const tp = this.typePiece(type);
-    // Un enfant n'a qu'un acte de naissance : le nouveau scan remplace l'ancien
+    // Un enfant n'a qu'un acte de naissance : le nouveau scan remplace l'ancien. Un papier repris
+    // remplace le sien ; celui qu'un autre a déposé (la DGRHAS) reste (19/12/2026)
     const ancienne = ligne
       ? await this.pieces.findOne({
           where: { agentId: id, type: tp.code, ligne },
         })
-      : null;
+      : remplace
+        ? await this.pieces.findOne({
+            where: {
+              agentId: id,
+              type: tp.code,
+              ligne: IsNull(),
+              ajoutePar: u.nom,
+            },
+            order: { creeLe: 'DESC' },
+          })
+        : null;
     const nom = await this.stockage.enregistrer('recensement', f);
     const p = await this.pieces.save(
       this.pieces.create({

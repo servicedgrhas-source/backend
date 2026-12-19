@@ -47,10 +47,11 @@ export const STRUCTURES_DGRHAS: {
     nom: 'Service de recrutement',
     parent: 'DRSC',
   },
+  // Arrêté 8271, article 60 : le secrétariat d'une direction centrale a rang de bureau (19/12/2026)
   {
-    type: 'SERVICE_DGRHAS',
-    sigle: 'SD',
-    nom: 'Service SD (intitulé à compléter)',
+    type: 'BUREAU_DGRHAS',
+    sigle: 'BS',
+    nom: 'Bureau du Secrétariat de la DRSC',
     parent: 'DRSC',
   },
   {
@@ -85,15 +86,9 @@ export const STRUCTURES_DGRHAS: {
   },
   {
     type: 'BUREAU_DGRHAS',
-    sigle: 'BR',
-    nom: 'Bureau BR (intitulé à compléter)',
+    sigle: 'BCRP',
+    nom: 'Bureau du contrôle et du recensement physique',
     parent: 'SR',
-  },
-  {
-    type: 'BUREAU_DGRHAS',
-    sigle: 'BC',
-    nom: 'Bureau BC (intitulé à compléter)',
-    parent: 'SD',
   },
   {
     type: 'BUREAU_DGRHAS',
@@ -193,7 +188,7 @@ const D: Def[] = [
     decision: 'DGRHAS',
     decisionTexte: 'DGRHAS-Ministre',
     externe: false,
-    internes: ['BR', 'SR', 'DRSC', 'DGRHAS'],
+    internes: ['BCRP', 'SR', 'DRSC', 'DGRHAS'],
   },
   {
     numero: 4,
@@ -245,7 +240,7 @@ const D: Def[] = [
     ],
     decision: 'DGRHAS',
     decisionTexte: 'DGRHAS',
-    internes: ['BC', 'SD', 'DRSC', 'DGRHAS'],
+    internes: ['BS', 'DRSC', 'DGRHAS'],
   },
   {
     numero: 7,
@@ -1462,6 +1457,19 @@ const RESPONSABLE_SIGLE: Record<string, string> = {
   SECURITE: 'Chef de la sécurité',
 };
 
+/**
+ * Le secrétariat d'une direction centrale (DGRHAS, 19/12/2026) : « Bureau du Secrétariat », BS. Le
+ * « Secrétariat de direction » est celui de la direction générale. Son chef a rang de chef de bureau
+ * (arrêté 8271, art. 60 ; de même 8267 art. 69, 8268 art. 45, 9646 art. 10 et 47, décret 2017-516 art. 14).
+ */
+export const CHEF_DU_SECRETARIAT = 'Chef du bureau du secrétariat';
+export const estBureauDuSecretariat = (s: {
+  type: string;
+  sigle?: string | null;
+}) =>
+  ['BUREAU', 'BUREAU_DGRHAS'].includes(s.type) &&
+  s.sigle?.toUpperCase() === 'BS';
+
 export function posteResponsable(s: {
   type: string;
   cycle?: string | null;
@@ -1469,6 +1477,7 @@ export function posteResponsable(s: {
 }) {
   if (s.sigle && RESPONSABLE_SIGLE[s.sigle.toUpperCase()])
     return RESPONSABLE_SIGLE[s.sigle.toUpperCase()];
+  if (estBureauDuSecretariat(s)) return CHEF_DU_SECRETARIAT;
   if (s.type === 'ETABLISSEMENT' && s.cycle && RESPONSABLE_CYCLE[s.cycle])
     return RESPONSABLE_CYCLE[s.cycle];
   if (s.type === 'INSPECTION')

@@ -275,7 +275,12 @@ export class ComptesEssaiService {
 
     // 1. Chaque poste de la DGRHAS (arrêté 8271), dans l'ordre de l'organigramme ; pas le DG
     const arbre = await this.db.query<
-      { id: number; sigle: string | null; nom: string }[]
+      {
+        id: number;
+        sigle: string | null;
+        nom: string;
+        parentId: number | null;
+      }[]
     >(
       `WITH RECURSIVE t AS (
          SELECT id, sigle, nom, type, "parentId", 0 AS niveau, ARRAY[coalesce(ordre, 0), id] AS chemin
@@ -284,9 +289,14 @@ export class ComptesEssaiService {
          SELECT s.id, s.sigle, s.nom, s.type, s."parentId", t.niveau + 1, t.chemin || ARRAY[coalesce(s.ordre, 0), s.id]
            FROM structure s JOIN t ON s."parentId" = t.id
           WHERE s.actif AND s.type IN ('DIRECTION_DGRHAS', 'SERVICE_DGRHAS', 'BUREAU_DGRHAS') AND t.niveau < 4)
-       SELECT id, sigle, nom FROM t ORDER BY chemin`,
+       SELECT id, sigle, nom, "parentId" FROM t ORDER BY chemin`,
     );
     for (const n of arbre) {
+      // Un sigle de plusieurs bureaux (BS) : celui de sa direction avec (« DRSC-BS »), 19/12/2026
+      const repere =
+        arbre.filter((x) => x.sigle === n.sigle).length > 1
+          ? `${arbre.find((x) => x.id === n.parentId)?.sigle ?? n.id}-${n.sigle}`
+          : n.sigle;
       const a = ATTRIBUTIONS_DGRHAS.find(
         (x) => !!n.sigle && x.sigles.includes(n.sigle),
       );
@@ -294,12 +304,12 @@ export class ComptesEssaiService {
       const code = codeDuPoste(n.sigle);
       const enregistre = c.rolesPerso?.[code];
       profils.push({
-        cle: `poste-${n.sigle}`,
+        cle: `poste-${repere}`,
         groupe: 'DGRHAS',
         niveau: NIVEAU_BASE[a.base] ?? (LIBELLE_ROLE[a.base] || a.base),
         poste: a.court,
         lieu: n.sigle === n.nom ? n.sigle : `${n.sigle} · ${n.nom}`,
-        email: emailDe(n.sigle),
+        email: emailDe(repere ?? n.sigle),
         role: a.base,
         rolePerso: enregistre ? code : null,
         libelleRole: enregistre?.libelle ?? LIBELLE_ROLE[a.base] ?? a.base,
