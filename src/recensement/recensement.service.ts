@@ -41,6 +41,7 @@ import {
 } from '../entities';
 import { motsDuNom, ressemblance } from '../common/ressemblance';
 import { pairesMemePersonne } from './memes-personnes';
+import { lignesSuivies } from './pieces-lignes';
 import { AffectationService } from '../affectation/affectation.service';
 import { ControleEffectifsService } from './controle-effectifs.service';
 import {
@@ -1444,6 +1445,7 @@ export class RecensementService {
       (await this.piecesFournies([a.id])).get(a.id) ?? {},
     );
     await this.agents.save(a);
+    await this.suivreLesPieces(a.id, avant, a.donnees);
     if (!a.structureId && (await this.rattacherAutomatiquement([a.id])))
       a.structureId =
         (await this.agents.findOne({ where: { id: a.id } }))?.structureId ??
@@ -1777,6 +1779,7 @@ export class RecensementService {
       JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
     for (const m of liste) {
       const a = await this.trouver(u, m.agentId);
+      const avant = { ...a.donnees };
       const sans = retireesDe(m.id);
       if (sans.size && !m.proposition) {
         // Modification déjà dans la fiche : la rubrique retirée reprend son ancienne valeur
@@ -1798,6 +1801,7 @@ export class RecensementService {
         a.donnees = { ...a.donnees };
         Object.assign(a, await this.colonnes(a.donnees), { modifiePar: u.nom });
         await this.agents.save(a);
+        await this.suivreLesPieces(a.id, avant, a.donnees);
       }
       if (m.proposition && decision === 'VALIDER') {
         // Seules les rubriques encore telles qu'au moment de la proposition
@@ -1859,6 +1863,7 @@ export class RecensementService {
           (await this.piecesFournies([a.id])).get(a.id) ?? {},
         );
         await this.agents.save(a);
+        await this.suivreLesPieces(a.id, avant, a.donnees);
       }
       // Validée sans certaines rubriques : la note le dit (la personne qui a proposé le lira)
       const sansTexte = [...sans]
@@ -2660,6 +2665,38 @@ export class RecensementService {
         'Choisissez le type de pièce dans la liste.',
       );
     return p;
+  }
+
+  /**
+   * Un tableau enregistré avec une ligne en moins, en plus ou déplacée (enfants, promotions,
+   * affectations) : chaque pièce suit sa ligne (19/12/2026). La pièce d'une ligne retirée n'est pas
+   * perdue : elle reste parmi les pièces de l'agent, sans numéro.
+   */
+  private async suivreLesPieces(
+    agentId: number,
+    avant: Record<string, unknown>,
+    apres: Record<string, unknown>,
+  ) {
+    const lignes = (v: unknown) =>
+      Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
+    for (const p of this.config.get().pieces) {
+      if (!p.nombreSelon) continue;
+      // (les actes de naissance se comptent sur « Nombre d'enfants », leurs lignes sont les enfants)
+      const k = p.nombreSelon === 'NOMBRE_ENFANTS' ? 'ENFANTS' : p.nombreSelon;
+      if (
+        !lignes(avant[k]).length ||
+        JSON.stringify(avant[k]) === JSON.stringify(apres[k])
+      )
+        continue;
+      const suite = lignesSuivies(lignes(avant[k]), lignes(apres[k]));
+      for (const x of await this.pieces.find({
+        where: { agentId, type: p.code },
+      })) {
+        const n = x.ligne ? suite.get(x.ligne) : undefined;
+        if (n !== undefined && n !== x.ligne)
+          await this.pieces.update(x.id, { ligne: n });
+      }
+    }
   }
 
   async ajouterPiece(

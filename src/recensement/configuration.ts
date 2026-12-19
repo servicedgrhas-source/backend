@@ -215,8 +215,18 @@ const CLE = 'RECENSEMENT_CONFIG';
  * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…) ;
  * 6 : la photo d'identité devient facultative (12/12/2026) ; 7 : le nom du conjoint (15/12/2026).
  */
-const REVISION = 8;
+const REVISION = 10;
 /** Révision 8 (18/12/2026) : « Fonction / profession » devient « Profession (métier) ». */
+/** L'acte de divorce (19/12/2026) : facultatif, proposé dès qu'on choisit « Divorcé(e) ». */
+const pieceActeDivorce = () =>
+  pe('ACTE_DIVORCE', 'Acte de divorce', [], {
+    si: { champ: 'SITUATION_MATRIMONIALE', valeurs: ['DIVORCE'] },
+  });
+/** L'acte de décès (19/12/2026) : facultatif, scanné sur le terrain avec la date du décès. */
+const pieceActeDeces = () =>
+  pe('ACTE_DECES', 'Acte de décès', [], {
+    si: { champ: 'POSITION', valeurs: ['DECEDE'] },
+  });
 const ANCIEN_LIBELLE_FONCTION = 'Fonction / profession';
 const LIBELLE_FONCTION = 'Profession (métier)';
 
@@ -650,6 +660,19 @@ function champsDefaut(): ChampFiche[] {
         exemple: '2021',
       },
     ),
+    // Le parcours académique (19/12/2026) : jamais la matière enseignée (rubrique « Spécialité »)
+    c(
+      'FORMATION',
+      'SPECIALITE_DIPLOME',
+      'Série ou spécialité du diplôme actuel',
+      'TEXTE',
+      [],
+      {
+        entetes: ['SERIE OU SPECIALITE DU DIPLOME ACTUEL', 'SERIE DU BAC'],
+        aide: 'Baccalauréat : la série. BTS, licence, master… : ce que l’agent a étudié. Rien pour le CEPE et le BEPC. Ce n’est pas la matière enseignée.',
+        exemple: 'Réseaux et télécommunications',
+      },
+    ),
     c(
       'FORMATION',
       'AUTRES_DIPLOMES',
@@ -879,6 +902,7 @@ export function configDefaut(): ConfigRecensement {
       pe('ACTE_MARIAGE', 'Acte de mariage', TOUS, {
         si: { champ: 'SITUATION_MATRIMONIALE', valeurs: ['MARIE'] },
       }),
+      pieceActeDivorce(),
       pe('ACTE_NAISSANCE_ENFANT', 'Acte de naissance d’un enfant', TOUS, {
         nombreSelon: 'NOMBRE_ENFANTS',
       }),
@@ -910,6 +934,7 @@ export function configDefaut(): ConfigRecensement {
         nombreSelon: 'AFFECTATIONS_SUCCESSIVES',
       }),
       pe('DIPLOME', 'Diplôme professionnel', []),
+      pieceActeDeces(),
     ],
     regles: [
       {
@@ -998,7 +1023,7 @@ export function mettreAJour(
 ): ConfigRecensement {
   if (depuis >= REVISION) return { ...enregistree, revision: REVISION };
   // Révision 6 (12/12/2026) : la photo d'identité n'est plus exigée (elle reste demandée)
-  const c0 =
+  const c1 =
     depuis < 6
       ? {
           ...enregistree,
@@ -1007,6 +1032,16 @@ export function mettreAJour(
           ),
         }
       : enregistree;
+  // Révisions 9 et 10 (19/12/2026) : les actes de décès et de divorce s'ajoutent aux pièces
+  const c0 = {
+    ...c1,
+    pieces: [
+      ...(c1.pieces ?? []),
+      ...[pieceActeDeces(), pieceActeDivorce()].filter(
+        (n) => !(c1.pieces ?? []).some((x) => x.code === n.code),
+      ),
+    ],
+  };
   // Révision 8 : le libellé par défaut de la fonction est renommé (pas un libellé choisi par le DG)
   const c =
     depuis < 8

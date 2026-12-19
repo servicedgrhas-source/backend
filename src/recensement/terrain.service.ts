@@ -31,6 +31,7 @@ import {
   PRESENCES_CONSTAT,
 } from './constats-terrain.service';
 import { auteurDe, RecensementService } from './recensement.service';
+import { CarriereService } from './carriere.service';
 import { demandeeSurLeTerrain } from './configuration';
 import { sqlALaDisposition } from './types-personnel';
 
@@ -83,6 +84,17 @@ const PIECES_PRISES = `coalesce((SELECT array_agg(DISTINCT x) FROM piece_recense
     WHERE pr."agentId" = agent_recense.id), '{}') AS "piecesPrises"`;
 
 const LIEU_RECENSEMENT = 'Recensement · ';
+/** De quoi reconnaître une fiche au contrôle, à côté de celle à garder. */
+export interface FicheASignaler {
+  id: number;
+  nomComplet: string;
+  numeroFiche: string | null;
+  statut: string;
+  matricule: string | null;
+  dateNaissance: string | null;
+}
+const FICHE_A_SIGNALER = (t: string) =>
+  `jsonb_build_object('id', ${t}.id, 'nomComplet', ${t}."nomComplet", 'numeroFiche', ${t}."numeroFiche", 'statut', ${t}.statut, 'matricule', ${t}.matricule, 'dateNaissance', to_char(${t}."dateNaissance", 'YYYY-MM-DD'))`;
 const EN_CONTROLE = `coalesce(contentieux->>'etat', 'CONFIRME') IN ('EN_COURS', 'CONTROLE')`;
 /** Un texte de la fiche en majuscules, sans accents (pour reconnaître une fonction). */
 const aPlat = (code: string) =>
@@ -141,6 +153,10 @@ export interface ModificationTerrain {
   /** L'école où l'équipe travaille (pour un signalement). */
   ecoleId?: number | null;
   observation?: string | null;
+  /** Décédé : la date du décès, AAAA-MM-JJ (19/12/2026). */
+  dateDeces?: string | null;
+  /** Même personne qu'une autre ligne : la fiche à garder (celle où l'équipe a fusionné). */
+  garderId?: number | null;
   /** Quand l'équipe a fait le constat (heure de l'appareil ; il peut partir bien plus tard). */
   constateLe?: string | null;
   /** « Ce n'est pas lui » : créer quand même, malgré un agent qui lui ressemble. */
@@ -194,6 +210,7 @@ export class TerrainService implements OnApplicationBootstrap {
     private readonly journal: JournalService,
     private readonly constats: ConstatsTerrainService,
     private readonly edt: EmploisDuTempsService,
+    private readonly carriere: CarriereService,
   ) {}
 
   /**
@@ -1416,6 +1433,10 @@ export class TerrainService implements OnApplicationBootstrap {
         traitePar: string | null;
         traiteLe: string | null;
         retireVers: string | null;
+        dateDeces: string | null;
+        acteDeces: boolean;
+        agent: FicheASignaler;
+        garder: FicheASignaler | null;
       }[]
     >(
       `SELECT g.id, g."agentId", a."nomComplet", a.statut, g."structureId", s.nom AS ecole, s."departementId",
@@ -1424,7 +1445,11 @@ export class TerrainService implements OnApplicationBootstrap {
               (SELECT coalesce(nullif(d.sigle, ''), d.nom) FROM placement_fiche pf JOIN structure d ON d.id = pf.apres
                 WHERE pf.lieu = '${LIEU_RECENSEMENT}retrait · signalement ' || g.id AND a."structureId" = pf.apres
                   AND NOT EXISTS (SELECT 1 FROM placement_fiche px WHERE px.lieu = '${LIEU_RECENSEMENT}retrait annulé · signalement ' || g.id)
-                ORDER BY pf.id DESC LIMIT 1) AS "retireVers"
+                ORDER BY pf.id DESC LIMIT 1) AS "retireVers",
+              g.donnees->>'dateDeces' AS "dateDeces",
+              EXISTS (SELECT 1 FROM piece_recensement pr WHERE pr."agentId" = a.id AND pr.type = 'ACTE_DECES') AS "acteDeces",
+              ${FICHE_A_SIGNALER('a')} AS agent,
+              (SELECT ${FICHE_A_SIGNALER('b')} FROM agent_recense b WHERE b.id = (g.donnees->>'garderId')::int AND b.id <> a.id) AS garder
          FROM signalement_terrain g
          JOIN agent_recense a ON a.id = g."agentId"
          JOIN structure s ON s.id = g."structureId"
@@ -1440,6 +1465,121 @@ export class TerrainService implements OnApplicationBootstrap {
           ? l.departementId === p.departementId
           : p.structures.includes(l.structureId)),
     );
+  }
+
+  /**
+   * Ce que l'équipe précise (19/12/2026) : la date du décès, ou la fiche à garder quand deux lignes
+   * sont la même personne. Vérifié, et dit en clair dans l'observation.
+   */
+  private async precisionDuConstat(
+    m: ModificationTerrain,
+    presence: string | null | undefined,
+  ): Promise<{ texte: string; donnees: Record<string, unknown> | null }> {
+    const rien = { texte: '', donnees: null };
+    if (!m.agentId) return rien;
+    if (presence === 'DECEDE' && m.dateDeces) {
+      const d = String(m.dateDeces);
+      const t = /^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(d) : null;
+      if (!t || Number.isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== d)
+        throw new BadRequestException('Date du décès invalide.');
+      if (d > new Date().toISOString().slice(0, 10))
+        throw new BadRequestException('La date du décès est dans le futur.');
+      const [a] = await this.ds.query<{ ne: string | null }[]>(
+        `SELECT to_char("dateNaissance", 'YYYY-MM-DD') AS ne FROM agent_recense WHERE id = $1`,
+        [Number(m.agentId)],
+      );
+      if (a?.ne && d < a.ne)
+        throw new BadRequestException(
+          'La date du décès est avant sa date de naissance.',
+        );
+      return {
+        texte: `Décédé le ${d.split('-').reverse().join('/')}`,
+        donnees: { dateDeces: d },
+      };
+    }
+    if (presence === 'DOUBLON' && m.garderId) {
+      const garderId = Number(m.garderId);
+      const [g] = await this.ds.query<{ nom: string }[]>(
+        `SELECT "nomComplet" AS nom FROM agent_recense WHERE id = $1 AND id <> $2`,
+        [garderId, Number(m.agentId)],
+      );
+      if (!g)
+        throw new BadRequestException(
+          'La fiche à garder n’existe plus : choisissez à nouveau la même personne.',
+        );
+      return { texte: `Même personne que ${g.nom}`, donnees: { garderId } };
+    }
+    return rien;
+  }
+
+  /**
+   * La DGRHAS confirme d'un clic (19/12/2026) :
+   * - décédé : « Sortie » au dossier de carrière à la date du décès, la position de la fiche devient
+   *   « Décédé(e) » (supprimer l'événement remet la fiche comme avant) ;
+   * - même personne : la fiche est fusionnée dans celle que l'équipe a gardée, puis disparaît.
+   */
+  async confirmer(u: UtilisateurConnecte, id: number) {
+    const [g] = await this.ds.query<
+      {
+        agentId: number;
+        etat: string;
+        observation: string | null;
+        dateDeces: string | null;
+        garderId: number | null;
+        enPoste: boolean;
+      }[]
+    >(
+      `SELECT g."agentId", g.etat, g.observation, g.donnees->>'dateDeces' AS "dateDeces", (g.donnees->>'garderId')::int AS "garderId",
+              EXISTS (SELECT 1 FROM agent_recense a JOIN volontaire v ON v.id = a."volontaireId" WHERE a.id = g."agentId" AND v.statut = 'EN_POSTE') AS "enPoste"
+         FROM signalement_terrain g WHERE g.id = $1 AND NOT g.traite`,
+      [id],
+    );
+    if (!g)
+      throw new NotFoundException('Signalement introuvable ou déjà traité.');
+    let message: string;
+    if (g.etat === 'DOUBLON') {
+      if (!g.garderId)
+        throw new BadRequestException(
+          'L’équipe n’a pas dit quelle fiche garder : ouvrez la fiche et fusionnez-la de là.',
+        );
+      await this.rec.fusionner(u, g.garderId, g.agentId, true);
+      // Une autre ligne devait être fusionnée dans celle qui vient de disparaître : elle suit
+      await this.ds.query(
+        `UPDATE signalement_terrain SET donnees = jsonb_set(donnees, '{garderId}', to_jsonb($2::int))
+          WHERE NOT traite AND etat = 'DOUBLON' AND (donnees->>'garderId')::int = $1`,
+        [g.agentId, g.garderId],
+      );
+      message = 'Les deux fiches n’en font plus qu’une.';
+    } else if (g.etat === 'DECEDE') {
+      if (!g.dateDeces)
+        throw new BadRequestException(
+          'L’équipe n’a pas donné la date du décès : ouvrez sa fiche et ajoutez une « Sortie » à son dossier de carrière.',
+        );
+      const a = await this.rec.trouver(u, g.agentId);
+      await this.carriere.ajouter(u, g.agentId, {
+        type: 'SORTIE',
+        dateEffet: g.dateDeces,
+        nouveau: {
+          POSITION: 'DECEDE',
+          // (la règle de la fiche : un décédé n'est plus « à son poste »)
+          ...(a.donnees.STATUT_ACTIVITE === 'ACTIF'
+            ? { STATUT_ACTIVITE: 'ABSENT' }
+            : {}),
+        },
+        commentaire: `Décès constaté au recensement${g.observation ? ` : ${g.observation}` : ''}`,
+      });
+      const apres = await this.rec.trouver(u, g.agentId);
+      if (apres.donnees.POSITION !== 'DECEDE')
+        await this.rec.modifier(u, g.agentId, {
+          donnees: { POSITION: 'DECEDE' },
+        });
+      message = `Décès enregistré sur sa fiche.${g.enPoste ? ' Il est encore en poste au registre des volontaires : sortez-le du registre (motif « Décès »).' : ''}`;
+    } else
+      throw new BadRequestException(
+        'Rien à confirmer pour ce signalement : marquez-le « Traité ».',
+      );
+    await this.traiter(u, id);
+    return { ok: true, message };
   }
 
   /** Signalement vérifié et traité (la fiche a été corrigée, ou l'agent est bien à sa place). */
@@ -1618,14 +1758,17 @@ export class TerrainService implements OnApplicationBootstrap {
       statuts: c.statuts
         .filter((s) => s.actif)
         .map((s) => ({ code: s.code, libelle: s.libelle })),
-      // Les pièces qu'on peut photographier sur place ; l'acte d'un enfant se prend devant chaque
-      // enfant, dans la fenêtre des enfants (18/12/2026)
+      // Les pièces qu'on peut photographier sur place ; « nombreSelon » : une par ligne (l'acte de
+      // chaque enfant, la note de chaque affectation), scannée devant sa ligne (19/12/2026)
       pieces: c.pieces
-        .filter(
-          (p) =>
-            p.actif && (!p.nombreSelon || p.code === 'ACTE_NAISSANCE_ENFANT'),
-        )
-        .map((p) => ({ code: p.code, libelle: p.libelle })),
+        // (l'acte de décès se scanne avec la date, dans la fenêtre « Décédé »)
+        .filter((p) => p.actif && p.code !== 'ACTE_DECES')
+        .map((p) => ({
+          code: p.code,
+          libelle: p.libelle,
+          si: p.si ?? null,
+          nombreSelon: p.nombreSelon ?? null,
+        })),
     };
   }
 
@@ -1997,10 +2140,17 @@ export class TerrainService implements OnApplicationBootstrap {
           m.agentId && ecoleConstat && !m.structureId
             ? await this.uniteDeLAgent(Number(m.agentId), ecoleConstat)
             : ecoleConstat;
-        const observation = m.observation
-          ? String(m.observation).replace(/\s+/g, ' ').trim().slice(0, 500) ||
-            null
-          : null;
+        const precision = await this.precisionDuConstat(m, presence);
+        const observation =
+          [
+            precision.texte,
+            m.observation
+              ? String(m.observation).replace(/\s+/g, ' ').trim()
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+            .slice(0, 500) || null;
         // Un constat (présent, parti, inconnu…) ne se fait que dans une structure de sa mission ou
         // de son périmètre : sinon « Ne travaille plus ici » retirerait un agent de n'importe quelle
         // école du pays (vérification du 17/12/2026)
@@ -2081,17 +2231,41 @@ export class TerrainService implements OnApplicationBootstrap {
             m.dureeSecondes,
           );
         // Présent : « Présence au poste : Oui » ; absent, parti, inconnu : un signalement à traiter
-        if (presence === 'PRESENT' && m.agentId)
+        if (presence === 'PRESENT' && m.agentId) {
+          // Dit « décédé » ou « même personne » par erreur, puis vu sur place : plus rien à confirmer
+          await this.ds.query(
+            `UPDATE signalement_terrain SET traite = true, "traitePar" = $3, "traiteLe" = now()
+              WHERE "agentId" = $1 AND "structureId" = $2 AND NOT traite AND etat IN ('DECEDE', 'DOUBLON')`,
+            [
+              Number(m.agentId),
+              lieuDuConstat ?? ecoleConstat,
+              `${u.nom} (corrigé par l’équipe : présent)`,
+            ],
+          );
           Object.assign(donnees ?? (m.donnees = {}), { PRESENCE_POSTE: 'OUI' });
+        }
         if (presence && presence !== 'PRESENT' && m.agentId) {
           const ecole = lieuDuConstat ?? Number(m.ecoleId ?? m.structureId);
           if (!ecole)
             throw new BadRequestException('École du signalement inconnue.');
+          // Décédé, même personne : l'équipe corrige ce qu'elle a dit, un seul signalement reste à confirmer
+          if (presence === 'DECEDE' || presence === 'DOUBLON')
+            await this.ds.query(
+              `DELETE FROM signalement_terrain WHERE "agentId" = $1 AND "structureId" = $2 AND NOT traite AND etat IN ('DECEDE', 'DOUBLON')`,
+              [Number(m.agentId), ecole],
+            );
           const [sig] = await this.ds.query<{ id: number }[]>(
-            `INSERT INTO signalement_terrain ("agentId", "structureId", etat, observation, par, "campagneId")
-             VALUES ($1, $2, $3, $4, $5, (SELECT id FROM campagne_recensement WHERE "clotureLe" IS NULL ORDER BY debut DESC, id DESC LIMIT 1))
+            `INSERT INTO signalement_terrain ("agentId", "structureId", etat, observation, par, donnees, "campagneId")
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, (SELECT id FROM campagne_recensement WHERE "clotureLe" IS NULL ORDER BY debut DESC, id DESC LIMIT 1))
              RETURNING id`,
-            [Number(m.agentId), ecole, presence, observation, auteurDe(u)],
+            [
+              Number(m.agentId),
+              ecole,
+              presence,
+              observation,
+              auteurDe(u),
+              precision.donnees ? JSON.stringify(precision.donnees) : null,
+            ],
           );
           // Ne travaille plus ici, inconnu ici : retiré de la structure tout de suite (15/12/2026 :
           // « pas obligé d'être validé pour prendre effet ») ; le contrôle peut annuler

@@ -1951,6 +1951,11 @@ export class EvenementCarriere {
 @Entity('signalement_terrain')
 export class SignalementTerrain {
   @PrimaryGeneratedColumn() id: number;
+  /** Décédé : { dateDeces } ; même personne : { garderId }, la fiche à garder (19/12/2026). */
+  @Column({ type: 'jsonb', nullable: true }) donnees: Record<
+    string,
+    unknown
+  > | null;
   @Index() @Column({ type: 'int' }) agentId: number;
   @Index() @Column({ type: 'int' }) structureId: number;
   /** ABSENT (ce jour), PARTI, INCONNU (l'école ne le connaît pas). */

@@ -185,7 +185,20 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
     );
     expect(promo.obligatoirePour).toEqual([]);
     expect(m.ageRetraite).toBeNull();
-    expect(m.revision).toBe(8);
+    expect(m.revision).toBe(10);
+    // Révision 9 (19/12/2026) : l’acte de décès, facultatif, une seule fois
+    const deces = m.pieces.filter((x) => x.code === 'ACTE_DECES');
+    expect(deces.map((x) => x.exigeePour)).toEqual([[]]);
+    // Révision 10 (19/12/2026) : l’acte de divorce, facultatif, et la série ou spécialité du diplôme
+    const divorce = m.pieces.filter((x) => x.code === 'ACTE_DIVORCE');
+    expect(divorce.map((x) => [x.exigeePour, x.si?.valeurs])).toEqual([
+      [[], ['DIVORCE']],
+    ]);
+    expect(
+      m.champs
+        .filter((x) => x.code === 'SPECIALITE_DIPLOME')
+        .map((x) => [x.section, x.obligatoirePour]),
+    ).toEqual([['FORMATION', []]]);
   });
 
   it('révision 8 : « Fonction / profession » devient « Profession (métier) », un libellé du DG reste (18/12/2026)', () => {

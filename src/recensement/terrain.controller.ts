@@ -218,6 +218,17 @@ export class TerrainController {
     return this.service.traiter(u, id);
   }
 
+  /** Confirmer un décès (la fiche le dit) ou une même personne (les deux fiches n'en font plus qu'une). */
+  @Roles(...ROLES_TRAITEMENT)
+  @Post('signalements/:id/confirmer')
+  @HttpCode(200)
+  confirmer(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.service.confirmer(u, id);
+  }
+
   /** Annuler le retrait fait par une équipe (l'agent revient dans sa structure). */
   @Roles(...ROLES_TRAITEMENT)
   @Post('signalements/:id/annuler-retrait')
