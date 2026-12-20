@@ -22,6 +22,11 @@ const MESSAGES: [RegExp, string][] = [
     /^(Multipart|Unexpected end|Malformed part)/,
     'L’envoi a été coupé avant la fin : vérifiez la connexion et réessayez.',
   ],
+  // Demande illisible (JSON abîmé en route)
+  [
+    / JSON\b|^(Unexpected token|Bad control character)/,
+    'La demande est arrivée abîmée : réessayez.',
+  ],
 ];
 
 /**

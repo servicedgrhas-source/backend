@@ -486,7 +486,10 @@ export class EtablissementsService {
         : p.structures.includes(s.id));
     if (!ok)
       throw new ForbiddenException(
-        'Cette structure n’est pas dans votre périmètre.',
+        // (un département retiré pendant la mission : son travail attend sur l'appareil, 19/12/2026)
+        u.role === 'RECENSEUR'
+          ? 'Cette structure n’est plus dans votre mission. Votre travail reste sur l’appareil : demandez à la DGRHAS de vous rendre ce département, puis synchronisez.'
+          : 'Cette structure n’est pas dans votre périmètre.',
       );
     return s;
   }

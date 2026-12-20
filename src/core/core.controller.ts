@@ -74,15 +74,17 @@ import { ecarts, JournalService, ParametresService } from './core.service';
 
 /** Longueurs maximales : un envoi démesuré est refusé avant tout calcul. */
 class ConnexionDto {
-  @IsString() @MaxLength(254, { message: 'E-mail trop long.' }) email: string;
-  @IsString()
+  @IsString({ message: 'Écrivez votre e-mail ou votre identifiant.' })
+  @MaxLength(254, { message: 'E-mail trop long.' })
+  email: string;
+  @IsString({ message: 'Écrivez votre mot de passe.' })
   @MaxLength(128, {
     message: 'Mot de passe trop long (128 caractères au plus).',
   })
   motDePasse: string;
   /** Code personnel de 12 caractères (avec ou sans tirets). */
   @IsOptional()
-  @IsString()
+  @IsString({ message: 'Code personnel illisible.' })
   @MaxLength(32, { message: 'Code personnel trop long.' })
   code?: string;
 }

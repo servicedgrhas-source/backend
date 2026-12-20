@@ -25,6 +25,8 @@ export class ErreursBaseFilter extends BaseExceptionFilter {
       case '22P02': // identifiant ou nombre mal formé
       case '22007': // date mal formée
       case '22008':
+      case '22021': // caractère que la base ne sait pas écrire (copier-coller)
+      case '22P05':
         return super.catch(
           new BadRequestException('Valeur invalide dans la demande.'),
           hote,

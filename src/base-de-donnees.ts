@@ -1,4 +1,5 @@
 import type { DataSourceOptions } from 'typeorm';
+import { piloteBase } from './common/connexion-base';
 import { ENTITES } from './entities';
 
 /**
@@ -27,6 +28,8 @@ export function optionsBase(
       : !!url && !/@(localhost|127\.0\.0\.1)[:/]/.test(url);
   return {
     type: 'postgres',
+    // Une ligne vers la base qui ne s'ouvre pas est retentée quelques secondes (19/12/2026)
+    driver: piloteBase,
     ...(url
       ? { url }
       : {
@@ -48,6 +51,12 @@ export function optionsBase(
     synchronize,
     migrationsRun: !synchronize,
     // Peu de connexions : le pooler de Supabase (mode session) en limite le nombre
-    extra: { max: Number(env.DB_POOL_MAX ?? 5) },
+    // (19/12/2026) une ligne ouverte sert encore une minute au lieu de 10 secondes : la rouvrir à
+    // chaque clic est lent, et c'est là que la connexion échouait
+    extra: {
+      max: Number(env.DB_POOL_MAX ?? 5),
+      idleTimeoutMillis: 60_000,
+      keepAlive: true,
+    },
   };
 }

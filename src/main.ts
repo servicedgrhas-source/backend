@@ -8,8 +8,10 @@ import { AmorcageService } from './amorcage/amorcage.service';
 import { AppModule } from './app.module';
 import { ErreursBaseFilter } from './common/erreurs-base.filter';
 import { ErreursEnvoiFilter } from './common/erreurs-envoi.filter';
+import { ErreursInattenduesFilter } from './common/erreurs-inattendues.filter';
 import { FichiersLusInterceptor } from './common/fichiers-lus';
 import { SessionService } from './auth/session.service';
+import { JournalService } from './core/core.service';
 import { ValidationSurveillee } from './securite/route';
 import { requeteEnCours, SecuriteService } from './securite/securite.service';
 import type { NextFunction, Request, Response } from 'express';
@@ -68,7 +70,12 @@ async function bootstrap() {
   );
   app.useGlobalInterceptors(new FichiersLusInterceptor());
   const adaptateur = app.get(HttpAdapterHost).httpAdapter;
+  const journal = app.get(JournalService);
   app.useGlobalFilters(
+    // (le premier de la liste ne reçoit que ce que les suivants n'ont pas traité)
+    new ErreursInattenduesFilter(adaptateur, (p) =>
+      journal.log(null, 'PANNE_SERVEUR', 'serveur', null, p),
+    ),
     new ErreursBaseFilter(adaptateur),
     new ErreursEnvoiFilter(adaptateur),
   );
