@@ -1,3 +1,4 @@
+import { dernieresPromotions } from './pieces-lignes';
 import { codeDepartement } from '../common/referentiels';
 import { cleCompacte, enTexte, lireDate, normaliser } from '../common/texte';
 import type {
@@ -401,7 +402,13 @@ export function evaluer(
       continue;
     const nombre = p.nombreSelon ? nombreDe(donnees[p.nombreSelon]) : 1;
     if (!nombre) continue;
-    const ok = Math.min(nombre, piecesFournies[p.code] ?? 0);
+    const ok =
+      p.code === 'ARRETE_GRADE' &&
+      dernieresPromotions(donnees).some(
+        (n) => piecesFournies[`ARRETE_PROMOTION:${n}`],
+      )
+        ? nombre
+        : Math.min(nombre, piecesFournies[p.code] ?? 0);
     exiges += nombre;
     fournis += ok;
     if (ok < nombre) pieces.push({ code: p.code, manque: nombre - ok });

@@ -393,3 +393,34 @@ describe('Référence complète du texte d’entrée (DG, 26/10/2026)', () => {
     expect(d.TEXTE_RECRUTEMENT).toBe('Arrêté n° 6805 du 17/10/2022');
   });
 });
+
+describe('L’arrêté de la promotion la plus récente vaut le dernier arrêté (20/12/2026)', () => {
+  const manque = (
+    PROMOTIONS: unknown[],
+    pieces: Record<string, number>,
+    DATE_GRADE?: string,
+  ) =>
+    evaluer(c, 'FONCTIONNAIRE', { PROMOTIONS, DATE_GRADE }, pieces).pieces.some(
+      (p) => p.code === 'ARRETE_GRADE',
+    );
+  const deux = [{ DATE: '2022-05-12' }, { DATE: '2015-01-01' }];
+  it('la plus récente scannée suffit, une ancienne non', () => {
+    expect(manque(deux, { 'ARRETE_PROMOTION:1': 1 })).toBe(false);
+    expect(manque(deux, { 'ARRETE_PROMOTION:2': 1 })).toBe(true);
+    expect(manque(deux, { ARRETE_PROMOTION: 1 })).toBe(true);
+    expect(manque(deux, { ARRETE_GRADE: 1 })).toBe(false);
+  });
+  it('sans date : celle de l’acte, ou la seule ligne', () => {
+    const actes = [
+      { TEXTE: 'Arrêté n° 1 du 01/02/2015' },
+      { TEXTE: 'Arrêté n° 2 du 12/05/2022' },
+    ];
+    expect(manque(actes, { 'ARRETE_PROMOTION:2': 1 })).toBe(false);
+    expect(manque(actes, { 'ARRETE_PROMOTION:1': 1 })).toBe(true);
+    expect(manque([{ ECHELON: '3' }], { 'ARRETE_PROMOTION:1': 1 })).toBe(false);
+  });
+  it('la fiche connaît une promotion plus récente que la liste : il manque encore', () => {
+    expect(manque(deux, { 'ARRETE_PROMOTION:1': 1 }, '2024-05-12')).toBe(true);
+    expect(manque(deux, { 'ARRETE_PROMOTION:1': 1 }, '2022-05-12')).toBe(false);
+  });
+});

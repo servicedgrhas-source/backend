@@ -1073,18 +1073,20 @@ export class RecensementService {
     };
   }
 
+  /** Par agent : combien de pièces de chaque type (« TYPE »), et de chaque ligne (« TYPE:2 »). */
   async piecesFournies(ids: number[]) {
     const m = new Map<number, Record<string, number>>();
     if (!ids.length) return m;
     const lignes = await this.pieces.query<
-      { agentId: number; type: string; n: number }[]
+      { agentId: number; type: string; ligne: number | null; n: number }[]
     >(
-      `SELECT "agentId", type, count(*)::int AS n FROM piece_recensement WHERE "agentId" = ANY($1) GROUP BY 1, 2`,
+      `SELECT "agentId", type, ligne, count(*)::int AS n FROM piece_recensement WHERE "agentId" = ANY($1) GROUP BY 1, 2, 3`,
       [ids],
     );
     for (const l of lignes) {
       const x = m.get(l.agentId) ?? {};
-      x[l.type] = l.n;
+      x[l.type] = (x[l.type] ?? 0) + l.n;
+      if (l.ligne) x[`${l.type}:${l.ligne}`] = l.n;
       m.set(l.agentId, x);
     }
     return m;
@@ -2552,7 +2554,8 @@ export class RecensementService {
     const f = await this.piecesFournies([a.id, b.id]);
     const fournies: Record<string, number> = { ...(f.get(a.id) ?? {}) };
     for (const [k, n] of Object.entries(f.get(b.id) ?? {}))
-      fournies[k] = (fournies[k] ?? 0) + n;
+      // (les lignes de l'autre fiche ne sont pas celles de celle-ci)
+      if (!k.includes(':')) fournies[k] = (fournies[k] ?? 0) + n;
     await this.agents.manager.transaction(async (m) => {
       if (inscriptionRecrutee) {
         await m.query(
@@ -2707,6 +2710,7 @@ export class RecensementService {
   ) {
     const lignes = (v: unknown) =>
       Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
+    let deplacees = false;
     for (const p of this.config.get().pieces) {
       if (!p.nombreSelon) continue;
       // (les actes de naissance se comptent sur « Nombre d'enfants », leurs lignes sont les enfants)
@@ -2725,10 +2729,14 @@ export class RecensementService {
         where: { agentId, type: p.code },
       })) {
         const n = x.ligne ? suite.get(x.ligne) : undefined;
-        if (n !== undefined && n !== x.ligne)
+        if (n !== undefined && n !== x.ligne) {
           await this.pieces.update(x.id, { ligne: n });
+          deplacees = true;
+        }
       }
     }
+    // (l'arrêté de la promotion la plus récente a pu changer de ligne)
+    if (deplacees) await this.reevaluer([agentId]);
   }
 
   async ajouterPiece(
