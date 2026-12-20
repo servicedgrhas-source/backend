@@ -386,9 +386,13 @@ export class TerrainController {
   @HttpCode(200)
   creerCleSecours(
     @Utilisateur() u: UtilisateurConnecte,
-    @Body() corps: { appareil?: string },
+    @Body() corps: { appareil?: string; manque?: boolean },
   ) {
-    return this.constats.creerCleSecours(u, String(corps?.appareil ?? ''));
+    return this.constats.creerCleSecours(
+      u,
+      String(corps?.appareil ?? ''),
+      corps?.manque === true,
+    );
   }
 
   /** Code de l'appareil oublié : le mot de passe du compte rend la clé de secours. */

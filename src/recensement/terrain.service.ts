@@ -1866,8 +1866,39 @@ export class TerrainService implements OnApplicationBootstrap {
     );
   }
 
+  /**
+   * « Ne travaille plus ici » mis par erreur, déjà parti avec l'envoi automatique, puis corrigé
+   * (présent, absent ce jour) : l'agent revient dans l'école dont ce constat l'avait retiré
+   * (20/12/2026 : il restait à la disposition de la DDEPPSA, ses heures étaient refusées).
+   */
+  private async corrigerDepart(
+    u: UtilisateurConnecte,
+    agentId: number,
+    ecole: number,
+  ) {
+    const [sig] = await this.ds.query<{ id: number }[]>(
+      `WITH ${unitesSql('s.id = $2')}
+       SELECT sg.id FROM signalement_terrain sg JOIN u ON u.id = sg."structureId"
+         JOIN placement_fiche pf ON pf."agentId" = sg."agentId" AND pf.lieu = $3 || sg.id
+         JOIN agent_recense a ON a.id = sg."agentId" AND a."structureId" = pf.apres
+        WHERE sg."agentId" = $1 AND sg.etat IN ('PARTI', 'INCONNU') AND NOT sg.traite
+        ORDER BY sg.id DESC LIMIT 1`,
+      [agentId, ecole, `${LIEU_RECENSEMENT}retrait · signalement `],
+    );
+    if (sig)
+      await this.annulerRetrait(
+        u,
+        sig.id,
+        'corrigé par l’équipe : il travaille ici',
+      );
+  }
+
   /** Le contrôle annule un retrait du recensement : l'agent revient dans sa structure. */
-  async annulerRetrait(u: UtilisateurConnecte, id: number) {
+  async annulerRetrait(
+    u: UtilisateurConnecte,
+    id: number,
+    pourquoi = 'retrait annulé',
+  ) {
     const [r] = await this.ds.query<
       {
         agentId: number;
@@ -1910,7 +1941,7 @@ export class TerrainService implements OnApplicationBootstrap {
     );
     await this.ds.query(
       `UPDATE signalement_terrain SET traite = true, "traitePar" = $2, "traiteLe" = now() WHERE id = $1`,
-      [id, `${u.nom} (retrait annulé)`],
+      [id, `${u.nom} (${pourquoi})`],
     );
     await this.oublierDepart(r.agentId, r.avant);
     await this.journal.log(
@@ -2445,6 +2476,11 @@ export class TerrainService implements OnApplicationBootstrap {
           if (!ecoleConstat)
             throw new BadRequestException('École du constat inconnue.');
           await this.ecoles.structure(u, ecoleConstat);
+          if (
+            !m.structureId &&
+            (presence === 'PRESENT' || presence === 'ABSENT')
+          )
+            await this.corrigerDepart(u, Number(m.agentId), ecoleConstat);
         }
         // Son bureau choisi sur place : rangé tout de suite, le contrôle voit la modification après
         // coup (rien n'attend la validation, 17/12/2026)

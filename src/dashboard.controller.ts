@@ -27,7 +27,11 @@ export class DashboardController {
    * contrôlés : fonctionnaires, contractuels, volontaires et communautaires payés en bourse). Le type
    * se lit dans le texte de chaque fiche : le calcul est gardé tant que les fiches ne changent pas.
    */
-  private readonly typesPersonnel: CalculMemorise<Record<string, number>>;
+  private readonly typesPersonnel: CalculMemorise<{
+    types: Record<string, number>;
+    /** Les enseignants par carte : fonctionnaires, contractuels, volontaires, communautaires (20/12/2026). */
+    enseignants: Record<string, number>;
+  }>;
 
   constructor(
     @InjectDataSource() private readonly db: DataSource,
@@ -38,14 +42,26 @@ export class DashboardController {
       db,
       ['agent_recense', 'volontaire', 'structure', 'placement_fiche'],
       async () => {
-        const lignes = await db.query<{ t: string; n: number }[]>(
-          `SELECT ${SQL_TYPE_PERSONNEL} AS t, count(*)::int AS n FROM agent_recense a
+        // Chaque agent rangé comme sur les cartes : volontaires et communautaires selon la bourse
+        // qui les paie, les autres selon leur statut
+        const lignes = await db.query<{ t: string; r: string; n: number }[]>(
+          `SELECT ${SQL_TYPE_PERSONNEL} AS t,
+                  CASE WHEN a.statut IN ('VOLONTAIRE', 'COMMUNAUTAIRE') THEN vp.population ELSE a.statut END AS r,
+                  count(*)::int AS n
+             FROM agent_recense a
+             LEFT JOIN volontaire vp ON vp.id = a."volontaireId" AND vp.statut = 'EN_POSTE'
             WHERE coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL
-              AND (a.statut NOT IN ('VOLONTAIRE', 'COMMUNAUTAIRE') OR EXISTS (SELECT 1 FROM volontaire vp
-                   WHERE vp.id = a."volontaireId" AND vp.statut = 'EN_POSTE'))
-            GROUP BY 1`,
+              AND (a.statut NOT IN ('VOLONTAIRE', 'COMMUNAUTAIRE') OR vp.id IS NOT NULL)
+            GROUP BY 1, 2`,
         );
-        return Object.fromEntries(lignes.map((l) => [l.t, l.n]));
+        const types: Record<string, number> = {};
+        const enseignants: Record<string, number> = {};
+        for (const l of lignes) {
+          types[l.t] = (types[l.t] ?? 0) + l.n;
+          if (l.t === 'ENSEIGNANT')
+            enseignants[l.r] = (enseignants[l.r] ?? 0) + l.n;
+        }
+        return { types, enseignants };
       },
       'Types de personnel (tableau de bord)',
     );
@@ -249,7 +265,8 @@ export class DashboardController {
       },
       anneeScolaire: this.params.get('ANNEE_SCOLAIRE'),
       lots,
-      typesPersonnel: types.donnees,
+      typesPersonnel: types.donnees.types,
+      enseignantsParStatut: types.donnees.enseignants,
     };
   }
 }

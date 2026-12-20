@@ -1686,15 +1686,21 @@ export class ConstatsTerrainService {
   /**
    * Premier usage de l'appareil : sa clé de secours (32 octets au hasard), créée une seule fois.
    * Elle enferme aussi les données : code oublié, le mot de passe du compte les rouvre.
+   * `manque` : l'appareil dit ne pas l'avoir reçue (réponse coupée) ; une autre remplace l'ancienne,
+   * qui n'ouvre rien. La clé déjà donnée, elle, ne se redonne qu'avec le mot de passe.
    */
-  async creerCleSecours(u: UtilisateurConnecte, appareil: string) {
+  async creerCleSecours(
+    u: UtilisateurConnecte,
+    appareil: string,
+    manque = false,
+  ) {
     const id = texte(appareil, 64);
     if (!id || id.length < 16)
       throw new BadRequestException('Appareil inconnu.');
     const cle = randomBytes(32).toString('base64');
     const r = await this.ds.query<{ cle: string }[]>(
       `INSERT INTO cle_terrain ("utilisateurId", appareil, cle) VALUES ($1, $2, $3)
-       ON CONFLICT ("utilisateurId", appareil) DO NOTHING RETURNING cle`,
+       ON CONFLICT ("utilisateurId", appareil) ${manque ? 'DO UPDATE SET cle = EXCLUDED.cle, "creeLe" = now()' : 'DO NOTHING'} RETURNING cle`,
       [u.id, id, cle],
     );
     if (!r.length)
