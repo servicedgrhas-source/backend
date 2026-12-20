@@ -30,7 +30,11 @@ import {
   ConstatsTerrainService,
   PRESENCES_CONSTAT,
 } from './constats-terrain.service';
-import { auteurDe, RecensementService } from './recensement.service';
+import {
+  auteurDe,
+  type FicheDto,
+  RecensementService,
+} from './recensement.service';
 import { CarriereService } from './carriere.service';
 import { demandeeSurLeTerrain } from './configuration';
 import { CATEGORIE } from '../nominations/categories';
@@ -185,6 +189,8 @@ export interface ModificationTerrain {
    * structure visitée (ou la structure elle-même) : il y est rangé tout de suite (17/12/2026).
    */
   uniteId?: number | null;
+  /** Par type de pièce : les lignes du tableau (enfants, promotions…) qui restent (20/12/2026). */
+  lignes?: FicheDto['lignes'];
 }
 
 /** Un agent de la base qui ressemble à celui que l'équipe veut créer. */
@@ -1980,6 +1986,8 @@ export class TerrainService implements OnApplicationBootstrap {
           libelle: p.libelle,
           si: p.si ?? null,
           nombreSelon: p.nombreSelon ?? null,
+          // (le bulletin de solde ne se met en avant que pour qui en a un, 20/12/2026)
+          exigeePour: p.exigeePour,
         })),
     };
   }
@@ -2138,6 +2146,11 @@ export class TerrainService implements OnApplicationBootstrap {
     if (!(await this.existent([agentId])).size)
       throw new BadRequestException(
         'Cette fiche n’existe plus dans la base (fusionnée ou supprimée) : la photo n’a pas été rangée.',
+      );
+    // Retiré de la liste par la DGRHAS entre la prise et l'envoi (20/12/2026)
+    if (!this.rec.config.get().pieces.some((x) => x.code === s.type))
+      throw new BadRequestException(
+        'La DGRHAS ne demande plus ce papier : ouvrez la fiche, « Autres papiers », et retirez-le.',
       );
     const qui = await this.auteurDuRattachement(
       u,
@@ -2560,6 +2573,9 @@ export class TerrainService implements OnApplicationBootstrap {
             ...(aEcrire ? { donnees: aEcrire } : {}),
             ...(m.structureId ? { structureId: Number(m.structureId) } : {}),
             ...(m.statut ? { statut: m.statut } : {}),
+            ...(m.lignes && typeof m.lignes === 'object'
+              ? { lignes: m.lignes }
+              : {}),
             recensement: true,
           });
           // Vu sur place alors qu'il n'y était qu'« à la disposition » : il y travaille bien

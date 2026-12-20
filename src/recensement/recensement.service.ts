@@ -41,7 +41,7 @@ import {
 } from '../entities';
 import { motsDuNom, ressemblance } from '../common/ressemblance';
 import { pairesMemePersonne } from './memes-personnes';
-import { lignesSuivies } from './pieces-lignes';
+import { lignesSuivies, type SuiteLignes } from './pieces-lignes';
 import { AffectationService } from '../affectation/affectation.service';
 import { ControleEffectifsService } from './controle-effectifs.service';
 import {
@@ -136,6 +136,8 @@ export interface FicheDto {
   statut?: string;
   structureId?: number | null;
   donnees?: Record<string, unknown>;
+  /** Par type de pièce : les lignes du tableau qui restent, vues par le téléphone (20/12/2026). */
+  lignes?: Record<string, SuiteLignes>;
   forcer?: boolean;
   /**
    * Agent rencontré au recensement, absent des bases : la fiche est mise en contentieux (un texte :
@@ -1446,7 +1448,7 @@ export class RecensementService {
       (await this.piecesFournies([a.id])).get(a.id) ?? {},
     );
     await this.agents.save(a);
-    await this.suivreLesPieces(a.id, avant, a.donnees);
+    await this.suivreLesPieces(a.id, avant, a.donnees, dto.lignes);
     if (!a.structureId && (await this.rattacherAutomatiquement([a.id])))
       a.structureId =
         (await this.agents.findOne({ where: { id: a.id } }))?.structureId ??
@@ -2701,6 +2703,7 @@ export class RecensementService {
     agentId: number,
     avant: Record<string, unknown>,
     apres: Record<string, unknown>,
+    dit?: Record<string, SuiteLignes>,
   ) {
     const lignes = (v: unknown) =>
       Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
@@ -2713,7 +2716,11 @@ export class RecensementService {
         JSON.stringify(avant[k]) === JSON.stringify(apres[k])
       )
         continue;
-      const suite = lignesSuivies(lignes(avant[k]), lignes(apres[k]));
+      const suite = lignesSuivies(
+        lignes(avant[k]),
+        lignes(apres[k]),
+        dit?.[p.code],
+      );
       for (const x of await this.pieces.find({
         where: { agentId, type: p.code },
       })) {

@@ -10,11 +10,38 @@ const cases = (l: LigneTableau) =>
     .filter(([, v]) => v !== null && v !== undefined && v !== '')
     .map(([k, v]) => `${k}=${JSON.stringify(v)}`);
 
+/**
+ * Ce que le téléphone a vu faire : combien de lignes il avait reçues, et lesquelles restent, dans
+ * l'ordre (les lignes ajoutées sont toujours après). Une promotion retirée puis une autre ajoutée
+ * ressemble à une correction : lui seul sait que l'ancien arrêté n'est pas celui de la nouvelle.
+ */
+export interface SuiteLignes {
+  sur: number;
+  restent: number[];
+}
+const croyable = (d: SuiteLignes | undefined, avant: number, apres: number) =>
+  !!d &&
+  d.sur === avant &&
+  Array.isArray(d.restent) &&
+  d.restent.length <= apres &&
+  d.restent.every(
+    (n, i) =>
+      Number.isInteger(n) &&
+      n >= 1 &&
+      n <= avant &&
+      n > (d.restent[i - 1] ?? 0),
+  );
+
 /** Où est passée chaque ligne (numéros à partir de 1) ; null : elle n'est plus dans le tableau. */
 export function lignesSuivies(
   avant: LigneTableau[],
   apres: LigneTableau[],
+  dit?: SuiteLignes,
 ): Map<number, number | null> {
+  if (dit && croyable(dit, avant.length, apres.length))
+    return new Map(
+      avant.map((_, i) => [i + 1, dit.restent.indexOf(i + 1) + 1 || null]),
+    );
   const a = avant.map(cases);
   const b = apres.map(cases);
   const suite = new Map<number, number | null>();

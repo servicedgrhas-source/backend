@@ -185,7 +185,16 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
     );
     expect(promo.obligatoirePour).toEqual([]);
     expect(m.ageRetraite).toBeNull();
-    expect(m.revision).toBe(11);
+    expect(m.revision).toBe(12);
+    // Révision 12 (20/12/2026) : un scan facultatif devant chaque autre diplôme, une seule fois
+    expect(
+      m.pieces
+        .filter((x) => x.code === 'AUTRE_DIPLOME')
+        .map((x) => [x.nombreSelon, x.exigeePour]),
+    ).toEqual([['AUTRES_DIPLOMES', []]]);
+    expect(mettreAJour({ ...m, revision: 11 }, 11).pieces).toHaveLength(
+      m.pieces.length,
+    );
     // Révision 11 (19/12/2026) : un instituteur en poste dans un bureau n'est pas une anomalie
     expect(
       m.regles.find((r) => r.code === 'CFEEN_SECONDAIRE')!.alors.valeurs,

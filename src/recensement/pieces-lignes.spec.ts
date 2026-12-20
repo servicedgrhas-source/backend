@@ -32,4 +32,24 @@ describe('pièces d’une ligne de tableau', () => {
     expect(suite([un], [un, un])).toEqual([1]);
     expect(suite([un, deux], [])).toEqual([null, null]);
   });
+  it('le téléphone a vu retirer puis ajouter : l’ancienne pièce ne passe pas à la nouvelle ligne', () => {
+    const dit = (
+      a: Record<string, unknown>[],
+      b: Record<string, unknown>[],
+      sur: number,
+      restent: number[],
+    ) => {
+      const s = lignesSuivies(a, b, { sur, restent });
+      return a.map((_, i) => s.get(i + 1));
+    };
+    expect(suite([un], [deux])).toEqual([1]); // sans lui : une correction
+    expect(dit([un], [deux], 1, [])).toEqual([null]);
+    expect(dit([un, deux], [deux, trois], 2, [2])).toEqual([null, 1]);
+    // une ligne toute réécrite garde sa pièce
+    expect(dit([un, deux], [trois, deux], 2, [1, 2])).toEqual([1, 2]);
+    // la fiche a changé entre-temps au serveur, ou un envoi abîmé : on retrouve les lignes soi-même
+    expect(dit([un, deux], [deux], 3, [3])).toEqual([null, 1]);
+    expect(dit([un, deux], [deux], 2, [2, 1])).toEqual([null, 1]);
+    expect(dit([un], [un], 1, [1, 2])).toEqual([1]);
+  });
 });

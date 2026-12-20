@@ -214,7 +214,7 @@ const CLE = 'RECENSEMENT_CONFIG';
  * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…) ;
  * 6 : la photo d'identité devient facultative (12/12/2026) ; 7 : le nom du conjoint (15/12/2026).
  */
-const REVISION = 11;
+const REVISION = 12;
 /** Révision 8 (18/12/2026) : « Fonction / profession » devient « Profession (métier) ». */
 /** L'acte de divorce (19/12/2026) : facultatif, proposé dès qu'on choisit « Divorcé(e) ». */
 const pieceActeDivorce = () =>
@@ -226,6 +226,9 @@ const pieceActeDeces = () =>
   pe('ACTE_DECES', 'Acte de décès', [], {
     si: { champ: 'POSITION', valeurs: ['DECEDE'] },
   });
+/** Les autres diplômes (20/12/2026) : facultatifs, un scan devant chaque diplôme ajouté. */
+const pieceAutreDiplome = () =>
+  pe('AUTRE_DIPLOME', 'Autre diplôme', [], { nombreSelon: 'AUTRES_DIPLOMES' });
 const ANCIEN_LIBELLE_FONCTION = 'Fonction / profession';
 const LIBELLE_FONCTION = 'Profession (métier)';
 
@@ -933,6 +936,7 @@ export function configDefaut(): ConfigRecensement {
         nombreSelon: 'AFFECTATIONS_SUCCESSIVES',
       }),
       pe('DIPLOME', 'Diplôme professionnel', []),
+      pieceAutreDiplome(),
       pieceActeDeces(),
     ],
     regles: [
@@ -1037,12 +1041,12 @@ export function mettreAJour(
           ),
         }
       : enregistree;
-  // Révisions 9 et 10 (19/12/2026) : les actes de décès et de divorce s'ajoutent aux pièces
+  // Révisions 9, 10 et 12 : les actes de décès et de divorce, les autres diplômes s'ajoutent aux pièces
   const c0 = {
     ...c1,
     pieces: [
       ...(c1.pieces ?? []),
-      ...[pieceActeDeces(), pieceActeDivorce()].filter(
+      ...[pieceActeDeces(), pieceActeDivorce(), pieceAutreDiplome()].filter(
         (n) => !(c1.pieces ?? []).some((x) => x.code === n.code),
       ),
     ],
