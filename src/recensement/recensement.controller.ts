@@ -24,6 +24,7 @@ import {
   Utilisateur,
   type UtilisateurConnecte,
 } from '../auth/auth';
+import { excelListe, wordListe } from '../common/export-liste';
 import { StockageService } from '../common/stockage';
 import { JournalService } from '../core/core.service';
 import { CarriereService, type EvenementDto } from './carriere.service';
@@ -34,6 +35,7 @@ import {
 } from './retards-echelons.service';
 import { configDefaut, LIBELLES_TYPES } from './configuration';
 import { ExcelRecensementService } from './excel-recensement.service';
+import { rubriquesTerrain } from './rubriques-terrain';
 import { RetraitsService } from './retraits.service';
 import {
   RecensementService,
@@ -119,6 +121,35 @@ export class RecensementController {
       defaut: configDefaut(),
       types: LIBELLES_TYPES,
     };
+  }
+
+  /**
+   * Rubriques demandées sur le terrain, à imprimer pour les agents (DG, 21/12/2026) : en Word, en
+   * Excel, ou les lignes de la page imprimable (PDF). Le choix enregistré, celui des téléphones.
+   */
+  @Get('configuration/terrain/:format')
+  async exporterRubriquesTerrain(
+    @Param('format') format: string,
+    @Res() res: Response,
+  ) {
+    const r = rubriquesTerrain(this.rec.config.get());
+    if (format === 'json')
+      return res.json({ lignes: r.lignes, sousTitre: r.sousTitre, fin: r.fin });
+    if (format !== 'excel' && format !== 'word')
+      throw new BadRequestException('Format inconnu');
+    const le = new Date().toLocaleDateString('fr-FR').replaceAll('/', '-');
+    const nom = `Rubriques recensées sur le terrain ${le}`;
+    if (format === 'excel')
+      return envoyer(res, `${nom}.xlsx`, await excelListe(r.liste));
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(`${nom}.docx`)}`,
+    );
+    res.send(await wordListe(r.liste));
   }
 
   /** Rubriques demandées sur le terrain (18/12/2026) : rien d'autre ne change, rien à recalculer. */

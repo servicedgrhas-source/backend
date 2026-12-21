@@ -136,7 +136,7 @@ const CONSTAT_DE_L_AGENT = `(SELECT jsonb_build_object('presence', k.presence, '
  * Rubriques sans type d'agent « obligatoire » que le terrain exige quand même (depuis le début du
  * recensement) ; les autres rubriques sans obligation sont facultatives, comme dans la fiche.
  */
-const EXIGEES_SUR_LE_TERRAIN = [
+export const EXIGEES_SUR_LE_TERRAIN = [
   'TELEPHONE_1',
   'FONCTION',
   'FONCTION_STRUCTURE',
