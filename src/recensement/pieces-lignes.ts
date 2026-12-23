@@ -11,6 +11,12 @@ const cases = (l: LigneTableau) =>
     .map(([k, v]) => `${k}=${JSON.stringify(v)}`);
 
 /**
+ * Cases que des frères et sœurs ont en commun : elles ne disent pas que c'est le même enfant. Un
+ * enfant retiré puis un autre ajouté : l'acte du premier ne passe pas au second (23/12/2026).
+ */
+const PARTAGEES = /^(PERE|MERE|A_CHARGE|SEXE|LIEU_NAISSANCE)=/;
+
+/**
  * Ce que le téléphone a vu faire : combien de lignes il avait reçues, et lesquelles restent, dans
  * l'ordre (les lignes ajoutées sont toujours après). Une promotion retirée puis une autre ajoutée
  * ressemble à une correction : lui seul sait que l'ancien arrêté n'est pas celui de la nouvelle.
@@ -87,9 +93,17 @@ export function lignesSuivies(
   // 2. La ligne corrigée : celle qui garde le plus de cases
   const proches = a
     .flatMap((x, i) =>
-      b.map((y, j) => ({ i, j, n: y.filter((v) => x.includes(v)).length })),
+      b.map((y, j) => {
+        const communes = y.filter((v) => x.includes(v));
+        return {
+          i,
+          j,
+          n: communes.length,
+          sienne: communes.some((v) => !PARTAGEES.test(v)),
+        };
+      }),
     )
-    .filter((p) => p.n > 0)
+    .filter((p) => p.sienne)
     .sort((x, y) => y.n - x.n || Math.abs(x.i - x.j) - Math.abs(y.i - y.j));
   for (const p of proches)
     if (!suite.has(p.i + 1) && !pris.has(p.j)) poser(p.i, p.j);

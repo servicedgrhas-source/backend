@@ -36,9 +36,17 @@ export class IndexNoms<T> {
 
   /** Personnes très probablement identiques (même nom au mot près, ou même date et un nom commun). */
   probables(nom: string, naissance: string | null): T[] {
+    return [...this.chercher(nom, naissance)];
+  }
+
+  /** Y a-t-il au moins une personne très probablement identique ? (s'arrête à la première trouvée) */
+  aProbable(nom: string, naissance: string | null): boolean {
+    return !this.chercher(nom, naissance).next().done;
+  }
+
+  private *chercher(nom: string, naissance: string | null): Generator<T> {
     const mots = motsDuNom(nom);
     const vus = new Set<T>();
-    const res: T[] = [];
     for (const m of new Set(mots.filter((x) => x.length >= 4)))
       for (const e of naissance
         ? fusionner(
@@ -49,9 +57,8 @@ export class IndexNoms<T> {
         if (!vus.has(e.item)) {
           vus.add(e.item);
           if (ressemblance(mots, naissance, e.mots, e.naissance) === 'PROBABLE')
-            res.push(e.item);
+            yield e.item;
         }
-    return res;
   }
 
   /** Même nom complet (au mot près), quelle que soit la date de naissance : homonyme ou date à vérifier. */

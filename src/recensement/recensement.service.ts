@@ -63,6 +63,7 @@ import {
 } from './valeurs';
 import { createHash } from 'crypto';
 import { IndexNoms } from '../common/index-noms';
+import { souffle } from '../common/souffle';
 import { IndexStructures } from './rattachement';
 import {
   conditionsCriteres,
@@ -198,6 +199,34 @@ export const enAttente = (c: { etat: string } | null | undefined) =>
 
 /** « Même personne probable » déjà calculé, par empreinte des fiches lues (voir `controles`). */
 const MEMES_PERSONNES = new Map<string, number[]>();
+/** Volontaires encore payés qui figurent aussi comme agents de l'État, par empreinte de ce qui est comparé. */
+const VOLONTAIRES_ETAT = new Map<string, number[]>();
+/** L'empreinte exacte de ce qu'un calcul lit : une seule lettre changée la change. */
+const empreinteDe = async (lignes: Iterable<unknown>) => {
+  const souffler = souffle();
+  const h = createHash('sha1');
+  for (const l of lignes) {
+    await souffler();
+    h.update(JSON.stringify(l));
+  }
+  return h.digest('hex');
+};
+/** Le résultat gardé pour cette empreinte ; sinon il est calculé, puis gardé. */
+async function dejaCalcule(
+  memoire: Map<string, number[]>,
+  cle: string,
+  calculer: () => Promise<number[]>,
+) {
+  const garde = memoire.get(cle);
+  if (garde) return garde;
+  const r = await calculer();
+  memoire.delete(cle);
+  memoire.set(cle, r);
+  // Quelques périmètres seulement (DGRHAS, une DDEPPSA, une école…)
+  const [ancienne] = memoire.keys();
+  if (memoire.size > 8 && ancienne) memoire.delete(ancienne);
+  return r;
+}
 
 /**
  * Contrôles déjà calculés, par périmètre (DG, 17/11/2026 : le tableau de bord ne doit pas tout
@@ -208,6 +237,8 @@ const CONTROLES_GARDES = new Map<
   string,
   { empreinte: string; resultat: Promise<ControlesCalcules> }
 >();
+/** Contrôles en train de se calculer, par périmètre : un seul à la fois (voir `calculerAuTour`). */
+const CONTROLES_EN_COURS = new Map<string, Promise<unknown>>();
 /** Tableau de bord du personnel déjà calculé, par périmètre (voir `tableau`). */
 const TABLEAUX_GARDES = new Map<
   string,
@@ -1722,7 +1753,12 @@ export class RecensementService {
       if (k === 'STRUCTURE')
         return structures.get(Number(v)) ?? `n° ${enTexte(v)}`;
       const ch = c.champs.find((x) => x.code === k);
-      return ch ? valeurLisible(ch, v, nomDep) : enTexte(v);
+      if (!ch) return enTexte(v);
+      const texte = valeurLisible(ch, v, nomDep);
+      // Une ligne de tableau sans ses cases vides (père et mère d'un enfant, pas demandés sur le terrain)
+      return ch.type === 'TABLEAU'
+        ? texte.replace(/\|(?:\s+\|)+/g, '|')
+        : texte;
     };
     const libelle = (k: string, apres: unknown) =>
       k === 'TYPE_AGENT'
@@ -2297,7 +2333,7 @@ export class RecensementService {
         ORDER BY a.id`,
       fp.params,
     );
-    const paires = pairesMemePersonne(lignes);
+    const paires = await pairesMemePersonne(lignes);
     const combien = new Map<number, number>();
     for (const [a, b] of paires)
       for (const x of [a, b]) combien.set(x.id, (combien.get(x.id) ?? 0) + 1);
@@ -3118,17 +3154,47 @@ export class RecensementService {
     );
     const garde = CONTROLES_GARDES.get(cle);
     if (garde?.empreinte === e) return garde.resultat;
-    const resultat = this.calculerControles(u);
+    const resultat = this.calculerAuTour(cle, e, u);
     CONTROLES_GARDES.delete(cle);
     CONTROLES_GARDES.set(cle, { empreinte: e, resultat });
-    resultat.catch(() => CONTROLES_GARDES.delete(cle));
+    resultat.catch(() => {
+      if (CONTROLES_GARDES.get(cle)?.empreinte === e)
+        CONTROLES_GARDES.delete(cle);
+    });
     const [ancienne] = CONTROLES_GARDES.keys();
     if (CONTROLES_GARDES.size > 8 && ancienne)
       CONTROLES_GARDES.delete(ancienne);
     return resultat;
   }
 
+  /**
+   * Un seul contrôle de la base à la fois par périmètre (23/12/2026) : plusieurs fiches enregistrées
+   * coup sur coup ne lancent pas autant de calculs ensemble. Celui qui a attendu prend le calcul
+   * demandé après lui, s'il y en a un : il lit des données encore plus récentes.
+   */
+  private async calculerAuTour(
+    cle: string,
+    empreinte: string,
+    u: UtilisateurConnecte,
+  ): Promise<ControlesCalcules> {
+    let attendu = false;
+    while (CONTROLES_EN_COURS.has(cle)) {
+      await CONTROLES_EN_COURS.get(cle);
+      attendu = true;
+    }
+    // (sans avoir attendu, ce qui est gardé est plus ancien : jamais rendu)
+    const dernier = attendu ? CONTROLES_GARDES.get(cle) : undefined;
+    if (dernier && dernier.empreinte !== empreinte) return dernier.resultat;
+    const calcul = this.calculerControles(u);
+    const fini = calcul
+      .catch(() => undefined)
+      .finally(() => CONTROLES_EN_COURS.delete(cle));
+    CONTROLES_EN_COURS.set(cle, fini);
+    return calcul;
+  }
+
   private async calculerControles(u: UtilisateurConnecte) {
+    const souffler = souffle();
     const c = this.config.get();
     const p = await this.perimetre(u);
     const fp = this.filtrePerimetre(p);
@@ -3219,29 +3285,21 @@ export class RecensementService {
     // Même personne probable sous deux fiches (deux bases : volontaire puis fonctionnaire, nom écrit autrement…).
     // C'est le calcul le plus long : il est gardé tant que les noms, dates et fiches déclarées
     // différentes sont les mêmes (empreinte exacte de ce qu'il lit)
-    const empreinte = createHash('sha1');
-    for (const l of lignes)
-      empreinte.update(
-        JSON.stringify([
+    // (même règle que le traitement en série : memes-personnes.ts)
+    const memes = await dejaCalcule(
+      MEMES_PERSONNES,
+      await empreinteDe(
+        lignes.map((l) => [
           l.id,
           l.nomComplet,
           l.nomNormalise,
           l.dateNaissance,
           l.distinctes ?? [],
         ]),
-      );
-    const cle = empreinte.digest('hex');
-    let memes = MEMES_PERSONNES.get(cle);
-    if (!memes) {
-      // (même règle que le traitement en série : memes-personnes.ts)
-      memes = pairesMemePersonne(lignes).flatMap(([x, l]) => [l.id, x.id]);
-      MEMES_PERSONNES.delete(cle);
-      MEMES_PERSONNES.set(cle, memes);
-      // Quelques périmètres seulement (DGRHAS, une DDEPPSA, une école…)
-      const [ancienne] = MEMES_PERSONNES.keys();
-      if (MEMES_PERSONNES.size > 8 && ancienne)
-        MEMES_PERSONNES.delete(ancienne);
-    }
+      ),
+      async () =>
+        (await pairesMemePersonne(lignes)).flatMap(([x, l]) => [l.id, x.id]),
+    );
     for (let i = 0; i + 1 < memes.length; i += 2) {
       ajouter('MEME_PERSONNE', memes[i]);
       ajouter('MEME_PERSONNE', memes[i + 1]);
@@ -3263,8 +3321,7 @@ export class RecensementService {
     // Volontaire encore payé (en poste dans le registre) qui figure aussi comme agent de l'État
     const enPoste = lignes.filter((l) => l.registre === 'EN_POSTE');
     if (enPoste.length) {
-      const etat = new IndexNoms<string>();
-      for (const x of await this.agents.query<
+      const etat = await this.agents.query<
         {
           nomComplet: string;
           dateNaissance: string | null;
@@ -3272,12 +3329,31 @@ export class RecensementService {
         }[]
       >(
         `SELECT "nomComplet", to_char("dateNaissance", 'YYYY-MM-DD') AS "dateNaissance", "numeroFiche"
-           FROM agent_recense WHERE statut IN ('FONCTIONNAIRE', 'CONTRACTUEL') AND "volontaireId" IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE'`,
-      ))
-        etat.ajouter(x.nomComplet, x.dateNaissance, x.numeroFiche);
-      for (const l of enPoste)
-        if (etat.probables(l.nomComplet, l.dateNaissance).length)
-          ajouter('VOLONTAIRE_AGENT_ETAT', l.id);
+           FROM agent_recense WHERE statut IN ('FONCTIONNAIRE', 'CONTRACTUEL') AND "volontaireId" IS NULL AND coalesce(contentieux->>'etat', 'CONFIRME') <> 'REJETE'
+          ORDER BY id`,
+      );
+      // Calcul long (6 s), gardé tant que les noms et les dates comparés sont les mêmes (23/12/2026)
+      const aussiAgents = await dejaCalcule(
+        VOLONTAIRES_ETAT,
+        await empreinteDe([
+          ...enPoste.map((l) => [l.id, l.nomComplet, l.dateNaissance]),
+          'agents de l’État',
+          ...etat.map((x) => [x.nomComplet, x.dateNaissance]),
+        ]),
+        async () => {
+          const index = new IndexNoms<string>();
+          for (const x of etat)
+            index.ajouter(x.nomComplet, x.dateNaissance, x.numeroFiche);
+          const trouves: number[] = [];
+          for (const l of enPoste) {
+            await souffler();
+            if (index.aProbable(l.nomComplet, l.dateNaissance))
+              trouves.push(l.id);
+          }
+          return trouves;
+        },
+      );
+      for (const id of aussiAgents) ajouter('VOLONTAIRE_AGENT_ETAT', id);
     }
     const aujourdhui = jourIso();
     // Échelles de la grille : durée d'un échelon et dernier échelon (Administration › Référentiels)
@@ -3298,6 +3374,7 @@ export class RecensementService {
         .map((x) => [x.code, Number(x.age)]),
     );
     for (const l of lignes) {
+      await souffler();
       if (l.dateNaissance) {
         const age = ageRevolu(l.dateNaissance, aujourdhui);
         if (age < c.ageMinimum) ajouter('AGE_MINIMUM', l.id);

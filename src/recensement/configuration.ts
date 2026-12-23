@@ -214,7 +214,7 @@ const CLE = 'RECENSEMENT_CONFIG';
  * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…) ;
  * 6 : la photo d'identité devient facultative (12/12/2026) ; 7 : le nom du conjoint (15/12/2026).
  */
-const REVISION = 12;
+const REVISION = 13;
 /** Révision 8 (18/12/2026) : « Fonction / profession » devient « Profession (métier) ». */
 /** L'acte de divorce (19/12/2026) : facultatif, proposé dès qu'on choisit « Divorcé(e) ». */
 const pieceActeDivorce = () =>
@@ -374,7 +374,18 @@ const COLONNES_ENFANTS = [
     o('OUI', 'Oui', 'O', 'A CHARGE', 'VRAI'),
     o('NON', 'Non', 'N', 'PAS A CHARGE', 'FAUX'),
   ]),
+  // Demandés sur le terrain (23/12/2026). À la fin : les fichiers Excel et les téléphones pas encore
+  // à jour envoient les cases dans l'ordre, une case ajoutée au milieu décalerait les suivantes.
+  col('SEXE', 'Sexe', 'LISTE', [
+    o('M', 'Masculin', 'HOMME', 'MASCULIN', 'GARCON'),
+    o('F', 'Féminin', 'FEMME', 'FEMININ', 'FILLE'),
+  ]),
+  col('LIEU_NAISSANCE', 'Lieu de naissance'),
 ];
+const ANCIEN_EXEMPLE_ENFANTS =
+  'MOUKOKO Grâce | 04/06/2015 | MOUKOKO Jean Pierre | NGOMA Alice ; MOUKOKO Paul | 21/01/2019 | MOUKOKO Jean Pierre | NGOMA Alice';
+const EXEMPLE_ENFANTS =
+  'MOUKOKO Grâce | 04/06/2015 | MOUKOKO Jean Pierre | NGOMA Alice | Oui | Féminin | Dolisie ; MOUKOKO Paul | 21/01/2019 | MOUKOKO Jean Pierre | NGOMA Alice | Oui | Masculin | Nkayi';
 
 const COLONNES_DIPLOMES = [
   col('DIPLOME', 'Diplôme', 'LISTE', DIPLOMES),
@@ -496,8 +507,7 @@ function champsDefaut(): ChampFiche[] {
       entetes: ['NOMS ET PRENOMS DES ENFANTS', 'ENFANTS'],
       colonnes: COLONNES_ENFANTS,
       aide: 'Pour chaque enfant : son père et sa mère (ils peuvent changer d’un enfant à l’autre). Son acte de naissance se dépose sur sa ligne (bouton « Déposer l’acte »), sans bloquer la fiche. Dans Excel : les enfants séparés par « ; », les cases par « | ».',
-      exemple:
-        'MOUKOKO Grâce | 04/06/2015 | MOUKOKO Jean Pierre | NGOMA Alice ; MOUKOKO Paul | 21/01/2019 | MOUKOKO Jean Pierre | NGOMA Alice',
+      exemple: EXEMPLE_ENFANTS,
     }),
     // Contacts
     c('CONTACTS', 'TELEPHONE_1', 'Téléphone 1', 'TELEPHONE', [], {
@@ -1086,6 +1096,28 @@ export function mettreAJour(
           ),
         }
       : c0;
+  // Révision 13 (23/12/2026) : les cases ajoutées à la liste des enfants (à charge, sexe, lieu de
+  // naissance), dans l'ordre où elles arrivent du téléphone et d'Excel ; celles du DG viennent après
+  if (depuis < 13)
+    c.champs = (c.champs ?? []).map((x) =>
+      x.code === 'ENFANTS' && x.type === 'TABLEAU'
+        ? {
+            ...x,
+            colonnes: [
+              ...COLONNES_ENFANTS.map(
+                (d) => x.colonnes?.find((y) => y.code === d.code) ?? d,
+              ),
+              ...(x.colonnes ?? []).filter(
+                (y) => !COLONNES_ENFANTS.some((d) => d.code === y.code),
+              ),
+            ],
+            exemple:
+              x.exemple === ANCIEN_EXEMPLE_ENFANTS
+                ? EXEMPLE_ENFANTS
+                : x.exemple,
+          }
+        : x,
+    );
   const defaut = configDefaut();
   // Révisions 3 et 4 : chaque rubrique reçoit les en-têtes reconnus par défaut et les autres
   // écritures de ses valeurs (« PRESOLAIRE »…) ; ceux du DG sont gardés

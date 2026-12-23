@@ -1,4 +1,5 @@
 import { motsDuNom, ressemblance } from '../common/ressemblance';
+import { souffle } from '../common/souffle';
 
 /** Ce qu'il faut d'une fiche pour la comparer aux autres. */
 export interface FicheComparee {
@@ -36,15 +37,17 @@ function memesMots(ma: string[], mb: string[]) {
  *   (01/12/2026 : « SAMBA Hervé » et « KAMBA Hervé », sans date, dans deux départements, sont
  *   presque toujours deux personnes ; 87 paires de ce genre encombraient la liste).
  *
- * Rapide (01/12/2026) : le serveur ne répond à personne pendant ce calcul (7 s pour 32 000 fiches).
+ * Rapide (01/12/2026 : 7 s pour 32 000 fiches), et le serveur répond aux autres pendant ce calcul
+ * (23/12/2026).
  * On ne compare que les fiches qui PEUVENT former une paire :
  * - deux dates connues : la même date, et un mot (de 4 lettres ou plus) en commun ;
  * - une date manque : tous les mots du nom le plus court sont dans l'autre, donc aussi son mot le
  *   plus rare ; on ne cherche que par ce mot-là, jamais par un nom que portent des milliers d'agents.
  */
-export function pairesMemePersonne<T extends FicheComparee>(
+export async function pairesMemePersonne<T extends FicheComparee>(
   lignes: T[],
-): [T, T][] {
+): Promise<[T, T][]> {
+  const souffler = souffle();
   type Entree = { l: T; mots: string[]; cles: string[]; rang: number };
   const entrees: Entree[] = lignes.map((l, rang) => {
     const mots = motsDuNom(l.nomComplet);
@@ -69,6 +72,7 @@ export function pairesMemePersonne<T extends FicheComparee>(
 
   const paires: [T, T][] = [];
   for (const e of entrees) {
+    await souffler();
     if (!e.cles.length) continue;
     const { l, mots, cles } = e;
     const rare = plusRare(cles);

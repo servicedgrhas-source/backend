@@ -102,6 +102,74 @@ describe('Fiche de renseignements', () => {
       },
     ]);
   });
+  it('un enfant a aussi son sexe et son lieu de naissance (23/12/2026)', () => {
+    const lu = lireValeur(
+      champ('ENFANTS'),
+      'EXEMPLE Grâce | 2015-06-04 |  |  | OUI | F | Dolisie ; EXEMPLE Paul | 21/01/2019 | A | B | non | Masculin | Nkayi ; EXEMPLE Ancien |  |  |  | OUI',
+    );
+    expect(lu.valeur).toEqual([
+      {
+        NOM: 'EXEMPLE Grâce',
+        NAISSANCE: '2015-06-04',
+        A_CHARGE: 'OUI',
+        SEXE: 'F',
+        LIEU_NAISSANCE: 'Dolisie',
+      },
+      {
+        NOM: 'EXEMPLE Paul',
+        NAISSANCE: '2019-01-21',
+        PERE: 'A',
+        MERE: 'B',
+        A_CHARGE: 'NON',
+        SEXE: 'M',
+        LIEU_NAISSANCE: 'Nkayi',
+      },
+      { NOM: 'EXEMPLE Ancien', A_CHARGE: 'OUI' },
+    ]);
+  });
+  it('une configuration enregistrée avant reçoit les cases des enfants, dans l’ordre, et garde celles du DG', () => {
+    const c = configDefaut();
+    const avec = (colonnes: string[], plus: object[] = []) => ({
+      ...c,
+      champs: c.champs.map((x) =>
+        x.code === 'ENFANTS'
+          ? {
+              ...x,
+              colonnes: [
+                ...colonnes.map((k) => x.colonnes.find((y) => y.code === k)!),
+                ...(plus as typeof x.colonnes),
+              ],
+            }
+          : x,
+      ),
+    });
+    const codes = (m: ReturnType<typeof configDefaut>) =>
+      m.champs.find((x) => x.code === 'ENFANTS')!.colonnes.map((x) => x.code);
+    const ordre = [
+      'NOM',
+      'NAISSANCE',
+      'PERE',
+      'MERE',
+      'A_CHARGE',
+      'SEXE',
+      'LIEU_NAISSANCE',
+    ];
+    expect(codes(c)).toEqual(ordre);
+    const quatre = avec(['NOM', 'NAISSANCE', 'PERE', 'MERE']);
+    expect(codes(mettreAJour(quatre, 12))).toEqual(ordre);
+    const ecole = {
+      code: 'ECOLE',
+      libelle: 'École',
+      type: 'TEXTE',
+      options: [],
+    };
+    expect(codes(mettreAJour(avec(ordre.slice(0, 5), [ecole]), 12))).toEqual([
+      ...ordre,
+      'ECOLE',
+    ]);
+    // Une case retirée ensuite par le DG ne revient pas
+    expect(codes(mettreAJour(quatre, 13))).toHaveLength(4);
+  });
   it('grade et échelon successifs : un ancien fichier « date | texte | nature » se lit encore', () => {
     const lu = lireValeur(
       champ('PROMOTIONS'),
@@ -185,7 +253,7 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
     );
     expect(promo.obligatoirePour).toEqual([]);
     expect(m.ageRetraite).toBeNull();
-    expect(m.revision).toBe(12);
+    expect(m.revision).toBe(13);
     // Révision 12 (20/12/2026) : un scan facultatif devant chaque autre diplôme, une seule fois
     expect(
       m.pieces

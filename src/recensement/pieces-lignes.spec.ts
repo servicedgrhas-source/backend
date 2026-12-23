@@ -32,6 +32,25 @@ describe('pièces d’une ligne de tableau', () => {
     expect(suite([un], [un, un])).toEqual([1]);
     expect(suite([un, deux], [])).toEqual([null, null]);
   });
+  it('frères et sœurs : ce qu’ils ont en commun ne fait pas passer l’acte de l’un à l’autre', () => {
+    const f = (NOM: string, NAISSANCE: string) => ({
+      NOM,
+      NAISSANCE,
+      PERE: 'P',
+      MERE: 'M',
+      A_CHARGE: 'OUI',
+      SEXE: 'F',
+      LIEU_NAISSANCE: 'Dolisie',
+    });
+    const [x, y, z] = [
+      f('A', '2010-01-01'),
+      f('B', '2012-02-02'),
+      f('C', '2015-03-03'),
+    ];
+    expect(suite([x, y], [y, z])).toEqual([null, 1]);
+    // le sexe et le lieu ajoutés à une fiche d'avant : l'acte reste devant l'enfant
+    expect(suite([e('A'), y], [{ ...e('A'), SEXE: 'F' }, y])).toEqual([1, 2]);
+  });
   it('le téléphone a vu retirer puis ajouter : l’ancienne pièce ne passe pas à la nouvelle ligne', () => {
     const dit = (
       a: Record<string, unknown>[],

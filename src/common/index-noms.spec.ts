@@ -17,6 +17,18 @@ describe('Index de noms', () => {
   it('deux dates connues et différentes : jamais « très probablement » la même personne', () => {
     expect(index.probables('MOUKOKO Jean Pierre', '1990-02-02')).toEqual(['c']);
   });
+  it('aProbable : la même réponse, sans chercher toutes les personnes', () => {
+    for (const [nom, date] of [
+      ['MOUKOKO Jean Pierre', '1980-05-12'],
+      ['MOUKOKO Jean Pierre', '1990-02-02'],
+      ['Jean Pierre MOUKOKO', null],
+      ['NGOMA Alphonsine', null],
+      ['MOUKOKO', '1980-05-12'],
+    ] as [string, string | null][])
+      expect(index.aProbable(nom, date)).toBe(
+        index.probables(nom, date).length > 0,
+      );
+  });
   it('sans date : tous les noms identiques', () => {
     expect(index.probables('Jean Pierre MOUKOKO', null)).toEqual([
       'a',
