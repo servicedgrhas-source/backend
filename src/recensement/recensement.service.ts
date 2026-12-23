@@ -284,26 +284,30 @@ export class RecensementService {
   }
 
   /**
-   * Révision 6 (12/12/2026) : la photo d'identité n'est plus exigée. Les fiches gardent ce qui leur
-   * manque : on le recalcule une seule fois pour toutes, puis on le note dans les paramètres.
+   * Révision 6 (12/12/2026) : la photo d'identité n'est plus exigée ; révision 14 (23/12/2026) : le
+   * papier « Prise de service » l'est. Les fiches gardent ce qui leur manque : on le recalcule une
+   * seule fois pour toutes, puis on le note dans les paramètres.
    */
   private async reevaluerApresRevision() {
     const CLE_FAIT = 'RECENSEMENT_REEVALUE';
-    const REVISION_PIECES = 6;
+    const REVISION_PIECES = 14;
     try {
       const fait = await this.agents.query<{ valeur: string }[]>(
         `SELECT valeur FROM parametre WHERE cle = $1`,
         [CLE_FAIT],
       );
       if (Number(fait[0]?.valeur ?? 0) >= REVISION_PIECES) return;
-      // Seules les fiches à qui la photo manquait changent ; par lots, avec une pause, sans charger le serveur
+      // Seules les fiches qui changent ; par lots, avec une pause, sans charger le serveur
       const ids = (
         await this.agents.query<{ id: number }[]>(
-          `SELECT id FROM agent_recense WHERE manques->'pieces' @> '[{"code":"PHOTO"}]'::jsonb ORDER BY id`,
+          `SELECT id FROM agent_recense
+            WHERE manques->'pieces' @> '[{"code":"PHOTO"}]'::jsonb
+               OR NOT coalesce(manques->'pieces' @> '[{"code":"PRISE_SERVICE"}]'::jsonb, false)
+            ORDER BY id`,
         )
       ).map((x) => x.id);
       for (let i = 0; i < ids.length; i += 500) {
-        await this.reevaluer(ids.slice(i, i + 500));
+        await this.reevaluer(ids.slice(i, i + 500), true);
         await new Promise((r) => setTimeout(r, 150));
       }
       await this.agents.query(
@@ -3042,8 +3046,11 @@ export class RecensementService {
     };
   }
 
-  /** Recalcule ce qui manque (après une pièce, un import ou un changement de la configuration). */
-  async reevaluer(ids?: number[]) {
+  /**
+   * Recalcule ce qui manque (après une pièce, un import ou un changement de la configuration).
+   * « memeDate » : la fiche garde sa date de modification, personne ne l'a modifiée.
+   */
+  async reevaluer(ids?: number[], memeDate = false) {
     const pas = 500;
     let dernier = 0;
     for (;;) {
@@ -3057,14 +3064,27 @@ export class RecensementService {
           );
       if (!lot.length) break;
       const fournies = await this.piecesFournies(lot.map((a) => a.id));
-      for (const a of lot) {
+      for (const a of lot)
         this.appliquerEvaluation(a, fournies.get(a.id) ?? {});
-        await this.agents.update(a.id, {
-          manques: a.manques,
-          taux: a.taux,
-          complet: a.complet,
-        });
-      }
+      // Le lot en une seule écriture (23/12/2026) : une par fiche, tout le pays prenait des minutes
+      await this.agents.query(
+        `UPDATE agent_recense a
+            SET manques = x.manques, taux = x.taux, complet = x.complet
+                ${memeDate ? '' : ', "modifieLe" = now()'}
+           FROM jsonb_to_recordset($1::jsonb)
+                AS x(id int, manques jsonb, taux int, complet boolean)
+          WHERE a.id = x.id`,
+        [
+          JSON.stringify(
+            lot.map(({ id, manques, taux, complet }) => ({
+              id,
+              manques,
+              taux,
+              complet,
+            })),
+          ),
+        ],
+      );
       if (ids) {
         dernier += pas;
         if (dernier >= ids.length) break;

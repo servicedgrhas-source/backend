@@ -214,7 +214,7 @@ const CLE = 'RECENSEMENT_CONFIG';
  * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…) ;
  * 6 : la photo d'identité devient facultative (12/12/2026) ; 7 : le nom du conjoint (15/12/2026).
  */
-const REVISION = 13;
+const REVISION = 14;
 /** Révision 8 (18/12/2026) : « Fonction / profession » devient « Profession (métier) ». */
 /** L'acte de divorce (19/12/2026) : facultatif, proposé dès qu'on choisit « Divorcé(e) ». */
 const pieceActeDivorce = () =>
@@ -229,6 +229,8 @@ const pieceActeDeces = () =>
 /** Les autres diplômes (20/12/2026) : facultatifs, un scan devant chaque diplôme ajouté. */
 const pieceAutreDiplome = () =>
   pe('AUTRE_DIPLOME', 'Autre diplôme', [], { nombreSelon: 'AUTRES_DIPLOMES' });
+/** Le papier qui prouve la date de prise de service (23/12/2026) : demandé à tous, comme la date. */
+const piecePriseService = () => pe('PRISE_SERVICE', 'Prise de service', TOUS);
 const ANCIEN_LIBELLE_FONCTION = 'Fonction / profession';
 const LIBELLE_FONCTION = 'Profession (métier)';
 
@@ -941,6 +943,7 @@ export function configDefaut(): ConfigRecensement {
           nombreSelon: 'PROMOTIONS',
         },
       ),
+      piecePriseService(),
       pe('ATTESTATION_PRESENCE', 'Attestation de présence au poste', TOUS),
       pe('NOTE_AFFECTATION_ANCIENNE', 'Note d’une affectation précédente', [], {
         nombreSelon: 'AFFECTATIONS_SUCCESSIVES',
@@ -1051,14 +1054,18 @@ export function mettreAJour(
           ),
         }
       : enregistree;
-  // Révisions 9, 10 et 12 : les actes de décès et de divorce, les autres diplômes s'ajoutent aux pièces
+  // Révisions 9, 10, 12 et 14 : les actes de décès et de divorce, les autres diplômes, la prise de
+  // service s'ajoutent aux pièces
   const c0 = {
     ...c1,
     pieces: [
       ...(c1.pieces ?? []),
-      ...[pieceActeDeces(), pieceActeDivorce(), pieceAutreDiplome()].filter(
-        (n) => !(c1.pieces ?? []).some((x) => x.code === n.code),
-      ),
+      ...[
+        pieceActeDeces(),
+        pieceActeDivorce(),
+        pieceAutreDiplome(),
+        piecePriseService(),
+      ].filter((n) => !(c1.pieces ?? []).some((x) => x.code === n.code)),
     ],
     // Révision 11 (19/12/2026) : un instituteur qui travaille dans un bureau n'est pas une anomalie
     regles: (c1.regles ?? []).map((r) =>

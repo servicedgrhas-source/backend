@@ -253,7 +253,21 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
     );
     expect(promo.obligatoirePour).toEqual([]);
     expect(m.ageRetraite).toBeNull();
-    expect(m.revision).toBe(13);
+    expect(m.revision).toBe(14);
+    // Révision 14 (23/12/2026) : le papier « Prise de service », demandé à tous comme sa date, une seule fois
+    const prise = m.pieces.filter((x) => x.code === 'PRISE_SERVICE');
+    expect(prise.map((x) => [x.libelle, x.exigeePour])).toEqual([
+      [
+        'Prise de service',
+        m.champs.find((x) => x.code === 'DATE_PRISE_SERVICE')!.obligatoirePour,
+      ],
+    ]);
+    const sansPrise = m.pieces.filter((x) => x.code !== 'PRISE_SERVICE');
+    expect(
+      mettreAJour({ ...m, revision: 13, pieces: sansPrise }, 13).pieces.map(
+        (x) => x.code,
+      ),
+    ).toEqual([...sansPrise.map((x) => x.code), 'PRISE_SERVICE']);
     // Révision 12 (20/12/2026) : un scan facultatif devant chaque autre diplôme, une seule fois
     expect(
       m.pieces
