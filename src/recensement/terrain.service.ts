@@ -1439,20 +1439,30 @@ export class TerrainService implements OnApplicationBootstrap {
   }
 
   /**
-   * Renommer ou supprimer un bâtiment, une salle ou une classe déjà enregistré (18/12/2026). Un
-   * renvoi après une coupure ne fait pas d'erreur : ce qui est déjà supprimé l'est.
+   * Renommer ou supprimer un bâtiment, une salle ou une classe déjà enregistré (18/12/2026) ; pour
+   * une classe, aussi son nombre d'élèves et de filles (26/12/2026). Un renvoi après une coupure ne
+   * fait pas d'erreur : ce qui est déjà supprimé l'est.
    */
   async changerInfrastructure(
     u: UtilisateurConnecte,
     ecoleId: number,
     quoi: 'batiment' | 'salle' | 'classe',
     id: number,
-    d: { nom?: unknown; supprimer?: unknown },
+    d: {
+      nom?: unknown;
+      supprimer?: unknown;
+      effectif?: unknown;
+      effectifFilles?: unknown;
+    },
   ) {
     if (d.supprimer === true)
       return this.ecoles.supprimer(u, ecoleId, quoi, id);
-    const nom = typeof d.nom === 'string' ? d.nom.trim() : '';
-    if (!nom) throw new BadRequestException('Écrivez le nouveau nom.');
+    const effectifs =
+      quoi === 'classe' &&
+      (d.effectif !== undefined || d.effectifFilles !== undefined);
+    const nouveau = typeof d.nom === 'string' ? d.nom.trim() : '';
+    if (!nouveau && !effectifs)
+      throw new BadRequestException('Écrivez le nouveau nom.');
     // (les tables portent le même nom : batiment, salle, classe)
     const [ligne] = await this.ds.query<Record<string, unknown>[]>(
       `SELECT * FROM "${quoi}" WHERE id = $1 AND "structureId" = $2`,
@@ -1460,7 +1470,8 @@ export class TerrainService implements OnApplicationBootstrap {
     );
     if (!ligne)
       throw new NotFoundException('Il n’existe plus : rechargez la structure.');
-    // (tout le reste comme il était, seulement le nom change)
+    const nom = nouveau || (ligne.nom as string);
+    // (tout le reste comme il était : seulement le nom, ou les élèves de la classe)
     const enregistrer = {
       batiment: () =>
         this.ecoles.enregistrerBatiment(u, ecoleId, id, { ...ligne, nom }),
@@ -1471,6 +1482,10 @@ export class TerrainService implements OnApplicationBootstrap {
           ...ligne,
           nom,
           anneeScolaire: ligne.anneeScolaire,
+          ...(d.effectif !== undefined ? { effectif: d.effectif } : {}),
+          ...(d.effectifFilles !== undefined
+            ? { effectifFilles: d.effectifFilles }
+            : {}),
         }),
     }[quoi];
     const r = await enregistrer();

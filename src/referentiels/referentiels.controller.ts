@@ -14,6 +14,7 @@ import {
   IsArray,
   IsBoolean,
   IsInt,
+  IsNumber,
   IsObject,
   IsOptional,
   IsString,
@@ -43,9 +44,17 @@ class ValeurDto {
 class QuotaHoraireDto {
   @IsString() @MaxLength(80) cycle: string;
   @IsString() @MaxLength(60) niveau: string;
+  /** Alphabétisation, rescolarisation : le texte donne les heures de tout le niveau (26/12/2026). */
+  @IsOptional() @IsNumber() masseHoraire?: number | null;
+  @IsOptional() @IsString() @MaxLength(120) horaire?: string | null;
   @IsArray()
   @ArrayMaxSize(200)
-  lignes: { matiere: string; heures?: number | null; coefficient?: number | null }[];
+  lignes: {
+    matiere: string;
+    enseignee?: boolean;
+    heures?: number | null;
+    coefficient?: number | null;
+  }[];
 }
 
 /** Référentiels : listes de choix (avec recherche) et leur gestion dans l'Administration. */
@@ -122,13 +131,19 @@ export class ReferentielsController {
   /** Quota horaire d'un cycle : ses niveaux et, pour le niveau choisi, chaque matière. */
   @Roles(...ROLES_TRAITEMENT, 'DDEPPSA')
   @Get('quota-horaire')
-  quotaHoraire(@Query('cycle') cycle: string, @Query('niveau') niveau?: string) {
+  quotaHoraire(
+    @Query('cycle') cycle: string,
+    @Query('niveau') niveau?: string,
+  ) {
     return this.service.quotaHoraire(String(cycle ?? ''), niveau || undefined);
   }
 
   @Roles('DG')
   @Put('quota-horaire')
-  enregistrerQuotaHoraire(@Utilisateur() u: UtilisateurConnecte, @Body() dto: QuotaHoraireDto) {
+  enregistrerQuotaHoraire(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Body() dto: QuotaHoraireDto,
+  ) {
     return this.service.enregistrerQuotaHoraire(u, dto);
   }
 

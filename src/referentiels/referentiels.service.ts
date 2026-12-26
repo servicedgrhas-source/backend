@@ -14,6 +14,7 @@ import { TYPES_STRUCTURE } from '../circuit/catalogue';
 import { codeDepartement } from '../common/referentiels';
 import { cleCompacte, normaliser, TYPES_DIRECTIONS } from '../common/texte';
 import { ecarts, JournalService } from '../core/core.service';
+import { refusLimites } from '../etablissements/eleves-classe';
 import { RecensementService } from '../recensement/recensement.service';
 import { Departement, Referentiel, Structure } from '../entities';
 
@@ -37,7 +38,7 @@ export const TYPES_REFERENTIEL: Record<
   VILLE: { libelle: 'Villes', aide: 'Villes principales, par département.' },
   CYCLE: {
     libelle: 'Cycles',
-    aide: 'Préscolaire, primaire, collège, lycée, alphabétisation…',
+    aide: 'Préscolaire, primaire, collège, lycée, alphabétisation… Chaque cycle porte aussi son nombre d’élèves au plus par classe.',
   },
   NIVEAU: {
     libelle: 'Niveaux',
@@ -59,7 +60,7 @@ export const TYPES_REFERENTIEL: Record<
   },
   PROGRAMME: {
     libelle: 'Quotas horaires',
-    aide: 'Pour chaque niveau et chaque matière : les heures par semaine et le coefficient. Au collège et au lycée, elles servent au calcul de la masse horaire, du déficit d’enseignants et des emplois du temps.',
+    aide: 'Pour chaque niveau et chaque matière : les heures par semaine et le coefficient (en alphabétisation et en rescolarisation : la masse horaire du niveau et ses disciplines). Au collège et au lycée, ces heures servent au calcul du déficit d’enseignants et des emplois du temps.',
     parent: 'CYCLE',
   },
   POSTE: {
@@ -480,7 +481,11 @@ export class ReferentielsService implements OnApplicationBootstrap {
     // Les grades officiels (table des grades) d'abord, puis ceux écrits sur au moins 3 fiches
     if (liste === 'GRADE_OFFICIEL') {
       const officiels = await this.refs.query<
-        { libelle: string; abreviation: string | null; categorie: string | null }[]
+        {
+          libelle: string;
+          abreviation: string | null;
+          categorie: string | null;
+        }[]
       >(
         `SELECT libelle, abreviation, categorie FROM grade ORDER BY categorie, libelle`,
       );
@@ -736,6 +741,10 @@ export class ReferentielsService implements OnApplicationBootstrap {
       ordre: Number.isFinite(dto.ordre) ? Number(dto.ordre) : 0,
     };
     if (valeurs.type === 'NIVEAU') await this.verifierNiveau(id, valeurs);
+    if (valeurs.type === 'CYCLE') {
+      const refus = refusLimites(valeurs.donnees);
+      if (refus) throw new BadRequestException(refus);
+    }
     let r: Referentiel;
     let avant: Record<string, unknown> | null = null;
     if (id) {
@@ -775,6 +784,8 @@ export class ReferentielsService implements OnApplicationBootstrap {
                   actif: 'en service',
                   ordre: 'ordre',
                   ...Object.fromEntries(clesDonnees.map((k) => [k, k])),
+                  elevesMax: 'élèves au plus par classe',
+                  elevesPeu: 'peu d’élèves : moins de',
                 },
               ),
             }
@@ -1472,6 +1483,16 @@ export class ReferentielsService implements OnApplicationBootstrap {
             if (l.actif) retirees++;
           }
         }
+        // La masse horaire du niveau suit aussi, quand le remplaçant n'en a pas
+        if (cible && r.donnees?.masseHoraire && !cible.donnees?.masseHoraire)
+          await m.save(Referentiel, {
+            ...cible,
+            donnees: {
+              ...cible.donnees,
+              masseHoraire: r.donnees.masseHoraire,
+              horaire: r.donnees.horaire ?? null,
+            },
+          });
         return {
           remplacePar: cible?.libelle ?? null,
           classes,
@@ -1487,7 +1508,7 @@ export class ReferentielsService implements OnApplicationBootstrap {
       );
       if (lignes)
         throw desactiver(
-          `elle a des heures à ${lignes} niveau(x) du quota horaire (videz-les d’abord)`,
+          `elle est enseignée à ${lignes} niveau(x) dans les quotas horaires (retirez-la d’abord de ces niveaux)`,
         );
     }
     await this.refs.delete(r.id);
@@ -1521,6 +1542,10 @@ export class ReferentielsService implements OnApplicationBootstrap {
    * Le quota horaire d'un cycle, en tableau (09/12/2026) : ses niveaux (avec le nombre de matières
    * et le total d'heures déjà saisis) et, pour le niveau choisi, chaque matière du cycle avec ses
    * heures par semaine et son coefficient. Une ligne de quota horaire = un niveau × une matière.
+   *
+   * Alphabétisation et rescolarisation (26/12/2026) : le texte officiel donne une masse horaire pour
+   * tout le niveau et la liste de ses disciplines, sans heures par discipline. La masse est gardée sur
+   * le niveau (« masseHoraire », « horaire »), une discipline sans heures est « enseignée ».
    */
   async quotaHoraire(cycle: string, niveau?: string) {
     const [niveaux, matieres, lignes] = await Promise.all([
@@ -1540,18 +1565,23 @@ export class ReferentielsService implements OnApplicationBootstrap {
       r.donnees as {
         niveau?: string;
         matiere?: string;
-        heures?: number;
-        coefficient?: number;
+        heures?: number | null;
+        coefficient?: number | null;
       };
+    const parCode = new Map(matieres.map((m) => [m.code, m]));
     return {
       cycle,
       niveau: niveau ?? null,
       niveaux: niveaux.map((n) => {
-        const l = lignes.filter((x) => d(x).niveau === n.code);
+        const l = lignes
+          .filter((x) => d(x).niveau === n.code)
+          .sort((a, b) => a.ordre - b.ordre);
+        const masseHoraire = Number(n.donnees?.masseHoraire) || null;
         return {
           id: n.id,
           code: n.code,
           libelle: n.libelle,
+          description: (n.donnees?.description as string | null) || null,
           annee:
             n.donnees?.annee == null || n.donnees.annee === ''
               ? null
@@ -1559,9 +1589,23 @@ export class ReferentielsService implements OnApplicationBootstrap {
           serie: (n.donnees?.serie as string | null) ?? null,
           matieres: l.length,
           heures:
+            masseHoraire ??
             Math.round(
               l.reduce((t, x) => t + (Number(d(x).heures) || 0), 0) * 100,
             ) / 100,
+          masseHoraire,
+          horaire: (n.donnees?.horaire as string | null) || null,
+          disciplines: l.map((x) => {
+            const m = parCode.get(d(x).matiere ?? '');
+            return {
+              code: d(x).matiere ?? '',
+              libelle:
+                m?.libelle ?? x.libelle.split(' · ')[1] ?? d(x).matiere ?? '',
+              // « Français (Lecture, Écriture…) » : la discipline dont elle fait partie
+              groupe: (m?.donnees?.groupe as string | null) || null,
+              heures: Number(d(x).heures) || null,
+            };
+          }),
         };
       }),
       matieres: matieres.map((m) => {
@@ -1573,7 +1617,9 @@ export class ReferentielsService implements OnApplicationBootstrap {
         return {
           code: m.code,
           libelle: m.libelle,
-          heures: l ? Number(d(l).heures) || 0 : null,
+          groupe: (m.donnees?.groupe as string | null) || null,
+          enseignee: !!l,
+          heures: l ? Number(d(l).heures) || null : null,
           coefficient: l ? Number(d(l).coefficient) || null : null,
         };
       }),
@@ -1581,17 +1627,23 @@ export class ReferentielsService implements OnApplicationBootstrap {
   }
 
   /**
-   * Enregistre d'un coup le quota horaire d'un niveau : une matière avec des heures est ajoutée ou
-   * mise à jour ; une matière laissée vide est retirée du niveau (désactivée, jamais effacée). Le
-   * niveau et les matières doivent appartenir au cycle. Une seule entrée au journal, avec le détail.
+   * Enregistre d'un coup le quota horaire d'un niveau : une matière avec des heures (ou dite
+   * « enseignée », sans heures) est ajoutée ou mise à jour ; une matière laissée vide est retirée du
+   * niveau (désactivée, jamais effacée). Le niveau et les matières doivent appartenir au cycle. Une
+   * seule entrée au journal, avec le détail.
    */
   async enregistrerQuotaHoraire(
     u: UtilisateurConnecte,
     dto: {
       cycle: string;
       niveau: string;
+      /** Heures par semaine de tout le niveau, écrites dans le texte ; absente : inchangée. */
+      masseHoraire?: number | null;
+      /** « 4 jours de cours, de 17 heures à 20 heures » ; absent : inchangé. */
+      horaire?: string | null;
       lignes: {
         matiere: string;
+        enseignee?: boolean;
         heures?: number | null;
         coefficient?: number | null;
       }[];
@@ -1621,6 +1673,11 @@ export class ReferentielsService implements OnApplicationBootstrap {
         ? null
         : n;
     };
+    const masse = nombre(dto.masseHoraire) || null;
+    if (masse !== null && (masse < 0 || masse > QUOTA_MAX_NIVEAU))
+      throw new BadRequestException(
+        `${niveau.libelle} : ${masse} h par semaine ? Un niveau a au plus ${QUOTA_MAX_NIVEAU} h par semaine.`,
+      );
     for (const l of dto.lignes) {
       const h = nombre(l.heures);
       const c = nombre(l.coefficient);
@@ -1654,15 +1711,18 @@ export class ReferentielsService implements OnApplicationBootstrap {
               coefficient: Number(ex.donnees.coefficient) || null,
             }
           : null;
-        if (!h) {
+        if (!h && l.enseignee !== true) {
           // Vide (ou 0) : la matière n'est plus enseignée à ce niveau
           if (avant) {
             await repo.update(ex!.id, { actif: false });
-            changements.push(`${mat.libelle} : retirée (${avant.heures} h)`);
+            changements.push(
+              `${mat.libelle} : retirée${avant.heures ? ` (${avant.heures} h)` : ''}`,
+            );
           }
           continue;
         }
-        if (avant && avant.heures === h && avant.coefficient === c) continue;
+        if (avant && avant.heures === (h ?? 0) && avant.coefficient === c)
+          continue;
         const libelle = `${niveau.libelle} · ${mat.libelle}`;
         const valeurs = {
           type: 'PROGRAMME',
@@ -1674,7 +1734,7 @@ export class ReferentielsService implements OnApplicationBootstrap {
             ...(ex?.donnees ?? {}),
             niveau: niveau.code,
             matiere: mat.code,
-            heures: h,
+            heures: h || null,
             coefficient: c,
           },
           actif: true,
@@ -1684,15 +1744,39 @@ export class ReferentielsService implements OnApplicationBootstrap {
           await repo.save({
             ...valeurs,
             departementId: null,
-            ordre: 0,
+            ordre: mat.ordre,
             source: 'SAISIE',
           });
+        const enClair = (x: number | null) =>
+          x ? `${x} h` : 'enseignée, sans heures fixées';
         changements.push(
           avant
-            ? `${mat.libelle} : ${avant.heures} h → ${h} h${avant.coefficient !== c ? ` (coef. ${avant.coefficient ?? '—'} → ${c ?? '—'})` : ''}`
-            : `${mat.libelle} : ${h} h${c ? ` (coef. ${c})` : ''}`,
+            ? `${mat.libelle} : ${enClair(avant.heures)} → ${enClair(h)}${avant.coefficient !== c ? ` (coef. ${avant.coefficient ?? '—'} → ${c ?? '—'})` : ''}`
+            : `${mat.libelle} : ${enClair(h)}${c ? ` (coef. ${c})` : ''}`,
         );
       }
+      // La masse horaire et les jours de cours de tout le niveau
+      const deTout: Record<string, unknown> = {};
+      const avantMasse = Number(niveau.donnees?.masseHoraire) || null;
+      if (dto.masseHoraire !== undefined && avantMasse !== masse) {
+        deTout.masseHoraire = masse;
+        changements.push(
+          `Masse horaire du niveau : ${avantMasse ? `${avantMasse} h` : '—'} → ${masse ? `${masse} h` : '—'}`,
+        );
+      }
+      const horaire = dto.horaire?.replace(/\s+/g, ' ').trim() || null;
+      const avantHoraire = (niveau.donnees?.horaire as string | null) || null;
+      if (dto.horaire !== undefined && avantHoraire !== horaire) {
+        deTout.horaire = horaire;
+        changements.push(
+          `Jours de cours : ${avantHoraire ?? '—'} → ${horaire ?? '—'}`,
+        );
+      }
+      if (Object.keys(deTout).length)
+        await repo.save({
+          ...niveau,
+          donnees: { ...niveau.donnees, ...deTout },
+        });
       const total = (
         await repo.find({
           where: { type: 'PROGRAMME', parent: cycle, actif: true },

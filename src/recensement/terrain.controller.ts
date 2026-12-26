@@ -281,7 +281,8 @@ export class TerrainController {
 
   /**
    * Un bâtiment, une salle ou une classe déjà enregistré, vu sur place (18/12/2026) : le renommer
-   * (corps { nom }) ou le supprimer (corps { supprimer: true }).
+   * (corps { nom }) ou le supprimer (corps { supprimer: true }) ; pour une classe, aussi ses élèves
+   * (corps { effectif, effectifFilles }, 26/12/2026).
    */
   @Post('ecole/:id/:quoi/:x')
   @HttpCode(200)
@@ -290,7 +291,13 @@ export class TerrainController {
     @Param('id', ParseIntPipe) id: number,
     @Param('quoi') quoi: string,
     @Param('x', ParseIntPipe) x: number,
-    @Body() corps: { nom?: unknown; supprimer?: unknown },
+    @Body()
+    corps: {
+      nom?: unknown;
+      supprimer?: unknown;
+      effectif?: unknown;
+      effectifFilles?: unknown;
+    },
   ) {
     if (quoi !== 'batiment' && quoi !== 'salle' && quoi !== 'classe')
       throw new NotFoundException('Élément inconnu');

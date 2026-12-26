@@ -13,6 +13,7 @@ import {
   nomAbrege,
   parCycleEtNom,
 } from '../common/etablissement-nom';
+import { etatEleves, limitesDuCycle } from './eleves-classe';
 import { matiereEnseignant, reconnaitreMatiere } from './matieres';
 import type { ListeExportee } from '../common/export-liste';
 import { StockageService } from '../common/stockage';
@@ -45,7 +46,12 @@ export const ETATS = {
   MAUVAIS: 'Mauvais état',
 };
 /** Cycles où un maître tient toute sa classe. */
-const POLYVALENTS = ['PRESCOLAIRE', 'PRIMAIRE', 'ALPHABETISATION'];
+const POLYVALENTS = [
+  'PRESCOLAIRE',
+  'PRIMAIRE',
+  'ALPHABETISATION',
+  'RESCOLARISATION',
+];
 const ENSEIGNANT = /ENSEIGN|INSTITUT|PROFESS|MAITRE/;
 const HORS_POSTE_POSITION = [
   'DETACHEMENT',
@@ -123,6 +129,10 @@ const entier = (v: unknown, min: number, max: number) => {
     throw new BadRequestException(`Nombre attendu entre ${min} et ${max}.`);
   return n;
 };
+
+/** Une limite d'élèves du cycle (`cy`), en nombre ; vide ou illisible : null, rien n'est compté. */
+const LIMITE_SQL = (cle: 'elevesMax' | 'elevesPeu') =>
+  `(CASE WHEN cy.donnees->>'${cle}' ~ '^[0-9]{1,3}$' THEN (cy.donnees->>'${cle}')::int END)`;
 
 /** Cycles et types de structure en clair, pour les listes exportées. */
 const LIBELLE_CYCLE_ECOLE: Record<string, string> = {
@@ -502,6 +512,8 @@ export class EtablissementsService {
       departement?: number;
       cycle?: string;
       annee?: string;
+      /** Seulement les écoles dont une classe a trop d'élèves (pléthore), ou peu d'élèves. */
+      eleves?: string;
       page?: number;
       taille?: number;
       /** Toutes les écoles d'un coup (export, impression) : pas de page. */
@@ -524,6 +536,8 @@ export class EtablissementsService {
     if ('structures' in p) ajouter('s.id = ANY($X)', p.structures);
     if (f.departement) ajouter('s."departementId" = $X', f.departement);
     if (f.cycle) ajouter('s.cycle = $X', f.cycle);
+    if (f.eleves === 'TROP') conds.push('e.trop > 0');
+    if (f.eleves === 'PEU') conds.push('e.peu > 0');
     for (const m of normaliser(f.q ?? '')
       .split(/\s+/)
       .filter(Boolean)
@@ -545,6 +559,9 @@ export class EtablissementsService {
         classes: number;
         salles: number;
         agents: number;
+        eleves: number | null;
+        trop: number;
+        peu: number;
         total: number;
       }[]
     >(
@@ -553,10 +570,19 @@ export class EtablissementsService {
                        (SELECT k.nombre FROM classes_declarees k WHERE k."structureId" = s.id AND k."anneeScolaire" = $1), 0) AS classes,
               (SELECT count(*)::int FROM salle x WHERE x."structureId" = s.id) AS salles,
               (SELECT count(*)::int FROM agent_recense a WHERE a."structureId" = s.id AND coalesce(a.contentieux->>'etat', 'CONFIRME') <> 'REJETE' AND a.retrait IS NULL) AS agents,
+              e.eleves, e.trop, e.peu,
               count(*) OVER ()::int AS total
          FROM structure s
          LEFT JOIN departement d ON d.id = s."departementId"
          LEFT JOIN structure i ON i.id = s."parentId"
+         LEFT JOIN referentiel cy ON cy.type = 'CYCLE' AND cy.code = s.cycle
+         -- Élèves des classes de l'année, et combien de classes en ont trop ou peu (limites du cycle)
+         LEFT JOIN LATERAL (
+           SELECT sum(c.effectif)::int AS eleves,
+                  count(*) FILTER (WHERE c.effectif > ${LIMITE_SQL('elevesMax')})::int AS trop,
+                  count(*) FILTER (WHERE c.effectif < ${LIMITE_SQL('elevesPeu')})::int AS peu
+             FROM classe c WHERE c."structureId" = s.id AND c."anneeScolaire" = $1
+         ) e ON true
         WHERE ${conds.join(' AND ')}
         ORDER BY CASE s.cycle WHEN 'PRESCOLAIRE' THEN 1 WHEN 'PRIMAIRE' THEN 2 WHEN 'COLLEGE' THEN 3 WHEN 'LYCEE' THEN 4 ELSE 9 END,
                  -- le nom sans l'abréviation du cycle : le même ordre d'une page à l'autre
@@ -585,6 +611,9 @@ export class EtablissementsService {
           classes: l.classes,
           salles: l.salles,
           agents: l.agents,
+          eleves: l.eleves,
+          trop: l.trop,
+          peu: l.peu,
         }))
         .sort(parCycleEtNom),
     };
@@ -608,15 +637,25 @@ export class EtablissementsService {
    */
   async exportEcoles(
     u: UtilisateurConnecte,
-    f: { q?: string; departement?: number; cycle?: string; annee?: string },
+    f: {
+      q?: string;
+      departement?: number;
+      cycle?: string;
+      annee?: string;
+      eleves?: string;
+    },
   ) {
     const r = await this.liste(u, { ...f, tout: true });
     const dep = await this.nomDepartement(f.departement);
     const filtres = [
       dep && `Département : ${dep}`,
       f.cycle && `Cycle : ${LIBELLE_CYCLE_ECOLE[f.cycle] ?? f.cycle}`,
+      f.eleves === 'TROP' && 'Classes avec trop d’élèves (pléthore)',
+      f.eleves === 'PEU' && 'Classes avec peu d’élèves',
       f.q?.trim() && `Recherche : « ${f.q.trim()} »`,
     ].filter(Boolean);
+    // Filtre « trop / peu d'élèves » : la feuille donne les élèves et le nombre de classes concernées
+    const parEleves = f.eleves === 'TROP' || f.eleves === 'PEU';
     const liste: ListeExportee = {
       titre: 'LISTE DES ÉCOLES',
       sousTitre: `Année scolaire ${r.annee} · ${r.total.toLocaleString('fr-FR')} école(s)${filtres.length ? ` · ${filtres.join(' · ')}` : ''}`,
@@ -630,12 +669,22 @@ export class EtablissementsService {
         'Localité',
         'Département',
         'Classes',
+        ...(parEleves
+          ? [
+              'Élèves',
+              f.eleves === 'TROP' ? 'Classes en pléthore' : 'Avec peu d’élèves',
+            ]
+          : []),
         'Salles',
         'Agents rattachés',
       ],
       // Le code de l'école dans le référentiel (« PRI-LEP »), demandé le 18/11/2026
-      largeurs: [6, 12, 38, 13, 17, 20, 17, 8, 8, 11],
-      nombres: [0, 7, 8, 9],
+      largeurs: [
+        ...[6, 12, 38, 13, 17, 20, 17, 8],
+        ...(parEleves ? [8, 11] : []),
+        ...[8, 11],
+      ],
+      nombres: [0, 7, 8, 9, ...(parEleves ? [10, 11] : [])],
       lignes: r.lignes.map((l, i) => [
         i + 1,
         l.code ?? '',
@@ -645,6 +694,9 @@ export class EtablissementsService {
         l.localite ?? '',
         l.departement ?? '',
         l.classes,
+        ...(parEleves
+          ? [l.eleves ?? '', f.eleves === 'TROP' ? l.trop : l.peu]
+          : []),
         l.salles,
         l.agents,
       ]),
@@ -937,6 +989,13 @@ export class EtablissementsService {
             )
           : [],
       ]);
+    const limites = limitesDuCycle(
+      (
+        await this.refs.findOne({
+          where: { type: 'CYCLE', code: s.cycle ?? '' },
+        })
+      )?.donnees,
+    );
     const r = responsable[0];
     const ligneResponsable = r ? this.ligneGrade(r, r.observation) : null;
     const matieresCycle = ['COLLEGE', 'LYCEE'].includes(s.cycle ?? '')
@@ -971,7 +1030,12 @@ export class EtablissementsService {
       annee,
       batiments,
       salles,
-      classes,
+      // Élèves par classe : les limites du cycle, et ce qu'elles disent de chaque classe (26/12/2026)
+      limitesEleves: limites,
+      classes: classes.map((c) => ({
+        ...c,
+        eleves: etatEleves(c.effectif, limites),
+      })),
       agents: (agents.get(id) ?? []).map((a) => ({
         ...a,
         // Matière reconnue (collège, lycée) : celle qui compte pour les besoins et l'emploi du temps

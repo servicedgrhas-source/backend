@@ -109,6 +109,7 @@ export class EtablissementsController {
       departement: nombre(q.departement),
       cycle: q.cycle || undefined,
       annee: q.annee,
+      eleves: q.eleves,
       page: nombre(q.page),
       taille: nombre(q.taille),
     });
@@ -144,6 +145,7 @@ export class EtablissementsController {
         departement: nombre(q.departement),
         cycle: q.cycle || undefined,
         annee: q.annee,
+        eleves: q.eleves,
       }),
     );
   }
