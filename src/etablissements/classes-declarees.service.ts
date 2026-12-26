@@ -4,11 +4,18 @@ import { In, Repository } from 'typeorm';
 import type { UtilisateurConnecte } from '../auth/auth';
 import { prefixerInspection } from '../circuit/catalogue';
 import { lireClasseur } from '../common/excel';
-import { codeDepartement } from '../common/referentiels';
+import { codeDepartement, departementsVoisins } from '../common/referentiels';
 import { enTexte, normaliser } from '../common/texte';
 import { JournalService } from '../core/core.service';
 import { Departement, Structure } from '../entities';
 import { cleEcole, cleInspection } from '../nominations/placement';
+import {
+  type District,
+  Districts,
+  lieuDe,
+  nomCompare,
+  ressemblanceRapide,
+} from './doublons-ecoles';
 import { EtablissementsService } from './etablissements.service';
 import { nomOfficiel, ressemblanceEcoles } from './repertoire-ecoles.service';
 
@@ -145,6 +152,12 @@ export class ClassesDeclareesService {
       );
     const deps = await this.deps.find();
     const depParCode = new Map(deps.map((d) => [d.code, d]));
+    const districts = new Districts(
+      await this.deps.query<District[]>(
+        `SELECT libelle AS nom, parent AS departement FROM referentiel
+          WHERE type = 'LOCALITE' AND actif AND parent IS NOT NULL ORDER BY id`,
+      ),
+    );
     const tout = await this.structures.find({
       where: { type: In(['ETABLISSEMENT', 'INSPECTION']), actif: true },
       select: [
@@ -155,6 +168,7 @@ export class ClassesDeclareesService {
         'parentId',
         'departementId',
         'cycle',
+        'localite',
         'anciensNoms',
       ],
     });
@@ -166,7 +180,9 @@ export class ClassesDeclareesService {
       [s.nom, s.sigle, ...(s.anciensNoms ?? [])].filter(
         (x): x is string => !!x,
       );
-    const clesEcole = new Map(ecoles.map((s) => [s.id, noms(s).map(cleEcole)]));
+    const clesEcole = new Map(
+      ecoles.map((s) => [s.id, noms(s).map((n) => nomCompare(cleEcole(n)))]),
+    );
     const clesInsp = new Map(
       [...insp.values()].map((s) => [s.id, noms(s).map(cleInspection)]),
     );
@@ -252,7 +268,15 @@ export class ClassesDeclareesService {
       | 'inspectionProposeeId'
       | 'nouvelleInspection'
       | 'doublonFichier'
-    > & { depId: number | null; district: string; zoneTexte: string })[] = [];
+    > & {
+      depId: number | null;
+      /** Son district, s'il est écrit et reconnu. */
+      lieu: District | null;
+      /** Où chercher l'école : son département, celui du fichier, puis leurs voisins de 2024. */
+      ou: { depId: number; seuil: number; malus: number }[];
+      district: string;
+      zoneTexte: string;
+    })[] = [];
     let ignorees = 0;
     for (const f of feuilles) {
       const cycle = cycleFeuille(f.nom);
@@ -273,7 +297,41 @@ export class ClassesDeclareesService {
           continue;
         }
         const code = codeDepartement(depTexte);
-        const dep = code ? depParCode.get(code) : undefined;
+        const circonscription =
+          val('CIRCONSCRIPTIONSCOLAIRE') || val('CIRCONSCRIPTION') || null;
+        const district = colonne('DISTRICT');
+        // Le fichier suit l'ancien découpage (« Plateaux, district de Gamboma ») : sans cela, l'école
+        // de la Nkéni-Alima passait pour absente et était créée une deuxième fois (26/12/2026)
+        const ecrit = lieuDe(
+          {
+            nom,
+            cycle,
+            localite: localiteFichier(district).nom,
+            inspection: circonscription,
+          },
+          districts,
+        )?.district;
+        const voisins = code ? departementsVoisins(code) : [];
+        const lieu =
+          ecrit && [code, ...voisins].includes(ecrit.departement)
+            ? ecrit
+            : null;
+        const dep = depParCode.get(lieu?.departement ?? code ?? '');
+        // Kintélé seule est passée à Brazzaville : son district ou son nom le disent
+        const ou = [code, ...voisins.filter((v) => v !== 'BRAZZAVILLE')]
+          .map((c) => depParCode.get(c ?? ''))
+          .flatMap((d) =>
+            d && d !== dep
+              ? [
+                  {
+                    depId: d.id,
+                    // Ailleurs que dans le fichier, le même nom seulement
+                    seuil: d.code === code ? 0.78 : 0.95,
+                    malus: lieu ? 0.12 : 0.02,
+                  },
+                ]
+              : [],
+          );
         lignes.push({
           cle: `${f.nom}|${l._ligne}`,
           feuille: f.nom.trim(),
@@ -281,11 +339,12 @@ export class ClassesDeclareesService {
           cycle,
           departement: dep?.nom ?? depTexte,
           depId: dep?.id ?? null,
-          circonscription:
-            val('CIRCONSCRIPTIONSCOLAIRE') || val('CIRCONSCRIPTION') || null,
+          lieu,
+          ou: dep ? [{ depId: dep.id, seuil: 0.78, malus: 0 }, ...ou] : [],
+          circonscription,
           nomFichier: nom,
           nombre: Math.round(nombre),
-          district: colonne('DISTRICT'),
+          district,
           zoneTexte: colonne('ZONE'),
         });
       }
@@ -301,15 +360,20 @@ export class ClassesDeclareesService {
     }[] = [];
     lignes.forEach((x, i) => {
       if (!x.depId) return;
-      const a = cleEcole(x.nomFichier);
+      // Le nom officiel : une date abîmée par Excel (« 2023-02-05 ») redevient « 5 Février 2023 »
+      const a = nomCompare(cleEcole(nomOfficiel(x.nomFichier, x.cycle)));
       const ci = cleInspection(x.circonscription);
       for (const s of ecoles) {
-        if (s.departementId !== x.depId || s.cycle !== x.cycle) continue;
+        const ici =
+          s.cycle === x.cycle && x.ou.find((o) => o.depId === s.departementId);
+        if (!ici) continue;
         const r = Math.max(
           0,
-          ...(clesEcole.get(s.id) ?? []).map((b) => ressemblanceEcoles(a, b)),
+          ...clesEcole
+            .get(s.id)!
+            .map((b) => ressemblanceRapide(a, b, ici.seuil)),
         );
-        if (r < 0.78) continue;
+        if (r < ici.seuil) continue;
         const p = s.parentId ? insp.get(s.parentId) : undefined;
         const memeInsp =
           !!ci &&
@@ -317,27 +381,42 @@ export class ClassesDeclareesService {
           (clesInsp.get(p.id) ?? []).some(
             (b) => ressemblanceEcoles(ci, b) >= 0.88,
           );
-        cand.push({ i, s, r, memeInsp, sc: r + (memeInsp ? 0.08 : 0) });
+        // Deux écoles du même nom : celle du même district d'abord
+        const memeDistrict =
+          !!x.lieu && districts.trouver(s.localite)?.nom === x.lieu.nom;
+        cand.push({
+          ...{ i, s, r, memeInsp },
+          sc: r + (memeInsp ? 0.08 : 0) + (memeDistrict ? 0.06 : 0) - ici.malus,
+        });
       }
     });
     cand.sort((a, b) => b.sc - a.sc);
     const choix = new Map<number, (typeof cand)[number]>();
     const second = new Map<number, (typeof cand)[number]>();
-    const prises = new Set<number>();
+    const prises = new Map<number, number>();
+    /** Son école est déjà celle d'une autre ligne du fichier. */
+    const dejaPrise = new Map<number, (typeof cand)[number]>();
     for (const c of cand) {
       if (choix.has(c.i)) {
         if (!second.has(c.i)) second.set(c.i, c);
         continue;
       }
-      if (prises.has(c.s.id)) continue;
+      if (prises.has(c.s.id)) {
+        if (c.r >= 0.95 && !dejaPrise.has(c.i)) dejaPrise.set(c.i, c);
+        continue;
+      }
       choix.set(c.i, c);
-      prises.add(c.s.id);
+      prises.set(c.s.id, c.i);
     }
 
-    const absentesVues = new Set<string>();
+    const nomDep = new Map(deps.map((d) => [d.id, d.nom]));
+    const cleLigne = (x: (typeof lignes)[number]) =>
+      `${x.depId}|${x.cycle}|${cleInspection(x.circonscription)}|${cleEcole(x.nomFichier)}`;
+    const vues = new Set([...choix.keys()].map((i) => cleLigne(lignes[i])));
     const sortie: LigneClasses[] = lignes.map((x, i) => {
       const c = choix.get(i);
       const deux = second.get(i);
+      const prise = c ? undefined : dejaPrise.get(i);
       let etat: EtatClasses = 'ABSENTE';
       let pourquoi: string | null = null;
       if (!x.depId) {
@@ -345,28 +424,40 @@ export class ClassesDeclareesService {
         pourquoi = `département « ${x.departement} » non reconnu`;
       } else if (c) {
         const net = !deux || c.sc - deux.sc >= 0.05;
+        const ailleurs =
+          c.s.departementId !== x.depId
+            ? nomDep.get(c.s.departementId ?? 0)
+            : null;
         etat =
-          net && (c.r >= 0.95 || (c.r >= 0.88 && c.memeInsp))
+          net &&
+          (c.r >= 0.95 || (c.r >= 0.88 && c.memeInsp)) &&
+          !(ailleurs && x.lieu)
             ? 'SURE'
             : 'PROBABLE';
         if (etat === 'PROBABLE')
           pourquoi = !net
             ? `plusieurs écoles possibles : « ${c.s.nom} », « ${deux.s.nom} »…`
-            : `nom proche : « ${c.s.nom} »`;
+            : ailleurs && x.lieu
+              ? `« ${c.s.nom} » est rangée dans ${ailleurs}, et ${x.lieu.nom} est dans ${x.departement}`
+              : `nom proche : « ${c.s.nom} »`;
+        else if (ailleurs)
+          pourquoi = `rangée dans ${ailleurs} (nouveau découpage)`;
         else if (!c.memeInsp)
           pourquoi =
             'rangée sous une autre inspection que la circonscription du fichier';
+      } else if (prise) {
+        const autre = lignes[prises.get(prise.s.id)!];
+        pourquoi = `« ${prise.s.nom} » est déjà sur une autre ligne du fichier (${autre.circonscription ?? autre.nomFichier}) : à ajouter seulement si c’est une deuxième école`;
       } else
         pourquoi = 'aucune école de ce nom dans le département et le cycle';
-      // Une absente écrite deux fois n'est ajoutée qu'une fois
+      // Écrite deux fois sous la même circonscription : une seule école, ajoutée une fois au plus
       let doublonFichier = false;
       if (etat === 'ABSENTE') {
-        const k = `${x.depId}|${x.cycle}|${cleInspection(x.circonscription)}|${cleEcole(x.nomFichier)}`;
-        doublonFichier = absentesVues.has(k);
-        absentesVues.add(k);
+        const k = cleLigne(x);
+        doublonFichier = vues.has(k);
+        vues.add(k);
         if (doublonFichier)
-          pourquoi =
-            'écrite deux fois dans le fichier : ajoutée une seule fois';
+          pourquoi = 'écrite deux fois dans le fichier : une seule école';
       }
       const loc = localiteFichier(x.district);
       const proposee =

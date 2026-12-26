@@ -30,6 +30,8 @@ import { TerrainController } from './recensement/terrain.controller';
 import { TerrainService } from './recensement/terrain.service';
 import { NomEcoleSubscriber } from './common/nom-ecole.subscriber';
 import { InspectionEcoleSubscriber } from './common/inspection-ecole.subscriber';
+import { DoublonsEcolesController } from './etablissements/doublons-ecoles.controller';
+import { DoublonsEcolesService } from './etablissements/doublons-ecoles.service';
 import { NomsEcolesController } from './etablissements/noms-ecoles.controller';
 import { NomsEcolesService } from './etablissements/noms-ecoles.service';
 import { SansEcoleService } from './recensement/sans-ecole.service';
@@ -206,6 +208,7 @@ import {
     RecenseursController,
     CampagnesRecensementController,
     NomsEcolesController,
+    DoublonsEcolesController,
     CoreController,
     ConfigurationController,
     AffectationController,
@@ -294,6 +297,7 @@ import {
     CampagnesRecensementService,
     ConstatsTerrainService,
     NomsEcolesService,
+    DoublonsEcolesService,
     NomEcoleSubscriber,
     InspectionEcoleSubscriber,
     BottinService,

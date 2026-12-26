@@ -199,6 +199,8 @@ export const RUBRIQUES_API: Record<string, string[]> = {
   '/ecoles/noms': ['ecoles-noms'],
   // Écoles sous l'inspection d'un autre cycle (14/12/2026)
   '/ecoles/autre-inspection': ['structures/ecoles'],
+  // Écoles et inspections enregistrées deux fois, à fondre (26/12/2026)
+  '/ecoles/doublons': ['ecoles-doublons'],
   '/ecoles/besoins': ['etablissements/besoins'],
   '/enrolement/besoins': ['enrolement/besoins'],
   '/notes/affectation': ['notes', 'notes/preparer/affectation'],
@@ -276,6 +278,7 @@ const ECRITURES_CONFIGURATION = [
   'parametres',
   'configuration',
   'structures',
+  'ecoles-doublons',
   'referentiels',
   'prestations',
   'origines',

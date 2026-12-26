@@ -46,6 +46,7 @@ import {
   inspectionConvient,
   prefixeAttendu,
 } from './inspection-du-cycle';
+import { departementsVoisins } from '../common/referentiels';
 import { joursDepuis, SQL_AUJOURDHUI, sqlJourLocal } from '../common/jours';
 import {
   estLaFonctionDuChef,
@@ -1456,9 +1457,11 @@ export class CircuitService implements OnModuleInit {
   }
 
   /**
-   * Fond l'inspection `id` dans `dansId` (même département) : ses écoles, ses agents, ses comptes,
-   * ses demandes (circuit compris) et tout ce qui la désigne passent à l'autre ; son nom reste
-   * reconnu (anciens noms) ; elle disparaît. `essai` : tout est fait puis annulé, pour les chiffres.
+   * Fond l'inspection `id` dans `dansId` : ses écoles, ses agents, ses comptes, ses demandes
+   * (circuit compris) et tout ce qui la désigne passent à l'autre ; son nom reste reconnu (anciens
+   * noms) ; elle disparaît. `essai` : tout est fait puis annulé, pour les chiffres. Les deux sont du
+   * même département, ou de l'ancien et du nouveau (« IEPA Ngabé 1 » du Pool dans l'IEPA Ngabé de la
+   * Djoué-Léfini, 26/12/2026) : les écoles qui la suivent changent alors de département.
    */
   async fondreStructure(
     u: UtilisateurConnecte,
@@ -1477,10 +1480,21 @@ export class CircuitService implements OnModuleInit {
       throw new BadRequestException(
         'Seules deux inspections peuvent être fondues.',
       );
-    if (a.departementId !== b.departementId)
-      throw new BadRequestException(
-        'Les deux inspections ne sont pas du même département.',
+    const autreDepartement = a.departementId !== b.departementId;
+    if (autreDepartement) {
+      const codes = new Map(
+        (await this.deps.find()).map((d) => [d.id, d.code]),
       );
+      const [de, vers] = [a, b].map((s) => codes.get(s.departementId!) ?? '');
+      if (!departementsVoisins(de).includes(vers))
+        throw new BadRequestException(
+          'Les deux inspections ne sont pas du même département.',
+        );
+      if (a.cycle !== b.cycle)
+        throw new BadRequestException(
+          `${a.sigle} et ${b.sigle} n’ont pas le même cycle : choisissez l’inspection du même cycle.`,
+        );
+    }
     const LIBELLES: Record<string, string> = {
       agent_recense: 'fiches du personnel',
       structure: 'écoles et structures rattachées',
@@ -1513,6 +1527,12 @@ export class CircuitService implements OnModuleInit {
               OR column_name = 'structures' AND data_type = 'jsonb'
               OR column_name = 'agent' AND data_type = 'jsonb')`,
       )) as { table_name: string; column_name: string; data_type: string }[];
+      const siennes = (
+        (await qr.query(
+          `SELECT id FROM structure WHERE "parentId" = $1 AND actif`,
+          [a.id],
+        )) as { id: number }[]
+      ).map((s) => s.id);
       ajouter(
         'structure',
         await maj(
@@ -1520,6 +1540,18 @@ export class CircuitService implements OnModuleInit {
           [a.id, b.id],
         ),
       );
+      if (autreDepartement) {
+        // Les agents suivent leur école (déclencheur de la base) ; leur rubrique Inspection aussi
+        await qr.query(
+          `UPDATE structure SET "departementId" = $2 WHERE id = ANY($1::int[]) AND "departementId" = $3`,
+          [siennes, b.departementId, a.departementId],
+        );
+        await qr.query(
+          `UPDATE agent_recense SET donnees = jsonb_set(donnees, '{INSPECTION}', to_jsonb($2::text))
+            WHERE "structureId" = ANY($1::int[]) AND donnees ? 'INSPECTION'`,
+          [[...siennes, a.id], b.nom],
+        );
+      }
       for (const c of colonnes) {
         const t = `"${c.table_name}"`;
         const k = `"${c.column_name}"`;

@@ -93,6 +93,27 @@ export function memeDepartementLarge(a: unknown, b: unknown): boolean {
   );
 }
 
+/**
+ * Départements créés en 2024, et ceux d'où ils sont tirés. Kintélé est passé du district d'Ignié
+ * (Pool, puis Djoué-Léfini) à Brazzaville.
+ */
+export const DECOUPAGE_2024: Record<string, string[]> = {
+  NKENI_ALIMA: ['PLATEAUX'],
+  DJOUE_LEFINI: ['POOL'],
+  CONGO_OUBANGUI: ['CUVETTE', 'LIKOUALA'],
+  BRAZZAVILLE: ['POOL', 'DJOUE_LEFINI'],
+};
+
+/** Les départements où chercher aussi une école que le fichier range dans celui-ci. */
+export function departementsVoisins(code: string): string[] {
+  return [
+    ...(DECOUPAGE_2024[code] ?? []),
+    ...Object.entries(DECOUPAGE_2024)
+      .filter(([, anciens]) => anciens.includes(code))
+      .map(([nouveau]) => nouveau),
+  ];
+}
+
 /** "DEPARTEMENT SCOLAIRE DE LA BOUENZA" */
 export function titreDepartement(d: { nom: string; article: string }): string {
   return `DEPARTEMENT SCOLAIRE ${d.article} ${normaliser(d.nom)}`;
