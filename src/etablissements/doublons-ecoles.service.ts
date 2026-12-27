@@ -12,6 +12,7 @@ import {
   inspectionsEnDouble,
   pairesEnDouble,
 } from './doublons-ecoles';
+import { ECOLES_REUNIES } from './ecole-gardee';
 import { fondreEcoles } from './fonte-ecoles';
 
 interface Ligne {
@@ -35,8 +36,6 @@ export interface PaireDemandee {
 
 /** Base des paires « deux écoles différentes », dans la table des doublons tranchés. */
 const BASE = 'ECOLES';
-/** Au journal : les paires fondues, avec les agents venus de chaque fiche en double. */
-const ACTION = 'ECOLES_EN_DOUBLE_FONDUES';
 
 /**
  * Écoles et inspections enregistrées deux fois (26/12/2026) : la liste des paires, ce que la DGRHAS
@@ -104,7 +103,7 @@ export class DoublonsEcolesService {
              FROM journal j CROSS JOIN LATERAL jsonb_array_elements(j.details->'paires') p
              JOIN structure s ON s.id = (p->'fermee'->>'id')::int AND NOT s.actif
             WHERE j.action = $1`,
-        [ACTION],
+        [ECOLES_REUNIES],
       ),
     ]);
     const dep = new Map(departements.map((d) => [d.id, d]));
@@ -240,7 +239,7 @@ export class DoublonsEcolesService {
         for (const a of r.agents)
           venus.set(a.ecole, [...(venus.get(a.ecole) ?? []), a.id]);
         // Qui est venu d'où : de quoi revenir en arrière, paire par paire
-        await this.journal.log(u, ACTION, 'structure', null, {
+        await this.journal.log(u, ECOLES_REUNIES, 'structure', null, {
           ecoles: r.ecoles,
           agents: r.agents.length,
           classes: r.classes,

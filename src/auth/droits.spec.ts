@@ -100,6 +100,31 @@ describe('Droits par rubrique', () => {
     );
   });
 
+  it('« Recensement » masqué masque aussi « Contrôle des données », sauf réglage à part', () => {
+    const compte = {
+      id: '33333333-3333-3333-3333-333333333333',
+      role: 'AGENT' as const,
+    };
+    const droits = (regles: Record<string, string>) =>
+      droitsDe(
+        validerDroits({ roles: { AGENT: regles }, utilisateurs: {} }),
+        compte,
+      );
+    const lire = (d: ReturnType<typeof droits>, c: string) =>
+      decider(d, c, 'GET').decision;
+    const masque = droits({ '/recensement': 'MASQUE' });
+    expect(lire(masque, '/recensement/modifications')).toBe('refuse');
+    expect(lire(masque, '/propositions-ajout')).toBe('refuse');
+    // (les chiffres du personnel restent lisibles : sa page en a besoin)
+    expect(lire(masque, '/recensement/tableau')).toBe('normal');
+    const aPart = droits({
+      '/recensement': 'MASQUE',
+      '/recensement/controle': 'LECTURE',
+    });
+    expect(lire(aPart, '/recensement/modifications')).toBe('permis');
+    expect(lire(droits({}), '/recensement/modifications')).toBe('normal');
+  });
+
   it('adresse partagée : permise dès qu’une rubrique l’est', () => {
     const d = { '/notes/affectation': 'LECTURE' as const };
     expect(decider(d, '/notes/3/valider', 'POST').decision).toBe('normal');

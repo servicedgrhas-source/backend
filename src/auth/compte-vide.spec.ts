@@ -57,6 +57,33 @@ describe('Compte vide', () => {
     expect(refusCompteVide(droits, '/journal', 'GET')).not.toBeNull();
   });
 
+  it('« Contrôle des données » en modification décide de ce que le terrain signale', () => {
+    // (Contrôleur du recensement, 27/12/2026 : le terrain ne lui est ouvert qu'en lecture)
+    const d = {
+      ...droits,
+      '/recensement/controle': 'MODIFICATION' as const,
+      '/recensement/terrain': 'LECTURE' as const,
+    };
+    const poster = (c: string, x: Parameters<typeof refusCompteVide>[0] = d) =>
+      refusCompteVide(x, c, 'POST');
+    const signalement = '/recensement/terrain/signalements/12/confirmer';
+    const ecole = '/recensement/terrain/constats-ecoles/3/decision';
+    expect(poster(signalement)).toBeNull();
+    expect(poster(ecole)).toBeNull();
+    // Le terrain lui-même reste en lecture seule
+    expect(poster('/recensement/terrain/envoyer')).toMatch(/lecture seule/);
+    // La page en lecture : il consulte, il ne décide pas
+    const lecteur = {
+      ...d,
+      '/recensement/controle': 'LECTURE' as const,
+      '/recensement/terrain': 'MASQUE' as const,
+    };
+    expect(
+      refusCompteVide(lecteur, '/recensement/terrain/signalements', 'GET'),
+    ).toBeNull();
+    expect(poster(signalement, lecteur)).not.toBeNull();
+  });
+
   it('consulte sans modifier une rubrique ouverte en lecture', () => {
     expect(refusCompteVide(droits, '/mutations', 'GET')).toBeNull();
     expect(refusCompteVide(droits, '/mutations', 'POST')).toMatch(

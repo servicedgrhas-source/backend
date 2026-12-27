@@ -155,16 +155,20 @@ export const vagueDe = (nomClasse: string) =>
 
 /** « 07:30-08:25, 08:25-09:20 » → créneaux, dans l'ordre. */
 export function lireCreneaux(texte: string): Creneau[] {
-  return texte
-    .split(/[,;\n]+/)
-    .map((x) => /^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$/.exec(x))
-    .filter((m): m is RegExpExecArray => !!m)
-    .map((m) => ({
-      debut: `${m[1].padStart(2, '0')}:${m[2]}`,
-      fin: `${m[3].padStart(2, '0')}:${m[4]}`,
-    }))
-    .filter((c) => c.fin > c.debut)
-    .sort((a, b) => a.debut.localeCompare(b.debut));
+  return (
+    texte
+      .split(/[,;\n]+/)
+      .map((x) => /^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$/.exec(x))
+      .filter((m): m is RegExpExecArray => !!m)
+      // (« 25:00-26:00 » n'est pas une heure de la journée)
+      .filter((m) => +m[1] < 24 && +m[2] < 60 && +m[3] < 24 && +m[4] < 60)
+      .map((m) => ({
+        debut: `${m[1].padStart(2, '0')}:${m[2]}`,
+        fin: `${m[3].padStart(2, '0')}:${m[4]}`,
+      }))
+      .filter((c) => c.fin > c.debut)
+      .sort((a, b) => a.debut.localeCompare(b.debut))
+  );
 }
 
 export function genererEmploiDuTemps(e: {

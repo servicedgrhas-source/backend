@@ -10,6 +10,7 @@ import {
 import { DataSource } from 'typeorm';
 import { voitToutLePays, type UtilisateurConnecte } from '../auth/auth';
 import { parPreseance, posteResponsable } from '../circuit/catalogue';
+import { ecolesGardees } from '../etablissements/ecole-gardee';
 import { ETATS } from '../etablissements/etablissements.service';
 import {
   chercher,
@@ -28,6 +29,7 @@ import {
 import {
   CAMPAGNE_OUVERTE_SQL,
   ConstatsTerrainService,
+  heureDuConstat,
   PRESENCES_CONSTAT,
 } from './constats-terrain.service';
 import {
@@ -635,12 +637,20 @@ export class TerrainService implements OnApplicationBootstrap {
     );
   }
 
+  /** L'appareil garde l'annuaire un jour : il part d'un index de moins de 10 minutes (27/12/2026). */
+  private async indexDuJour() {
+    if (!this.index || Date.now() - this.index.le > 600_000)
+      await (this.reconstruction ??= this.construireIndex().finally(
+        () => (this.reconstruction = null),
+      ));
+  }
+
   /**
    * L'annuaire d'un département, pour chercher un agent SANS réseau (DG, 22/11/2026 : un agent
    * enregistré dans une école mais qui travaille dans une autre) : nom, école, matricule, naissance.
    */
   async annuaire(u: UtilisateurConnecte, departementId: number) {
-    if (!this.index) await this.construireIndex();
+    await this.indexDuJour();
     const p = await this.rec.perimetre(u);
     if ('departementId' in p && p.departementId !== departementId)
       throw new ForbiddenException(
@@ -782,7 +792,10 @@ export class TerrainService implements OnApplicationBootstrap {
         ],
       ],
     );
-    if (!a) throw new NotFoundException('Agent introuvable.');
+    if (!a || !(await this.existent([id])).size)
+      throw new NotFoundException(
+        'Sa fiche n’existe plus (fusionnée avec une autre ou supprimée par la DGRHAS).',
+      );
     if (
       !this.lectureNationale(u) &&
       !this.rec.dansPerimetre(await this.rec.perimetre(u), a)
@@ -828,7 +841,7 @@ export class TerrainService implements OnApplicationBootstrap {
       throw new ForbiddenException(
         'La liste nationale est réservée aux recenseurs et à la DGRHAS.',
       );
-    if (!this.index) await this.construireIndex();
+    await this.indexDuJour();
     // (sans les fiches supprimées ou fusionnées depuis la dernière préparation de l'index)
     const encore = await this.existent();
     return {
@@ -1409,7 +1422,15 @@ export class TerrainService implements OnApplicationBootstrap {
     },
   ) {
     const nom = typeof d.nom === 'string' ? d.nom : '';
+    const localise =
+      d.latitude !== undefined &&
+      d.latitude !== null &&
+      d.longitude !== undefined &&
+      d.longitude !== null;
     const r = await this.uneFois(u, `batiment:${ecoleId}`, d.cle, async () => {
+      // La position se vérifie avant de créer : refusée après, elle laissait le bâtiment dans la
+      // base, et chaque renvoi du téléphone en créait un de plus (27/12/2026)
+      if (localise) this.ecoles.lirePosition(d);
       const b = await this.ecoles.enregistrerBatiment(u, ecoleId, null, {
         nom: d.nom,
         type: d.type,
@@ -1417,12 +1438,7 @@ export class TerrainService implements OnApplicationBootstrap {
         etat: d.etat,
         anneeConstruction: d.anneeConstruction,
       });
-      if (
-        d.latitude !== undefined &&
-        d.latitude !== null &&
-        d.longitude !== undefined &&
-        d.longitude !== null
-      )
+      if (localise)
         await this.ecoles.localiser(
           u,
           ecoleId,
@@ -2198,10 +2214,12 @@ export class TerrainService implements OnApplicationBootstrap {
       throw new BadRequestException(
         'La DGRHAS ne demande plus ce papier : ouvrez la fiche, « Autres papiers », et retirez-le.',
       );
+    const ecoleId = Number(s.ecoleId) || null;
     const qui = await this.auteurDuRattachement(
       u,
       agentId,
-      Number(s.ecoleId) || null,
+      (ecoleId && (await ecolesGardees(this.ds, [ecoleId])).get(ecoleId)) ??
+        ecoleId,
     );
     return this.uneFois(u, `piece:${agentId}`, s.cle, async () => {
       // L'acte de naissance d'un enfant : rangé devant cet enfant (1 = le premier), 18/12/2026
@@ -2223,6 +2241,16 @@ export class TerrainService implements OnApplicationBootstrap {
    * quoi travailler sur place, même sans connexion.
    */
   async paquet(u: UtilisateurConnecte, id: number) {
+    const gardee = (await ecolesGardees(this.ds, [id])).get(id);
+    if (gardee) {
+      const [g] = await this.ds.query<{ nom: string }[]>(
+        `SELECT nom FROM structure WHERE id = $1`,
+        [gardee],
+      );
+      throw new BadRequestException(
+        `Cette structure était enregistrée deux fois : la DGRHAS l’a réunie avec « ${g?.nom} ». Cherchez « ${g?.nom} ».`,
+      );
+    }
     const s = await this.ecoles.structure(u, id);
     if (!s.actif)
       throw new BadRequestException(
@@ -2429,10 +2457,21 @@ export class TerrainService implements OnApplicationBootstrap {
       createHash('sha256')
         .update(`${u.id}|${jour}|${JSON.stringify(m)}`)
         .digest('hex');
+    // Une école réunie avec une autre au bureau depuis : ce travail va à l'école gardée (27/12/2026)
+    const gardees = await ecolesGardees(
+      this.ds,
+      liste.flatMap((m) => [m?.ecoleId, m?.structureId]),
+    );
     for (const ligne of liste) {
       let m = ligne;
       const cle = String(m?.cle ?? '');
       const cleEnvoi = empreinte(m);
+      if (gardees.size)
+        m = {
+          ...m,
+          ecoleId: gardees.get(Number(m.ecoleId)) ?? m.ecoleId,
+          structureId: gardees.get(Number(m.structureId)) ?? m.structureId,
+        };
       // Déjà créé par un envoi dont l'appareil n'a pas reçu la réponse, et complété depuis : ce qui
       // a été ajouté va dans SA fiche, il n'est pas créé une deuxième fois (19/12/2026)
       const cleNouveau = this.cleNouvelAgent(u, m);
@@ -2584,6 +2623,20 @@ export class TerrainService implements OnApplicationBootstrap {
               Number(m.agentId),
               lieuDuConstat ?? ecoleConstat,
               `${u.nom} (corrigé par l’équipe : présent)`,
+            ],
+          );
+          // Dit « absent ce jour » puis vu le même jour : plus rien à traiter (27/12/2026). Vu un autre
+          // jour : son absence reste vraie, et à traiter
+          await this.ds.query(
+            `UPDATE signalement_terrain SET traite = true, "traitePar" = $3, "traiteLe" = now()
+              WHERE "agentId" = $1 AND "structureId" = $2 AND NOT traite AND etat = 'ABSENT'
+                AND (le AT TIME ZONE current_setting('TimeZone') AT TIME ZONE 'Africa/Brazzaville')::date
+                    = ($4::timestamptz AT TIME ZONE 'Africa/Brazzaville')::date`,
+            [
+              Number(m.agentId),
+              lieuDuConstat ?? ecoleConstat,
+              `${u.nom} (vu le même jour : présent)`,
+              heureDuConstat(m.constateLe),
             ],
           );
           Object.assign(donnees ?? (m.donnees = {}), { PRESENCE_POSTE: 'OUI' });

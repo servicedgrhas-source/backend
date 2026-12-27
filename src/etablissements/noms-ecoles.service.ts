@@ -5,6 +5,7 @@ import { nomEcole, sansTypeEcole } from '../common/nom-ecole';
 import { normaliser } from '../common/texte';
 import { JournalService } from '../core/core.service';
 import { cleEcole } from '../nominations/placement';
+import { ECOLES_FUSIONNEES } from './ecole-gardee';
 import { fondreEcoles } from './fonte-ecoles';
 
 interface Ecole {
@@ -226,7 +227,7 @@ export class NomsEcolesService {
     const r = await this.ds.transaction((m) =>
       fondreEcoles(m, [{ fermer: f.id, garder: g.id }]),
     );
-    await this.journal.log(u, 'ECOLES_FUSION', 'structure', String(g.id), {
+    await this.journal.log(u, ECOLES_FUSIONNEES, 'structure', String(g.id), {
       gardee: { id: g.id, nom: g.nom },
       fermee: { id: f.id, nom: f.nom },
       ...r.deplaces,

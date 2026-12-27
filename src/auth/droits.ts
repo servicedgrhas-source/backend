@@ -442,6 +442,11 @@ export function droitsDe(
     ...(perso && c.rolesPerso?.[perso] ? (c.roles[perso] ?? {}) : {}),
     ...(c.utilisateurs[u.id] ?? {}),
   };
+  // « Contrôle des données » suit « Recensement » tant qu'elle n'a pas son propre réglage : elle est
+  // dans cette rubrique. Rubrique à part depuis le 18/12/2026, elle s'ouvrait par son adresse aux
+  // comptes à qui « Recensement » est masqué (27/12/2026)
+  if (d['/recensement'] === 'MASQUE' && !d['/recensement/controle'])
+    d['/recensement/controle'] = 'MASQUE';
   // Informatique : la configuration se consulte, ne se modifie pas (le DG peut aussi la masquer)
   // Les utilisateurs et les droits par rubrique lui restent masqués, quel que soit le réglage
   if (u.role === 'INFORMATIQUE') {
@@ -464,6 +469,17 @@ export function droitsDe(
 const TRAVAIL_LIE_COMPTE_VIDE: Record<string, string[]> = {
   '/recensement': ['recensement/agents', 'recensement/pieces'],
 };
+
+/**
+ * Ce que la page « Contrôle des données » décide, rangé à l'adresse du terrain : les agents signalés et
+ * les écoles vues sur place. Un compte vide qui a cette page en modification le fait, même si
+ * « Recensement sur le terrain » ne lui est ouvert qu'en lecture (27/12/2026 : le « Contrôleur du
+ * recensement » voyait les boutons, le serveur les refusait).
+ */
+const CONTROLE_DU_TERRAIN = [
+  'recensement/terrain/signalements',
+  'recensement/terrain/constats-ecoles',
+];
 
 /** Le compte a un rôle personnalisé « compte vide » (il ne voit que ce qu'on lui ouvre). */
 export function estCompteVide(
@@ -493,11 +509,10 @@ export function refusCompteVide(
     droits[r] === 'LECTURE' || droits[r] === 'MODIFICATION';
   const lecture = ['GET', 'HEAD', 'OPTIONS'].includes(methode.toUpperCase());
   // Consulter : une rubrique ouverte ; enregistrer : une rubrique ouverte en modification
-  if (
-    proprietaires.some((r) =>
-      lecture ? ouverte(r) : droits[r] === 'MODIFICATION',
-    )
-  )
+  const permise = (r: string) =>
+    lecture ? ouverte(r) : droits[r] === 'MODIFICATION';
+  if (proprietaires.some(permise)) return null;
+  if (CONTROLE_DU_TERRAIN.some(sous) && permise('/recensement/controle'))
     return null;
   if (!lecture && proprietaires.some(ouverte))
     return 'Cette rubrique vous est ouverte en lecture seule : vous pouvez la consulter, pas la modifier.';

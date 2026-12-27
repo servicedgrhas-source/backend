@@ -15,6 +15,19 @@ const pl = (classeId: number, jour: number, i: number) => ({
   debut: creneaux[i].debut,
   fin: creneaux[i].fin,
 });
+
+describe('Lecture des créneaux', () => {
+  it('garde les heures de la journée, dans l’ordre ; écarte les impossibles', () => {
+    expect(
+      lireCreneaux('08:25-09:20, 7:30-08:25, 25:00-26:00, 10:75-11:80'),
+    ).toEqual([
+      { debut: '07:30', fin: '08:25' },
+      { debut: '08:25', fin: '09:20' },
+    ]);
+    expect(lireCreneaux('09:20-08:25')).toEqual([]);
+  });
+});
+
 const programme = new Map([
   [
     '6EME',

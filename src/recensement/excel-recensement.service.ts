@@ -802,6 +802,7 @@ export class ExcelRecensementService {
           creePar: u.nom,
           modifiePar: u.nom,
         });
+        aCreer.push(a);
         // Au contrôle : rattaché au recensement ouvert, comme un agent ajouté sur le terrain (sinon
         // la page de contrôle du recensement ne le montre pas ; 17/12/2026)
         if (a.contentieux) {

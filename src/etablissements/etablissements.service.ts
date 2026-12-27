@@ -404,6 +404,20 @@ export class EtablissementsService {
     return { ok: true };
   }
 
+  /** Une position lisible, au Congo ou à ses abords ; sinon un refus clair (rien n'est enregistré). */
+  lirePosition(dto: { latitude?: unknown; longitude?: unknown }) {
+    const lat = Number(dto.latitude);
+    const lng = Number(dto.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng))
+      throw new BadRequestException('Position GPS illisible.');
+    // Le Congo et ses abords : latitude −5,5 à 4, longitude 10,5 à 19,5
+    if (lat < -5.5 || lat > 4 || lng < 10.5 || lng > 19.5)
+      throw new BadRequestException(
+        `Cette position (${lat.toFixed(5)}, ${lng.toFixed(5)}) n’est pas au Congo : vérifiez les chiffres (latitude puis longitude).`,
+      );
+    return { lat, lng };
+  }
+
   async localiser(
     u: UtilisateurConnecte,
     id: number,
@@ -412,17 +426,9 @@ export class EtablissementsService {
   ) {
     const s = await this.structure(u, id);
     const efface = dto.latitude === null && dto.longitude === null;
-    const lat = Number(dto.latitude);
-    const lng = Number(dto.longitude);
-    if (!efface) {
-      if (!Number.isFinite(lat) || !Number.isFinite(lng))
-        throw new BadRequestException('Position GPS illisible.');
-      // Le Congo et ses abords : latitude −5,5 à 4, longitude 10,5 à 19,5
-      if (lat < -5.5 || lat > 4 || lng < 10.5 || lng > 19.5)
-        throw new BadRequestException(
-          `Cette position (${lat.toFixed(5)}, ${lng.toFixed(5)}) n’est pas au Congo : vérifiez les chiffres (latitude puis longitude).`,
-        );
-    }
+    const { lat, lng } = efface
+      ? { lat: null, lng: null }
+      : this.lirePosition(dto);
     const prec = Number(dto.precision);
     const valeurs = efface
       ? {

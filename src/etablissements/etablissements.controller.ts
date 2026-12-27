@@ -29,6 +29,7 @@ import {
   type UtilisateurConnecte,
 } from '../auth/auth';
 import { BesoinsAdministratifsService } from './besoins-administratifs.service';
+import { EcoleGardee } from './ecole-gardee';
 import { EtablissementsService } from './etablissements.service';
 import { EmploisDuTempsService } from './emplois-du-temps.service';
 
@@ -175,7 +176,7 @@ export class EtablissementsController {
   @Put(':id/emploi-du-temps/reglages')
   reglagesEdt(
     @Utilisateur() u: UtilisateurConnecte,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe, EcoleGardee) id: number,
     @Body()
     dto: {
       jours?: number[];
@@ -194,7 +195,7 @@ export class EtablissementsController {
   @Put(':id/emploi-du-temps/enseignants/:agent/plages')
   plagesEnseignant(
     @Utilisateur() u: UtilisateurConnecte,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe, EcoleGardee) id: number,
     @Param('agent', ParseIntPipe) agent: number,
     @Body() dto: { plages?: unknown[] },
   ) {
@@ -267,7 +268,7 @@ export class EtablissementsController {
   @Put(':id/adresse')
   adresser(
     @Utilisateur() u: UtilisateurConnecte,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe, EcoleGardee) id: number,
     @Body() dto: { quartier?: unknown; adresse?: unknown },
   ) {
     return this.service.adresser(u, id, dto ?? {});
@@ -278,7 +279,7 @@ export class EtablissementsController {
   @Put(':id/localisation')
   localiser(
     @Utilisateur() u: UtilisateurConnecte,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe, EcoleGardee) id: number,
     @Body()
     dto: { latitude?: unknown; longitude?: unknown; precision?: unknown },
   ) {
@@ -290,7 +291,7 @@ export class EtablissementsController {
   @Put(':id/batiments/:x/localisation')
   localiserBatiment(
     @Utilisateur() u: UtilisateurConnecte,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe, EcoleGardee) id: number,
     @Param('x', ParseIntPipe) x: number,
     @Body()
     dto: { latitude?: unknown; longitude?: unknown; precision?: unknown },

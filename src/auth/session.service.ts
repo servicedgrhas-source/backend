@@ -41,6 +41,9 @@ export const effacerAppareil = (sansEnvoi = false) =>
 
 export const MESSAGE_RECENSEUR_BLOQUE =
   'Votre compte de recenseur est bloqué par la DGRHAS. Appelez la DGRHAS.';
+/** Mission terminée ou recenseur désactivé : son appareil est effacé, le compte ne s'ouvre plus. */
+export const MESSAGE_RECENSEUR_FERME =
+  'Votre compte de recenseur est fermé (mission terminée ou compte désactivé). Pour reprendre, appelez la DGRHAS.';
 
 /* -------- Règles de connexion (une seule source pour les messages et les contrôles) -------- */
 
@@ -328,6 +331,25 @@ export class SessionService {
       if (!(await this.effacementDemande(u.id)))
         throw new UnauthorizedException(MESSAGE_RECENSEUR_BLOQUE);
       pourEffacer = true;
+    }
+    // Compte de recenseur fermé, bon mot de passe : on le lui dit aussi. « E-mail, mot de passe…
+    // incorrect » lui faisait retaper un mot de passe juste, jusqu'au blocage (27/12/2026)
+    if (
+      u &&
+      !u.actif &&
+      !pourEffacer &&
+      motOk &&
+      codeOk &&
+      u.role === 'RECENSEUR'
+    ) {
+      await this.journal.log(
+        { id: u.id, nom: u.nom } as UtilisateurConnecte,
+        'CONNEXION_REFUSEE',
+        'utilisateur',
+        u.id,
+        { email, ip, motif: 'compte de recenseur fermé' },
+      );
+      throw new UnauthorizedException(MESSAGE_RECENSEUR_FERME);
     }
     if (!u || (!u.actif && !pourEffacer) || !motOk || !codeOk) {
       const motif = !u

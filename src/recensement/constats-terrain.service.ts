@@ -53,6 +53,13 @@ export const ETATS_ECOLE: Record<string, string> = {
   AUTRE: 'Autre (voir l’observation)',
 };
 
+/** Les mêmes, dits d'une direction, d'un service, d'une inspection (comme sur le téléphone). */
+const ETATS_STRUCTURE: Record<string, string> = {
+  ...ETATS_ECOLE,
+  FONCTIONNE: 'La structure fonctionne',
+  FERMEE: 'Fermée (n’existe plus)',
+};
+
 /** Les unités qu'une équipe peut proposer dans l'organigramme d'une structure administrative. */
 export const NIVEAUX_UNITE: Record<string, string> = {
   DIRECTION: 'Direction',
@@ -216,6 +223,19 @@ export interface SaisiePropositionEcole {
   } | null;
 }
 
+/**
+ * L'heure du constat sur l'appareil (il peut partir des jours après) ; une heure impossible (horloge
+ * fausse : dans le futur, ou de plus de 60 jours) : l'heure de l'envoi.
+ */
+export function heureDuConstat(constateLe?: string | null): string {
+  const t = constateLe ? new Date(constateLe).getTime() : NaN;
+  return Number.isFinite(t) &&
+    t <= Date.now() + 3_600_000 &&
+    t >= Date.now() - 60 * 86_400_000
+    ? new Date(t).toISOString()
+    : new Date().toISOString();
+}
+
 /** Échecs du mot de passe de secours, par compte (5, puis 15 minutes d'attente). */
 const echecsSecours = new Map<string, { n: number; jusqua: number }>();
 
@@ -244,15 +264,7 @@ export class ConstatsTerrainService {
     // Le temps passé sur l'agent depuis le dernier envoi (s'ajoute ; 2 heures au plus d'un coup)
     const d = Math.round(Number(dureeSecondes));
     const duree = Number.isFinite(d) && d > 0 ? Math.min(d, 7200) : null;
-    // L'heure du constat sur l'appareil (il peut partir des jours après) ; une heure impossible
-    // (horloge fausse : dans le futur, ou de plus de 60 jours) : l'heure de l'envoi
-    const t = constateLe ? new Date(constateLe).getTime() : NaN;
-    const le =
-      Number.isFinite(t) &&
-      t <= Date.now() + 3_600_000 &&
-      t >= Date.now() - 60 * 86_400_000
-        ? new Date(t).toISOString()
-        : new Date().toISOString();
+    const le = heureDuConstat(constateLe);
     await this.ds.query(
       `INSERT INTO constat_agent ("campagneId", "agentId", "structureId", presence, observation, par, "utilisateurId", le, "dureeSecondes")
        VALUES (${CAMPAGNE_OUVERTE_SQL}, $1, $2, $3, $4, $5, $6, $7, $8)
@@ -381,6 +393,17 @@ export class ConstatsTerrainService {
         `UPDATE constat_ecole SET signature = $2, signataire = coalesce($3, signataire), "signeeLe" = now()
           WHERE "campagneId" = ${CAMPAGNE_OUVERTE_SQL} AND "structureId" = $1 AND signature IS DISTINCT FROM $2`,
         [ecoleId, signature, signataire],
+      );
+    // L'équipe a corrigé ce qu'elle avait dit (« fermée », puis « elle fonctionne ») et il ne reste
+    // rien à vérifier : le constat quitte la liste du contrôle (27/12/2026) ; une correction déjà
+    // appliquée ou refusée par la DGRHAS n'est plus à vérifier
+    if (!aVerifier)
+      await this.ds.query(
+        `UPDATE constat_ecole SET traite = true, "traitePar" = $2, "traiteLe" = now()
+          WHERE "campagneId" = ${CAMPAGNE_OUVERTE_SQL} AND "structureId" = $1 AND NOT traite
+            AND coalesce(etat, 'FONCTIONNE') = 'FONCTIONNE' AND "nomSurPlace" IS NULL AND responsable IS NULL
+            AND telephone IS NULL AND observation IS NULL AND (correction IS NULL OR decision IS NOT NULL)`,
+        [ecoleId, `${u.nom} (corrigé par l’équipe : rien à vérifier)`],
       );
     // Une unité (direction, service, bureau) renommée dans l'organigramme : le nouveau nom vaut tout
     // de suite, l'ancien est gardé ; le contrôle vérifie après coup (rien n'attend, 17/12/2026)
@@ -943,6 +966,7 @@ export class ConstatsTerrainService {
         motif: string | null;
         ecoleLat: number | null;
         ecoleLng: number | null;
+        typeEcole: string | null;
         signataire: string | null;
         signeeLe: string | null;
         signee: boolean;
@@ -954,7 +978,7 @@ export class ConstatsTerrainService {
               CASE WHEN c."structureId" IS NULL AND c.proposition->>'unite' IS NULL THEN
                 (SELECT min(sd.id) FROM structure sd WHERE sd.actif AND upper(trim(sd.nom)) = upper(trim(c.proposition->>'nom'))
                     AND sd."departementId" IS NOT DISTINCT FROM (c.proposition->>'departementId')::int) END AS "dejaId",
-              s.nom AS ecole, c.signataire, c."signeeLe", c.signature IS NOT NULL AS signee,
+              s.nom AS ecole, s.type AS "typeEcole", c.signataire, c."signeeLe", c.signature IS NOT NULL AS signee,
               coalesce(s."departementId", (c.proposition->>'departementId')::int) AS "departementId",
               c.etat, c."nomSurPlace", c.responsable, c.telephone, c.observation, c.proposition,
               c."termineeLe", c.par, c.le, k.nom AS campagne, c.correction, c.decision, c.motif,
@@ -1033,14 +1057,18 @@ export class ConstatsTerrainService {
       sigle: 'Sigle',
       type: 'Type',
     };
-    return lignes.map(({ correction, ecoleLat, ecoleLng, ...l }) => {
+    return lignes.map(({ correction, ecoleLat, ecoleLng, typeEcole, ...l }) => {
+      const etats =
+        (typeEcole ?? 'ETABLISSEMENT') === 'ETABLISSEMENT'
+          ? ETATS_ECOLE
+          : ETATS_STRUCTURE;
       const avant = (correction?.avant ?? {}) as Record<string, unknown>;
       const lat = Number(correction?.latitude);
       const lng = Number(correction?.longitude);
       return {
         ...l,
         departement: deps.get(l.departementId ?? -1) ?? null,
-        etatLibelle: l.etat ? (ETATS_ECOLE[l.etat] ?? l.etat) : null,
+        etatLibelle: l.etat ? (etats[l.etat] ?? l.etat) : null,
         // Ce que l'équipe propose de corriger : rubrique, base, vu sur place
         corrections: correction
           ? Object.keys(LIBELLES)

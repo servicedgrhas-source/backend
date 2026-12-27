@@ -14,10 +14,12 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   Roles,
+  ROLES_CONTROLE,
   ROLES_TRAITEMENT,
   Utilisateur,
   type UtilisateurConnecte,
 } from '../auth/auth';
+import { EcoleGardee } from '../etablissements/ecole-gardee';
 import {
   ConstatsTerrainService,
   type SaisieConstatEcole,
@@ -181,7 +183,7 @@ export class TerrainController {
   @HttpCode(200)
   ajouterBatiment(
     @Utilisateur() u: UtilisateurConnecte,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe, EcoleGardee) id: number,
     @Body()
     corps: {
       nom?: unknown;
@@ -225,7 +227,8 @@ export class TerrainController {
     );
   }
 
-  @Roles(...ROLES_TRAITEMENT)
+  /** Traiter, confirmer, annuler, décider : le contrôle, comme les boutons de l'écran (27/12/2026). */
+  @Roles(...ROLES_CONTROLE)
   @Post('signalements/:id/traite')
   @HttpCode(200)
   traiter(
@@ -236,7 +239,7 @@ export class TerrainController {
   }
 
   /** Confirmer un décès (la fiche le dit) ou une même personne (les deux fiches n'en font plus qu'une). */
-  @Roles(...ROLES_TRAITEMENT)
+  @Roles(...ROLES_CONTROLE)
   @Post('signalements/:id/confirmer')
   @HttpCode(200)
   confirmer(
@@ -247,7 +250,7 @@ export class TerrainController {
   }
 
   /** Annuler le retrait fait par une équipe (l'agent revient dans sa structure). */
-  @Roles(...ROLES_TRAITEMENT)
+  @Roles(...ROLES_CONTROLE)
   @Post('signalements/:id/annuler-retrait')
   @HttpCode(200)
   annulerRetrait(
@@ -262,7 +265,7 @@ export class TerrainController {
   @HttpCode(200)
   ajouterSalle(
     @Utilisateur() u: UtilisateurConnecte,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe, EcoleGardee) id: number,
     @Body() corps: Record<string, unknown>,
   ) {
     return this.service.ajouterSalle(u, id, corps ?? {});
@@ -273,7 +276,7 @@ export class TerrainController {
   @HttpCode(200)
   ajouterClasse(
     @Utilisateur() u: UtilisateurConnecte,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe, EcoleGardee) id: number,
     @Body() corps: Record<string, unknown>,
   ) {
     return this.service.ajouterClasse(u, id, corps ?? {});
@@ -288,7 +291,7 @@ export class TerrainController {
   @HttpCode(200)
   changerInfrastructure(
     @Utilisateur() u: UtilisateurConnecte,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe, EcoleGardee) id: number,
     @Param('quoi') quoi: string,
     @Param('x', ParseIntPipe) x: number,
     @Body()
@@ -309,7 +312,7 @@ export class TerrainController {
   @HttpCode(200)
   constatEcole(
     @Utilisateur() u: UtilisateurConnecte,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe, EcoleGardee) id: number,
     @Body() corps: SaisieConstatEcole,
   ) {
     return this.constats.ecole(u, id, corps ?? {});
@@ -320,7 +323,7 @@ export class TerrainController {
   @HttpCode(200)
   ordonnerUnites(
     @Utilisateur() u: UtilisateurConnecte,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe, EcoleGardee) id: number,
     @Body() corps: { ids?: unknown },
   ) {
     return this.constats.ordonnerUnites(u, id, corps?.ids);
@@ -362,7 +365,7 @@ export class TerrainController {
   }
 
   /** Le contrôle décide : appliquer la correction de l'école, la refuser (motif), ou « vu ». */
-  @Roles(...ROLES_TRAITEMENT)
+  @Roles(...ROLES_CONTROLE)
   @Post('constats-ecoles/:id/decision')
   @HttpCode(200)
   deciderConstatEcole(
@@ -378,7 +381,7 @@ export class TerrainController {
     );
   }
 
-  @Roles(...ROLES_TRAITEMENT)
+  @Roles(...ROLES_CONTROLE)
   @Post('constats-ecoles/:id/traite')
   @HttpCode(200)
   traiterConstatEcole(
