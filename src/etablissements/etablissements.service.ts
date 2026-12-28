@@ -13,7 +13,7 @@ import {
   nomAbrege,
   parCycleEtNom,
 } from '../common/etablissement-nom';
-import { etatEleves, limitesDuCycle } from './eleves-classe';
+import { etatEleves, normeDuCycle, pourcentEleves } from './eleves-classe';
 import { matiereEnseignant, reconnaitreMatiere } from './matieres';
 import type { ListeExportee } from '../common/export-liste';
 import { StockageService } from '../common/stockage';
@@ -130,9 +130,8 @@ const entier = (v: unknown, min: number, max: number) => {
   return n;
 };
 
-/** Une limite d'élèves du cycle (`cy`), en nombre ; vide ou illisible : null, rien n'est compté. */
-const LIMITE_SQL = (cle: 'elevesMax' | 'elevesPeu') =>
-  `(CASE WHEN cy.donnees->>'${cle}' ~ '^[0-9]{1,3}$' THEN (cy.donnees->>'${cle}')::int END)`;
+/** La norme d'élèves par classe du cycle (`cy`), en nombre ; vide ou illisible : null, rien n'est compté. */
+const NORME_ELEVES_SQL = `(CASE WHEN cy.donnees->>'elevesMax' ~ '^[0-9]{1,3}$' THEN (cy.donnees->>'elevesMax')::int END)`;
 
 /** Cycles et types de structure en clair, pour les listes exportées. */
 const LIBELLE_CYCLE_ECOLE: Record<string, string> = {
@@ -518,7 +517,7 @@ export class EtablissementsService {
       departement?: number;
       cycle?: string;
       annee?: string;
-      /** Seulement les écoles dont une classe a trop d'élèves (pléthore), ou peu d'élèves. */
+      /** Seulement les écoles dont une classe est en pléthore (TROP) ou en déficit d'élèves (PEU). */
       eleves?: string;
       page?: number;
       taille?: number;
@@ -582,11 +581,11 @@ export class EtablissementsService {
          LEFT JOIN departement d ON d.id = s."departementId"
          LEFT JOIN structure i ON i.id = s."parentId"
          LEFT JOIN referentiel cy ON cy.type = 'CYCLE' AND cy.code = s.cycle
-         -- Élèves des classes de l'année, et combien de classes en ont trop ou peu (limites du cycle)
+         -- Élèves des classes de l'année ; classes au-dessus (pléthore) ou en dessous (déficit) de la norme
          LEFT JOIN LATERAL (
            SELECT sum(c.effectif)::int AS eleves,
-                  count(*) FILTER (WHERE c.effectif > ${LIMITE_SQL('elevesMax')})::int AS trop,
-                  count(*) FILTER (WHERE c.effectif < ${LIMITE_SQL('elevesPeu')})::int AS peu
+                  count(*) FILTER (WHERE c.effectif > ${NORME_ELEVES_SQL})::int AS trop,
+                  count(*) FILTER (WHERE c.effectif < ${NORME_ELEVES_SQL})::int AS peu
              FROM classe c WHERE c."structureId" = s.id AND c."anneeScolaire" = $1
          ) e ON true
         WHERE ${conds.join(' AND ')}
@@ -656,11 +655,11 @@ export class EtablissementsService {
     const filtres = [
       dep && `Département : ${dep}`,
       f.cycle && `Cycle : ${LIBELLE_CYCLE_ECOLE[f.cycle] ?? f.cycle}`,
-      f.eleves === 'TROP' && 'Classes avec trop d’élèves (pléthore)',
-      f.eleves === 'PEU' && 'Classes avec peu d’élèves',
+      f.eleves === 'TROP' && 'Classes en pléthore d’élèves',
+      f.eleves === 'PEU' && 'Classes en déficit d’élèves',
       f.q?.trim() && `Recherche : « ${f.q.trim()} »`,
     ].filter(Boolean);
-    // Filtre « trop / peu d'élèves » : la feuille donne les élèves et le nombre de classes concernées
+    // Filtre « pléthore / déficit » : la feuille donne les élèves et le nombre de classes concernées
     const parEleves = f.eleves === 'TROP' || f.eleves === 'PEU';
     const liste: ListeExportee = {
       titre: 'LISTE DES ÉCOLES',
@@ -678,7 +677,9 @@ export class EtablissementsService {
         ...(parEleves
           ? [
               'Élèves',
-              f.eleves === 'TROP' ? 'Classes en pléthore' : 'Avec peu d’élèves',
+              f.eleves === 'TROP'
+                ? 'Classes en pléthore'
+                : 'Classes en déficit',
             ]
           : []),
         'Salles',
@@ -995,7 +996,7 @@ export class EtablissementsService {
             )
           : [],
       ]);
-    const limites = limitesDuCycle(
+    const norme = normeDuCycle(
       (
         await this.refs.findOne({
           where: { type: 'CYCLE', code: s.cycle ?? '' },
@@ -1036,11 +1037,13 @@ export class EtablissementsService {
       annee,
       batiments,
       salles,
-      // Élèves par classe : les limites du cycle, et ce qu'elles disent de chaque classe (26/12/2026)
-      limitesEleves: limites,
+      // Élèves par classe : la norme du cycle, puis pour chaque classe déficit, normal ou pléthore, et
+      // de combien en % (27/12/2026) ; `peu` : pour une page restée ouverte sur l'ancienne règle
+      limitesEleves: { max: norme, peu: null },
       classes: classes.map((c) => ({
         ...c,
-        eleves: etatEleves(c.effectif, limites),
+        eleves: etatEleves(c.effectif, norme),
+        pourcentEleves: pourcentEleves(c.effectif, norme),
       })),
       agents: (agents.get(id) ?? []).map((a) => ({
         ...a,

@@ -24,6 +24,7 @@ import {
   type FiltresAgents,
 } from './recensement.service';
 import { IndexNoms } from '../common/index-noms';
+import { memeDiplome, suivreDiplome } from './cycle-diplome';
 import { estVide, formaterNom, lireValeur, valeurLisible } from './valeurs';
 
 const COL_NUMERO = 'N° DE LA FICHE';
@@ -692,6 +693,7 @@ export class ExcelRecensementService {
         );
         continue;
       }
+      const cycleEcrit = !estVide(donnees.CYCLE_DIPLOME);
       const col = await this.rec.colonnes(donnees);
       const numBrut = m.numero
         ? normaliser(l[m.numero]).replace(/\s/g, '')
@@ -777,6 +779,8 @@ export class ExcelRecensementService {
           continue;
         }
         idsMaj.add(existant.id);
+        // Le fichier ne dit pas le cycle du diplôme : celui de la fiche reste, ou se déduit du diplôme
+        if (!cycleEcrit) delete donnees.CYCLE_DIPLOME;
         majs.push({
           id: existant.id,
           donnees,
@@ -822,6 +826,7 @@ export class ExcelRecensementService {
     }
 
     // Réactualisation : seules les cases remplies remplacent les valeurs déjà connues
+    const cycles = await this.rec.cyclesDesDiplomes();
     for (let i = 0; i < majs.length; i += 1000) {
       const lot = majs.slice(i, i + 1000);
       const charges = new Map(
@@ -839,6 +844,12 @@ export class ExcelRecensementService {
           // base est signalée, jamais remplacée (la fiche se corrige à l'écran, après vérification)
           let ajoutees = 0;
           for (const [k, v] of Object.entries(x.donnees)) {
+            // Un autre diplôme (signalé) : son cycle n'est pas celui du diplôme de la fiche
+            if (
+              k === 'CYCLE_DIPLOME' &&
+              !memeDiplome(cycles, a.donnees.DIPLOME_PRO, x.donnees.DIPLOME_PRO)
+            )
+              continue;
             if (estVide(a.donnees[k])) {
               a.donnees[k] = v;
               ajoutees++;
@@ -871,7 +882,10 @@ export class ExcelRecensementService {
           aMettreAJour.push(a);
           continue;
         }
+        const avant = a.donnees;
         a.donnees = { ...a.donnees, ...x.donnees };
+        if (!('CYCLE_DIPLOME' in x.donnees))
+          suivreDiplome(cycles, avant, a.donnees);
         // Fiche déjà rattachée à une structure : son département reste celui de la structure (un
         // fichier de recrutement donne le département d'affectation d'alors ; choix de l'utilisateur, 03/12/2026)
         const depStructure = structures.find(

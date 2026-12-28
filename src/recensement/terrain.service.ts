@@ -38,7 +38,7 @@ import {
   RecensementService,
 } from './recensement.service';
 import { CarriereService } from './carriere.service';
-import { demandeeSurLeTerrain } from './configuration';
+import { demandeeSurLeTerrain, placer } from './configuration';
 import { CATEGORIE } from '../nominations/categories';
 import { sqlALaDisposition } from './types-personnel';
 
@@ -143,6 +143,7 @@ export const EXIGEES_SUR_LE_TERRAIN = [
   'FONCTION',
   'FONCTION_STRUCTURE',
   'ENFANTS',
+  'CYCLE_DIPLOME',
 ];
 
 /** Toujours envoyée au téléphone, même si le DG ne la demande pas sur le terrain : elle y est alors seulement lue. */
@@ -2001,7 +2002,10 @@ export class TerrainService implements OnApplicationBootstrap {
   colonnes() {
     const c = this.rec.config.get();
     return {
-      colonnes: c.champs.filter(demandeeSurLeTerrain).map((ch) => ({
+      // (le cycle du diplôme juste à côté de son diplôme, 28/12/2026)
+      colonnes: placer(c.champs.filter(demandeeSurLeTerrain), 'CYCLE_DIPLOME', {
+        apres: 'DIPLOME_PRO',
+      }).map((ch) => ({
         code: ch.code,
         // La partie de la fiche (Identité, Famille…) : sur téléphone, une partie repliable
         section: ch.section,

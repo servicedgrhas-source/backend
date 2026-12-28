@@ -6,6 +6,7 @@ import { enTexte, normaliser } from '../common/texte';
 import { JournalService } from '../core/core.service';
 import { AgentRecense, Departement, Volontaire } from '../entities';
 import { ConfigRecensementService } from './configuration';
+import { suivreDiplome } from './cycle-diplome';
 import { RecensementService } from './recensement.service';
 import { estVide, lireValeur } from './valeurs';
 
@@ -326,7 +327,11 @@ export class EcartsVolontairesService {
             : p.v[c.cle];
         const lu = lireValeur(champ, brut);
         if (lu.erreur || estVide(lu.valeur)) continue;
-        const d = { ...(a.donnees ?? {}), [c.rubrique]: lu.valeur };
+        const d: Record<string, unknown> = {
+          ...(a.donnees ?? {}),
+          [c.rubrique]: lu.valeur,
+        };
+        suivreDiplome(await this.rec.cyclesDesDiplomes(), a.donnees ?? {}, d);
         const lien = {
           ...((a.liaison?.volontaire as Record<string, unknown>) ?? {}),
           [c.rubrique]: lu.valeur,

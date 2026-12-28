@@ -25,9 +25,16 @@ describe('Import Excel du recensement', () => {
     donnees: { NOMS_PRENOMS: 'EXEMPLE Connu' },
   };
   const LIGNES = [
-    ['', 'Communautaire', 'EXEMPLE Nouvelle', '14/03/1992', '06 611 22 33'],
-    ['REC-000001', 'Communautaire', 'EXEMPLE Connu', '', '05 599 88 77'],
-    ['', '', 'EXEMPLE Sans type', '', ''],
+    ['', 'Communautaire', 'EXEMPLE Nouvelle', '14/03/1992', '06 611 22 33', ''],
+    [
+      'REC-000001',
+      'Communautaire',
+      'EXEMPLE Connu',
+      '',
+      '05 599 88 77',
+      'CAPES',
+    ],
+    ['', '', 'EXEMPLE Sans type', '', '', ''],
   ];
 
   const importer = async (essai: boolean, recensement: boolean) => {
@@ -39,6 +46,7 @@ describe('Import Excel du recensement', () => {
       'Noms et prénoms',
       'Date de naissance',
       'Téléphone 1',
+      'Diplôme professionnel actuel',
     ]);
     for (const l of LIGNES) f.addRow(l);
     const gardes: AgentRecense[] = [];
@@ -65,6 +73,13 @@ describe('Import Excel du recensement', () => {
         deps: rien,
         depsCache: null,
         campagnes: { ouverte: () => Promise.resolve({ id: 5 }) },
+        // « Règles des diplômes et grades »
+        affectation: {
+          reglesParCode: () =>
+            Promise.resolve(
+              new Map([['CAPES', { cycle: 'LYCEE', ecritures: ['CAPES'] }]]),
+            ),
+        },
         pieces: { query: () => Promise.resolve([]) },
         rattacherAutomatiquement: () => Promise.resolve(),
       },
@@ -99,6 +114,13 @@ describe('Import Excel du recensement', () => {
       'EXEMPLE Connu',
     ]);
     expect(gardes[1].donnees.TELEPHONE_1).toBe('05 599 88 77');
+  });
+
+  it('import : le cycle du diplôme est mis d’après la table des diplômes', async () => {
+    const { gardes } = await importer(false, false);
+    expect(gardes[1].donnees.CYCLE_DIPLOME).toBe('LYCEE');
+    // Pas de diplôme dans le fichier : pas de cycle inventé
+    expect(gardes[0].donnees.CYCLE_DIPLOME ?? null).toBeNull();
   });
 
   it('fichier du recensement : le nouvel agent va au contrôle du recensement ouvert', async () => {

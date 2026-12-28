@@ -1,6 +1,7 @@
 import { dernieresPromotions } from './pieces-lignes';
 import { codeDepartement } from '../common/referentiels';
 import { cleCompacte, enTexte, lireDate, normaliser } from '../common/texte';
+import { type CycleDUnDiplome, cycleDuDiplome } from './cycle-diplome';
 import type {
   ChampFiche,
   ColonneTableau,
@@ -835,13 +836,21 @@ export function formaterNom(brut: string): string {
 }
 
 /**
- * Rubriques qui se déduisent d'une autre : la nature du texte de recrutement (arrêté, décret, note
- * de service) d'après le début de sa référence, quand elle n'est pas choisie.
+ * Rubriques qui se déduisent d'une autre, quand elles ne sont pas remplies : la nature du texte de
+ * recrutement (arrêté, décret, note de service) d'après le début de sa référence ; le cycle du diplôme
+ * d'après la table des diplômes (28/12/2026).
  */
 export function deduire(
   c: ConfigRecensement,
   donnees: Record<string, unknown>,
+  cycles: CycleDUnDiplome[] = [],
 ) {
+  const cycle = c.champs.find((x) => x.code === 'CYCLE_DIPLOME' && x.actif);
+  if (cycle && estVide(donnees.CYCLE_DIPLOME)) {
+    const code = cycleDuDiplome(cycles, donnees.DIPLOME_PRO);
+    if (code && cycle.options.some((o) => o.code === code))
+      donnees.CYCLE_DIPLOME = code;
+  }
   const nature = c.champs.find(
     (x) => x.code === 'NATURE_TEXTE_RECRUTEMENT' && x.actif,
   );

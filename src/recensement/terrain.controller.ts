@@ -25,6 +25,7 @@ import {
   type SaisieConstatEcole,
   type SaisiePropositionEcole,
 } from './constats-terrain.service';
+import { RecensementService } from './recensement.service';
 import { RecenseursService } from './recenseurs.service';
 import { type ModificationTerrain, TerrainService } from './terrain.service';
 import { ReferentielsService } from '../referentiels/referentiels.service';
@@ -40,12 +41,14 @@ export class TerrainController {
     private readonly recenseurs: RecenseursService,
     private readonly constats: ConstatsTerrainService,
     private readonly refs: ReferentielsService,
+    private readonly rec: RecensementService,
   ) {}
 
   private async avecChoix<T extends { colonnes: { code: string }[] }>(
     c: T,
   ): Promise<T> {
     const choix = await listesDeChoixTerrain((l) => this.refs.listeEntiere(l));
+    const cycles = await this.rec.cyclesDesDiplomes();
     return {
       ...c,
       colonnes: c.colonnes.map((x) => ({
@@ -55,6 +58,8 @@ export class TerrainController {
         ...(x.code === 'FONCTION_STRUCTURE'
           ? { parLieu: FONCTIONS_PAR_LIEU }
           : {}),
+        // Le cycle suit le diplôme choisi, même sans réseau (28/12/2026)
+        ...(x.code === 'CYCLE_DIPLOME' ? { parDiplome: cycles } : {}),
       })),
     };
   }

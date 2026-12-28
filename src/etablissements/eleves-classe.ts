@@ -1,14 +1,10 @@
 /**
- * Élèves par classe (26/12/2026) : une classe a trop d'élèves (pléthore) ou peu d'élèves, d'après
- * les limites de son cycle (Référentiels › Cycles). Rien n'est supposé : sans nombre d'élèves, la
- * classe est « à renseigner » ; sans limite pour le cycle, rien n'est dit.
+ * Élèves par classe : une classe face à la norme de son cycle (Référentiels › Cycles). Règle du
+ * 27/12/2026 : en dessous de la norme, déficit ; au-dessus, pléthore ; juste la norme (70 élèves
+ * sur 70), normal. Rien n'est supposé : sans nombre d'élèves, la classe est « à renseigner » ; sans
+ * norme pour le cycle, rien n'est dit.
  */
-export interface LimitesEleves {
-  /** Au plus tant d'élèves : au-delà, pléthore. */
-  max: number | null;
-  /** En dessous de ce nombre : peu d'élèves. */
-  peu: number | null;
-}
+/** TROP : pléthore ; PEU : déficit ; null : pas de norme pour ce cycle. */
 export type EtatEleves = 'TROP' | 'PEU' | 'NORMAL' | 'A_RENSEIGNER' | null;
 
 const nombre = (v: unknown) => {
@@ -16,37 +12,36 @@ const nombre = (v: unknown) => {
   return v !== null && v !== '' && Number.isInteger(n) && n > 0 ? n : null;
 };
 
-/** Les limites écrites dans un cycle ; vides ou illisibles : pas de limite. */
-export const limitesDuCycle = (
+/** La norme d'élèves par classe écrite dans un cycle ; vide ou illisible : pas de norme. */
+export const normeDuCycle = (
   donnees: Record<string, unknown> | null | undefined,
-): LimitesEleves => ({
-  max: nombre(donnees?.elevesMax),
-  peu: nombre(donnees?.elevesPeu),
-});
+): number | null => nombre(donnees?.elevesMax);
 
 export function etatEleves(
   effectif: number | null | undefined,
-  l: LimitesEleves,
+  norme: number | null,
 ): EtatEleves {
-  if (l.max === null && l.peu === null) return null;
+  if (norme === null) return null;
   if (effectif === null || effectif === undefined) return 'A_RENSEIGNER';
-  if (l.max !== null && effectif > l.max) return 'TROP';
-  if (l.peu !== null && effectif < l.peu) return 'PEU';
-  return 'NORMAL';
+  return effectif > norme ? 'TROP' : effectif < norme ? 'PEU' : 'NORMAL';
 }
 
-/** Ce que la DGRHAS peut écrire comme limites ; rend la cause d'un refus. */
-export function refusLimites(donnees: Record<string, unknown>): string | null {
-  const lire = (cle: string) => {
-    const v = donnees[cle];
-    return v === undefined || v === null || v === '' ? null : Number(v);
-  };
-  const max = lire('elevesMax');
-  const peu = lire('elevesPeu');
-  for (const n of [max, peu])
-    if (n !== null && (!Number.isInteger(n) || n < 1 || n > 300))
-      return 'Élèves par classe : écrivez un nombre entier entre 1 et 300, ou laissez vide.';
-  if (max !== null && peu !== null && peu >= max)
-    return `Peu d’élèves (moins de ${peu}) doit rester plus petit que la limite de la classe (${max} élèves).`;
-  return null;
+/** De combien la classe est au-dessus ou en dessous de la norme, en % de la norme (deux décimales). */
+export function pourcentEleves(
+  effectif: number | null | undefined,
+  norme: number | null,
+): number | null {
+  if (norme === null || effectif === null || effectif === undefined)
+    return null;
+  return Math.round((Math.abs(effectif - norme) / norme) * 10_000) / 100;
+}
+
+/** La norme que la DGRHAS peut écrire ; rend la cause d'un refus. */
+export function refusNorme(donnees: Record<string, unknown>): string | null {
+  const v = donnees.elevesMax;
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 300
+    ? null
+    : 'Norme d’élèves par classe : écrivez un nombre entier entre 1 et 300, ou laissez vide.';
 }

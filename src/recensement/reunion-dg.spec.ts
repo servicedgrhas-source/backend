@@ -1,3 +1,4 @@
+import { cleCompacte } from '../common/texte';
 import { nomCourtNiveau } from '../etablissements/etablissements.service';
 import { configDefaut, mettreAJour } from './configuration';
 import { lieuCourt } from './carriere.service';
@@ -253,7 +254,19 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
     );
     expect(promo.obligatoirePour).toEqual([]);
     expect(m.ageRetraite).toBeNull();
-    expect(m.revision).toBe(14);
+    expect(m.revision).toBe(15);
+    // Révision 15 (28/12/2026) : la note d'affectation elle-même, demandée à tous comme sa référence
+    const note = m.pieces.filter((x) => x.code === 'NOTE_AFFECTATION');
+    const sa = m.champs.find((x) => x.code === 'NOTE_AFFECTATION')!;
+    expect(note.map((x) => [x.libelle, x.exigeePour])).toEqual([
+      [sa.libelle, sa.obligatoirePour],
+    ]);
+    const sansNote = m.pieces.filter((x) => x.code !== 'NOTE_AFFECTATION');
+    expect(
+      mettreAJour({ ...m, revision: 14, pieces: sansNote }, 14).pieces.map(
+        (x) => x.code,
+      ),
+    ).toEqual([...sansNote.map((x) => x.code), 'NOTE_AFFECTATION']);
     // Révision 14 (23/12/2026) : le papier « Prise de service », demandé à tous comme sa date, une seule fois
     const prise = m.pieces.filter((x) => x.code === 'PRISE_SERVICE');
     expect(prise.map((x) => [x.libelle, x.exigeePour])).toEqual([
@@ -294,6 +307,34 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
         .filter((x) => x.code === 'SPECIALITE_DIPLOME')
         .map((x) => [x.section, x.obligatoirePour]),
     ).toEqual([['FORMATION', []]]);
+    // Le cycle du diplôme (28/12/2026) : une seule fois, seulement avec un diplôme, les mêmes cycles
+    // que la rubrique « Cycle », qui ne bouge pas
+    const cycle = m.champs.find((x) => x.code === 'CYCLE')!;
+    expect(
+      m.champs
+        .filter((x) => x.code === 'CYCLE_DIPLOME')
+        .map((x) => [
+          x.section,
+          x.obligatoirePour,
+          x.si,
+          x.options.map((o) => o.code),
+        ]),
+    ).toEqual([
+      [
+        'FORMATION',
+        [],
+        { champ: 'DIPLOME_PRO', valeurs: [] },
+        cycle.options.map((o) => o.code),
+      ],
+    ]);
+    const colonne = (entete: string) =>
+      m.champs.find((x) =>
+        [x.libelle, ...x.entetes].some(
+          (e) => cleCompacte(e) === cleCompacte(entete),
+        ),
+      )?.code;
+    expect(colonne('Cycle du diplôme')).toBe('CYCLE_DIPLOME');
+    expect(colonne('CYCLE')).toBe('CYCLE');
   });
 
   it('révision 8 : « Fonction / profession » devient « Profession (métier) », un libellé du DG reste (18/12/2026)', () => {

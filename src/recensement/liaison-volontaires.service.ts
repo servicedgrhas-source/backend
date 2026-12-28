@@ -11,6 +11,7 @@ import { JournalService } from '../core/core.service';
 import { AgentRecense, Departement, Structure, Volontaire } from '../entities';
 import { AffectationsPersonnelService } from './affectations-personnel.service';
 import { ConfigRecensementService } from './configuration';
+import { suivreDiplome } from './cycle-diplome';
 import {
   etape,
   numeroFiche,
@@ -239,6 +240,7 @@ export class LiaisonVolontairesService implements OnApplicationBootstrap {
       const struct = v.etablissement
         ? structures.get(normaliser(v.etablissement))
         : undefined;
+      suivreDiplome(await this.rec.cyclesDesDiplomes(), a.donnees ?? {}, d);
       const col = await this.rec.colonnes(d);
       const nouveau = !a.id;
       if (

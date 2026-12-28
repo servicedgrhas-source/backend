@@ -115,11 +115,13 @@ export class RecensementController {
   /* ------------------------------ Configuration ------------------------------ */
 
   @Get('configuration')
-  configuration() {
+  async configuration() {
     return {
       configuration: this.rec.config.get(),
       defaut: configDefaut(),
       types: LIBELLES_TYPES,
+      // Dans la fiche, le cycle du diplôme suit le diplôme choisi (28/12/2026)
+      cyclesDiplomes: await this.rec.cyclesDesDiplomes(),
     };
   }
 

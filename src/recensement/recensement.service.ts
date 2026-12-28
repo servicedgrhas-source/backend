@@ -1,4 +1,10 @@
 import { lieuDeLaStructure } from './lieu-service';
+import {
+  type CycleDUnDiplome,
+  cyclesDesDiplomes,
+  memeDiplome,
+  suivreDiplome,
+} from './cycle-diplome';
 import { ecarteeSemblable, messageEcartee } from './personnes-ecartees.service';
 import {
   placementFait,
@@ -284,13 +290,13 @@ export class RecensementService {
   }
 
   /**
-   * Révision 6 (12/12/2026) : la photo d'identité n'est plus exigée ; révision 14 (23/12/2026) : le
-   * papier « Prise de service » l'est. Les fiches gardent ce qui leur manque : on le recalcule une
-   * seule fois pour toutes, puis on le note dans les paramètres.
+   * Révision 14 (23/12/2026) : le papier « Prise de service » est demandé ; révision 15 (28/12/2026) :
+   * la note d'affectation elle-même. Les fiches gardent ce qui leur manque : on le recalcule une seule
+   * fois pour toutes, puis on le note dans les paramètres.
    */
   private async reevaluerApresRevision() {
     const CLE_FAIT = 'RECENSEMENT_REEVALUE';
-    const REVISION_PIECES = 14;
+    const REVISION_PIECES = 15;
     try {
       const fait = await this.agents.query<{ valeur: string }[]>(
         `SELECT valeur FROM parametre WHERE cle = $1`,
@@ -301,8 +307,7 @@ export class RecensementService {
       const ids = (
         await this.agents.query<{ id: number }[]>(
           `SELECT id FROM agent_recense
-            WHERE manques->'pieces' @> '[{"code":"PHOTO"}]'::jsonb
-               OR NOT coalesce(manques->'pieces' @> '[{"code":"PRISE_SERVICE"}]'::jsonb, false)
+            WHERE NOT coalesce(manques->'pieces' @> '[{"code":"NOTE_AFFECTATION"}]'::jsonb, false)
             ORDER BY id`,
         )
       ).map((x) => x.id);
@@ -538,6 +543,22 @@ export class RecensementService {
       };
     }
     return this.depsCache;
+  }
+
+  /**
+   * Le cycle de chaque diplôme, d'après la table de la DGRHAS (« Règles des diplômes et grades ») ;
+   * gardé une minute : un import écrit des milliers de fiches.
+   */
+  private cyclesCache: { lu: number; cycles: CycleDUnDiplome[] } | null = null;
+  async cyclesDesDiplomes() {
+    if (!this.cyclesCache || Date.now() - this.cyclesCache.lu > 60_000)
+      this.cyclesCache = {
+        lu: Date.now(),
+        cycles: cyclesDesDiplomes([
+          ...(await this.affectation.reglesParCode()).values(),
+        ]),
+      };
+    return this.cyclesCache.cycles;
   }
 
   /* ------------------------------ Lecture ------------------------------ */
@@ -1083,10 +1104,11 @@ export class RecensementService {
   /**
    * Colonnes recopiées des rubriques (recherche, doublons, périmètre). Les rubriques qui se
    * déduisent d'une autre sont remplies au passage (nature du texte de recrutement d'après sa
-   * référence), pour toutes les fiches : saisie, import, notes de service.
+   * référence, cycle du diplôme d'après la table des diplômes), pour toutes les fiches : saisie,
+   * import, notes de service.
    */
   async colonnes(donnees: Record<string, unknown>) {
-    deduire(this.config.get(), donnees);
+    deduire(this.config.get(), donnees, await this.cyclesDesDiplomes());
     // Ni numéro de ligne ni « Mme » devant le nom (DG, 12/12/2026)
     const nom = nettoyerNomPersonne(donnees.NOMS_PRENOMS, donnees.GENRE);
     if (nom !== enTexte(donnees.NOMS_PRENOMS).replace(/\s+/g, ' ').trim())
@@ -1444,6 +1466,8 @@ export class RecensementService {
         a.donnees,
       );
       a.donnees = { ...a.donnees, ...donnees };
+      if (!('CYCLE_DIPLOME' in dto.donnees))
+        suivreDiplome(await this.cyclesDesDiplomes(), avant, a.donnees);
     }
     let col = await this.colonnes(a.donnees);
     if (!col.nomComplet)
@@ -1850,6 +1874,9 @@ export class RecensementService {
       const a = await this.trouver(u, m.agentId);
       const avant = { ...a.donnees };
       const sans = retireesDe(m.id);
+      // Le diplôme laissé de côté : son cycle aussi
+      if (sans.has('DIPLOME_PRO') && m.champs.CYCLE_DIPLOME)
+        sans.add('CYCLE_DIPLOME');
       if (sans.size && !m.proposition) {
         // Modification déjà dans la fiche : la rubrique retirée reprend son ancienne valeur
         for (const k of sans) {
@@ -2537,8 +2564,14 @@ export class RecensementService {
     }
     const c = this.config.get();
     const d: Record<string, unknown> = { ...a.donnees };
+    // Le cycle du diplôme de l'autre fiche ne vaut que pour le même diplôme
+    const memeCycle = memeDiplome(
+      await this.cyclesDesDiplomes(),
+      a.donnees?.DIPLOME_PRO,
+      b.donnees?.DIPLOME_PRO,
+    );
     for (const [k, v] of Object.entries(b.donnees ?? {})) {
-      if (estVide(v)) continue;
+      if (estVide(v) || (k === 'CYCLE_DIPLOME' && !memeCycle)) continue;
       const ch = c.champs.find((x) => x.code === k);
       if (estVide(d[k])) d[k] = v;
       else if (

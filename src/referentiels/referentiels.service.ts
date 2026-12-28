@@ -14,7 +14,7 @@ import { TYPES_STRUCTURE } from '../circuit/catalogue';
 import { codeDepartement } from '../common/referentiels';
 import { cleCompacte, normaliser, TYPES_DIRECTIONS } from '../common/texte';
 import { ecarts, JournalService } from '../core/core.service';
-import { refusLimites } from '../etablissements/eleves-classe';
+import { refusNorme } from '../etablissements/eleves-classe';
 import { RecensementService } from '../recensement/recensement.service';
 import { Departement, Referentiel, Structure } from '../entities';
 
@@ -38,7 +38,7 @@ export const TYPES_REFERENTIEL: Record<
   VILLE: { libelle: 'Villes', aide: 'Villes principales, par département.' },
   CYCLE: {
     libelle: 'Cycles',
-    aide: 'Préscolaire, primaire, collège, lycée, alphabétisation… Chaque cycle porte aussi son nombre d’élèves au plus par classe.',
+    aide: 'Préscolaire, primaire, collège, lycée, alphabétisation… Chaque cycle porte aussi sa norme d’élèves par classe.',
   },
   NIVEAU: {
     libelle: 'Niveaux',
@@ -742,7 +742,7 @@ export class ReferentielsService implements OnApplicationBootstrap {
     };
     if (valeurs.type === 'NIVEAU') await this.verifierNiveau(id, valeurs);
     if (valeurs.type === 'CYCLE') {
-      const refus = refusLimites(valeurs.donnees);
+      const refus = refusNorme(valeurs.donnees);
       if (refus) throw new BadRequestException(refus);
     }
     let r: Referentiel;
@@ -784,8 +784,7 @@ export class ReferentielsService implements OnApplicationBootstrap {
                   actif: 'en service',
                   ordre: 'ordre',
                   ...Object.fromEntries(clesDonnees.map((k) => [k, k])),
-                  elevesMax: 'élèves au plus par classe',
-                  elevesPeu: 'peu d’élèves : moins de',
+                  elevesMax: 'norme d’élèves par classe',
                 },
               ),
             }

@@ -214,7 +214,7 @@ const CLE = 'RECENSEMENT_CONFIG';
  * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…) ;
  * 6 : la photo d'identité devient facultative (12/12/2026) ; 7 : le nom du conjoint (15/12/2026).
  */
-const REVISION = 14;
+const REVISION = 15;
 /** Révision 8 (18/12/2026) : « Fonction / profession » devient « Profession (métier) ». */
 /** L'acte de divorce (19/12/2026) : facultatif, proposé dès qu'on choisit « Divorcé(e) ». */
 const pieceActeDivorce = () =>
@@ -231,6 +231,9 @@ const pieceAutreDiplome = () =>
   pe('AUTRE_DIPLOME', 'Autre diplôme', [], { nombreSelon: 'AUTRES_DIPLOMES' });
 /** Le papier qui prouve la date de prise de service (23/12/2026) : demandé à tous, comme la date. */
 const piecePriseService = () => pe('PRISE_SERVICE', 'Prise de service', TOUS);
+/** La note d'affectation actuelle elle-même (28/12/2026) : demandée à tous, comme sa référence. */
+const pieceNoteAffectation = () =>
+  pe('NOTE_AFFECTATION', 'Note d’affectation actuelle', TOUS);
 const ANCIEN_LIBELLE_FONCTION = 'Fonction / profession';
 const LIBELLE_FONCTION = 'Profession (métier)';
 
@@ -674,6 +677,15 @@ function champsDefaut(): ChampFiche[] {
         exemple: '2021',
       },
     ),
+    // Le cycle du diplôme (28/12/2026), pas celui où il travaille (rubrique « Cycle ») : mis d'après
+    // la table des diplômes, toujours modifiable ; à choisir pour le CFEEN, primaire ou préscolaire
+    c('FORMATION', 'CYCLE_DIPLOME', 'Cycle du diplôme', 'LISTE', [], {
+      si: { champ: 'DIPLOME_PRO', valeurs: [] },
+      options: CYCLES,
+      entetes: ['CYCLE DU DIPLOME', 'CYCLE DU DIPLOME ACTUEL'],
+      aide: 'Mis d’après son diplôme : choisissez-en un autre s’il ne convient pas. Ce n’est pas le cycle où l’agent travaille.',
+      exemple: 'Primaire',
+    }),
     // Le parcours académique (19/12/2026) : jamais la matière enseignée (rubrique « Spécialité »)
     c(
       'FORMATION',
@@ -943,6 +955,7 @@ export function configDefaut(): ConfigRecensement {
           nombreSelon: 'PROMOTIONS',
         },
       ),
+      pieceNoteAffectation(),
       piecePriseService(),
       pe('ATTESTATION_PRESENCE', 'Attestation de présence au poste', TOUS),
       pe('NOTE_AFFECTATION_ANCIENNE', 'Note d’une affectation précédente', [], {
@@ -1020,7 +1033,8 @@ function ajouterManquantes(champs: ChampFiche[], defaut: ChampFiche[]) {
   return l;
 }
 
-function placer(
+/** Ranger une rubrique juste après (ou avant) une autre. */
+export function placer(
   champs: ChampFiche[],
   code: string,
   ou: { apres?: string; avant?: string },
@@ -1054,8 +1068,8 @@ export function mettreAJour(
           ),
         }
       : enregistree;
-  // Révisions 9, 10, 12 et 14 : les actes de décès et de divorce, les autres diplômes, la prise de
-  // service s'ajoutent aux pièces
+  // Révisions 9, 10, 12, 14 et 15 : les actes de décès et de divorce, les autres diplômes, la prise de
+  // service, la note d'affectation s'ajoutent aux pièces
   const c0 = {
     ...c1,
     pieces: [
@@ -1065,6 +1079,7 @@ export function mettreAJour(
         pieceActeDivorce(),
         pieceAutreDiplome(),
         piecePriseService(),
+        pieceNoteAffectation(),
       ].filter((n) => !(c1.pieces ?? []).some((x) => x.code === n.code)),
     ],
     // Révision 11 (19/12/2026) : un instituteur qui travaille dans un bureau n'est pas une anomalie
