@@ -21,6 +21,7 @@ import {
   NoteService,
   Volontaire,
 } from '../entities';
+import { DATE_PREMIERE_PRISE, QUESTION_PREMIERE_PRISE } from './premiere-prise';
 import { etape, parcoursDe, RecensementService } from './recensement.service';
 import { estVide, lireValeur } from './valeurs';
 
@@ -557,6 +558,9 @@ export class AffectationsPersonnelService implements OnApplicationBootstrap {
           ];
           a.statut = statut;
           if (champ('DATE_PRISE_SERVICE')) delete a.donnees.DATE_PRISE_SERVICE;
+          // … la toute première aussi : celle d'avant son recrutement ne compte pas (30/12/2026)
+          delete a.donnees[QUESTION_PREMIERE_PRISE];
+          delete a.donnees[DATE_PREMIERE_PRISE];
           bilan.integres++;
         }
         const maj: Record<string, unknown> = {

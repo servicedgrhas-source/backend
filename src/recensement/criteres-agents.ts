@@ -3,6 +3,7 @@
  * à compter (assistant du DG) et à ouvrir la liste des agents. Un chiffre et sa liste ne peuvent
  * donc pas se contredire. « a » désigne agent_recense.
  */
+import { SQL_PREMIERE_PRISE } from './premiere-prise';
 import { CODES_TYPES_PERSONNEL, SQL_TYPE_PERSONNEL } from './types-personnel';
 
 export interface CriteresAgents {
@@ -127,12 +128,11 @@ export const SQL_TRANCHE_AGE = `CASE WHEN ${SQL_SANS_AGE} THEN 'INCONNU'
 export const texteEcrit = (champ: 'GRADE' | 'DIPLOME_PRO' | 'SPECIALITE') =>
   `coalesce(nullif(regexp_replace(upper(trim(a.donnees->>'${champ}')), '\\s+', ' ', 'g'), ''), 'INCONNU')`;
 
-/** Années depuis la prise de service (année seule : une date mal écrite ne casse rien). */
-const SQL_ANNEES_SERVICE = `(extract(year FROM current_date)::int - substr(a.donnees->>'DATE_PRISE_SERVICE', 1, 4)::int)`;
-export const SQL_TRANCHE_ANCIENNETE = `CASE WHEN coalesce(a.donnees->>'DATE_PRISE_SERVICE', '') !~ '^(19|20)\\d{2}-' THEN 'INCONNU'
-  WHEN ${SQL_ANNEES_SERVICE} < 0 THEN 'INCONNU'
-  WHEN ${SQL_ANNEES_SERVICE} < 5 THEN '0-4' WHEN ${SQL_ANNEES_SERVICE} < 10 THEN '5-9'
-  WHEN ${SQL_ANNEES_SERVICE} < 20 THEN '10-19' WHEN ${SQL_ANNEES_SERVICE} < 30 THEN '20-29' ELSE '30-99' END`;
+/** Années depuis la première prise de service (année seule : une date mal écrite ne casse rien). */
+export const SQL_TRANCHE_ANCIENNETE = `(SELECT CASE WHEN p.ans IS NULL OR p.ans < 0 THEN 'INCONNU'
+  WHEN p.ans < 5 THEN '0-4' WHEN p.ans < 10 THEN '5-9'
+  WHEN p.ans < 20 THEN '10-19' WHEN p.ans < 30 THEN '20-29' ELSE '30-99' END
+  FROM (SELECT extract(year FROM current_date)::int - substr(${SQL_PREMIERE_PRISE}, 1, 4)::int OFFSET 0) p(ans))`;
 
 const SQL_SPECIALITE = `(trim(coalesce(a.donnees->>'SPECIALITE', '')) <> '')`;
 const SQL_MATRICULE = `(coalesce(nullif(trim(a.matricule), ''), nullif(trim(a.donnees->>'MATRICULE_SOLDE'), '')) IS NOT NULL)`;

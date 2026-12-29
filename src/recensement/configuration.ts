@@ -214,9 +214,10 @@ const CLE = 'RECENSEMENT_CONFIG';
  * Révision des valeurs par défaut (2 : réunion du DG du 24/10/2026 ; 3 : en-têtes des bases de
  * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…) ;
  * 6 : la photo d'identité devient facultative (12/12/2026) ; 7 : le nom du conjoint (15/12/2026) ;
- * 17 : les nominations successives, « nationale ou locale » et les rectificatifs (29/12/2026).
+ * 17 : les nominations successives, « nationale ou locale » et les rectificatifs (29/12/2026) ;
+ * 18 : la prise de service « actuelle », et la toute première (30/12/2026).
  */
-const REVISION = 17;
+const REVISION = 18;
 /** Révision 8 (18/12/2026) : « Fonction / profession » devient « Profession (métier) ». */
 /** L'acte de divorce (19/12/2026) : facultatif, proposé dès qu'on choisit « Divorcé(e) ». */
 const pieceActeDivorce = () =>
@@ -232,7 +233,12 @@ const pieceActeDeces = () =>
 const pieceAutreDiplome = () =>
   pe('AUTRE_DIPLOME', 'Autre diplôme', [], { nombreSelon: 'AUTRES_DIPLOMES' });
 /** Le papier qui prouve la date de prise de service (23/12/2026) : demandé à tous, comme la date. */
-const piecePriseService = () => pe('PRISE_SERVICE', 'Prise de service', TOUS);
+const piecePriseService = () => pe('PRISE_SERVICE', LIBELLE_PIECE_PRISE, TOUS);
+/** Celui de la toute première (30/12/2026) : facultatif, seulement si ce n'est pas l'actuelle. */
+const piecePremierePrise = () =>
+  pe('PREMIERE_PRISE_SERVICE', 'Première prise de service', [], {
+    si: { champ: 'PREMIERE_PRISE_SERVICE', valeurs: ['NON'] },
+  });
 /** La note d'affectation actuelle elle-même (28/12/2026) : demandée à tous, comme sa référence. */
 const pieceNoteAffectation = () =>
   pe('NOTE_AFFECTATION', 'Note d’affectation actuelle', TOUS);
@@ -309,9 +315,12 @@ const PIECES_NOMINATIONS_RECTIFICATIFS = (): [string, PieceExigee][] => [
   ],
 ];
 /** Chaque pièce nouvelle juste après celle qu'elle suit (à la fin si le DG l'a retirée). */
-function avecNominationsEtRectificatifs(pieces: PieceExigee[]) {
+function avecPiecesDuPoste(pieces: PieceExigee[]) {
   const l = [...pieces];
-  for (const [apres, p] of PIECES_NOMINATIONS_RECTIFICATIFS()) {
+  for (const [apres, p] of [
+    ...PIECES_NOMINATIONS_RECTIFICATIFS(),
+    ['PRISE_SERVICE', piecePremierePrise()] as [string, PieceExigee],
+  ]) {
     if (l.some((x) => x.code === p.code)) continue;
     const i = l.findIndex((x) => x.code === apres);
     l.splice(i < 0 ? l.length : i + 1, 0, p);
@@ -322,6 +331,11 @@ function avecNominationsEtRectificatifs(pieces: PieceExigee[]) {
 const ANCIEN_LIBELLE_RECRUTEMENT =
   'Note ou contrat de recrutement ou d’affectation';
 const LIBELLE_RECRUTEMENT = 'Note ou contrat de recrutement';
+/** « Actuelle » (30/12/2026) : à ne pas confondre avec la toute première. */
+const ANCIEN_LIBELLE_PIECE_PRISE = 'Prise de service';
+const LIBELLE_PIECE_PRISE = 'Prise de service actuelle';
+const ANCIEN_LIBELLE_DATE_PRISE = 'Date de prise de service';
+const LIBELLE_DATE_PRISE = 'Date de prise de service actuelle';
 const ANCIEN_LIBELLE_FONCTION = 'Fonction / profession';
 const LIBELLE_FONCTION = 'Profession (métier)';
 
@@ -922,9 +936,34 @@ function champsDefaut(): ChampFiche[] {
         exemple: 'Rectificatif n° 1102/MEPPSA-CAB du 05/11/2026',
       },
     ),
-    c('POSTE', 'DATE_PRISE_SERVICE', 'Date de prise de service', 'DATE', TOUS, {
+    c('POSTE', 'DATE_PRISE_SERVICE', LIBELLE_DATE_PRISE, 'DATE', TOUS, {
+      entetes: ['DATE DE PRISE DE SERVICE'],
       exemple: '02/10/2026',
     }),
+    c(
+      'POSTE',
+      'PREMIERE_PRISE_SERVICE',
+      'Est-ce sa toute première prise de service ?',
+      'LISTE',
+      AGENTS_ETAT,
+      {
+        options: [o('OUI', 'Oui', 'O', 'VRAI'), o('NON', 'Non', 'N', 'FAUX')],
+        aide: 'Oui : sa prise de service actuelle est aussi la première. Non : écrivez la première juste après. Fonctionnaires et contractuels seulement : le temps de volontaire ou de communautaire ne compte pas.',
+        exemple: 'Non',
+      },
+    ),
+    c(
+      'POSTE',
+      'DATE_PREMIERE_PRISE_SERVICE',
+      'Date de première prise de service',
+      'DATE',
+      [],
+      {
+        si: { champ: 'PREMIERE_PRISE_SERVICE', valeurs: ['NON'] },
+        aide: 'Les années de service partent de cette date. Inconnue : laissez vide, le système prend la plus ancienne prise de service écrite dans ses affectations et ses nominations.',
+        exemple: '04/10/2010',
+      },
+    ),
     c('POSTE', 'PRESENCE_POSTE', 'Présence au poste', 'LISTE', TOUS, {
       entetes: ['PRESENCE AU POSTE', 'PRESENCE AUPOSTE'],
       options: [o('OUI', 'Oui', 'PRESENT'), o('NON', 'Non', 'ABSENT')],
@@ -1096,7 +1135,7 @@ export function configDefaut(): ConfigRecensement {
       { code: 'SITUATION', libelle: 'Position et activité' },
     ],
     champs: champsDefaut(),
-    pieces: avecNominationsEtRectificatifs([
+    pieces: avecPiecesDuPoste([
       pe('ACTE_NAISSANCE', 'Acte de naissance', TOUS),
       pe('CNI', 'CNI ou autre pièce d’identité valide', TOUS),
       // Facultative (12/12/2026) : prise au recensement si possible, elle sert de photo de profil
@@ -1244,12 +1283,15 @@ export function mettreAJour(
   // de service, la note d'affectation, puis les nominations et les rectificatifs s'ajoutent aux pièces
   const c0 = {
     ...c1,
-    pieces: avecNominationsEtRectificatifs([
+    pieces: avecPiecesDuPoste([
       ...(c1.pieces ?? []).map((x) =>
         x.code === 'TEXTE_RECRUTEMENT' &&
         x.libelle === ANCIEN_LIBELLE_RECRUTEMENT
           ? { ...x, libelle: LIBELLE_RECRUTEMENT }
-          : x,
+          : x.code === 'PRISE_SERVICE' &&
+              x.libelle === ANCIEN_LIBELLE_PIECE_PRISE
+            ? { ...x, libelle: LIBELLE_PIECE_PRISE }
+            : x,
       ),
       ...[
         pieceActeDeces(),
@@ -1344,6 +1386,12 @@ export function mettreAJour(
       ? { ...x, colonnes: [...deja, ...neuves] }
       : x;
   });
+  // Révision 18 (30/12/2026) : « actuelle », sauf un libellé choisi par le DG ; la toute première suit
+  c.champs = c.champs.map((x) =>
+    x.code === 'DATE_PRISE_SERVICE' && x.libelle === ANCIEN_LIBELLE_DATE_PRISE
+      ? { ...x, libelle: LIBELLE_DATE_PRISE }
+      : x,
+  );
   const defaut = configDefaut();
   // Révisions 3 et 4 : chaque rubrique reçoit les en-têtes reconnus par défaut et les autres
   // écritures de ses valeurs (« PRESOLAIRE »…) ; ceux du DG sont gardés

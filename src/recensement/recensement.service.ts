@@ -49,6 +49,7 @@ import {
 import { motsDuNom, ressemblance } from '../common/ressemblance';
 import { pairesMemePersonne } from './memes-personnes';
 import { lignesSuivies, type SuiteLignes } from './pieces-lignes';
+import { SQL_ANCIENNETE_CONCERNE } from './premiere-prise';
 import { sansReponseNon } from './rectificatifs';
 import {
   laisseParCeChangement,
@@ -778,7 +779,12 @@ export class RecensementService {
               ? sqlAnneeRetraite(await this.agesRetraite())
               : '',
         }[par];
-    const concerne = par === 'retraite' ? ` AND ${SQL_RETRAITE_CONCERNE}` : '';
+    const concerne =
+      par === 'retraite'
+        ? ` AND ${SQL_RETRAITE_CONCERNE}`
+        : par === 'anciennete'
+          ? ` AND ${SQL_ANCIENNETE_CONCERNE}`
+          : '';
     if (!cle) {
       const [{ n }] = await this.agents.query<{ n: number }[]>(
         `SELECT count(*)::int AS n FROM agent_recense a WHERE ${where}`,

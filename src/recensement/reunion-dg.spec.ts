@@ -254,7 +254,7 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
     );
     expect(promo.obligatoirePour).toEqual([]);
     expect(m.ageRetraite).toBeNull();
-    expect(m.revision).toBe(17);
+    expect(m.revision).toBe(18);
     // Révision 15 (28/12/2026) : la note d'affectation elle-même, demandée à tous comme sa référence
     const note = m.pieces.filter((x) => x.code === 'NOTE_AFFECTATION');
     const sa = m.champs.find((x) => x.code === 'NOTE_AFFECTATION')!;
@@ -271,7 +271,7 @@ describe('Configuration enregistrée avant la réunion du 24/10', () => {
     const prise = m.pieces.filter((x) => x.code === 'PRISE_SERVICE');
     expect(prise.map((x) => [x.libelle, x.exigeePour])).toEqual([
       [
-        'Prise de service',
+        'Prise de service actuelle',
         m.champs.find((x) => x.code === 'DATE_PRISE_SERVICE')!.obligatoirePour,
       ],
     ]);

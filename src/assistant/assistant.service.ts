@@ -395,7 +395,7 @@ export class AssistantService {
       );
     if (par === 'anciennete')
       reserves.push(
-        'Années comptées depuis la date de prise de service écrite sur la fiche.',
+        'Années comptées depuis la première prise de service ; si elle n’est pas notée, la plus ancienne écrite sur la fiche. Fonctionnaires et contractuels seulement.',
       );
     // Ce qui n'est pas écrit sur les fiches comptées : dit à côté du chiffre
     const sans = async (
@@ -517,7 +517,7 @@ export class AssistantService {
           '10-19': '10 à 19 ans',
           '20-29': '20 à 29 ans',
           '30-99': '30 ans et plus',
-        }[cle] ?? 'Date de prise de service pas écrite'
+        }[cle] ?? 'Prise de service pas écrite'
       );
     if (par === 'cycle' && cle === 'HORS_ECOLE') return 'Pas dans une école';
     if (par === 'cycle' && cle === 'INCONNU') return 'École sans cycle';

@@ -63,6 +63,7 @@ describe('À la disposition de la DGRHAS ou d’une DDEPPSA', () => {
     const duPoste = [
       'NOTE_AFFECTATION',
       'DATE_PRISE_SERVICE',
+      'PREMIERE_PRISE_SERVICE',
       'PRESENCE_POSTE',
       'INSPECTION',
     ];
