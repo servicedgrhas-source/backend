@@ -182,6 +182,18 @@ export const sqlALaDisposition = (agent: string, structure: string) =>
   `coalesce((SELECT pd.regle IN ('DDEPPSA', 'DGRHAS') AND pd.apres = ${structure} FROM placement_fiche pd
     WHERE pd."agentId" = ${agent} ORDER BY pd.le DESC, pd.id DESC LIMIT 1), false)`;
 
+/**
+ * « Statut d'activité » de celui qui n'a plus de poste (relevé de ses fonctions…) et attend qu'on le
+ * réutilise (28/12/2026) : il est rattaché à la DDEPPSA ou à la DGRHAS, sans y travailler. À la
+ * différence de `sqlALaDisposition` (son école n'est pas connue), quelqu'un l'a dit.
+ */
+export const A_LA_DISPOSITION = 'A_LA_DISPOSITION';
+/** Les structures à la disposition desquelles un agent est mis. */
+export const TYPES_DE_DISPOSITION = ['DDEPPSA', 'DGRHAS'];
+/** … le dit de la fiche `donnees` rattachée à une structure de ce type. */
+export const sqlAttendUnPoste = (donnees: string, type: string) =>
+  `coalesce(${donnees}->>'STATUT_ACTIVITE' = '${A_LA_DISPOSITION}' AND ${type} IN ('${TYPES_DE_DISPOSITION.join("', '")}'), false)`;
+
 /** Un texte en majuscules sans accents (les mêmes lettres que `aPlat`). « a » désigne agent_recense. */
 const sqlAPlat = (champ: string) =>
   `trim(upper(translate(coalesce(a.donnees->>'${champ}', ''), 'àâäáãçéèêëíìîïñóòôöõúùûüýÿÀÂÄÁÃÇÉÈÊËÍÌÎÏÑÓÒÔÖÕÚÙÛÜÝŸ’\`', 'aaaaaceeeeiiiinooooouuuuyyAAAAACEEEEIIIINOOOOOUUUUYY''''')))`;
@@ -212,19 +224,19 @@ export const SQL_TYPE_PERSONNEL = (() => {
       FROM volontaire vt WHERE vt.id = a."volontaireId" AND vt.statut = 'EN_POSTE') END AS cat
   FROM (SELECT ${sqlAPlat('FONCTION')} AS f, ${sqlAPlat('FONCTION_STRUCTURE')} AS s,
     st.type AS st, st.sigle AS sigle,
-    ${sqlALaDisposition('a.id', 'a."structureId"')} AS inconnu
+    ${sqlALaDisposition('a.id', 'a."structureId"')} OR ${sqlAttendUnPoste('a.donnees', 'st.type')} AS inconnu
     FROM (SELECT 1) un LEFT JOIN structure st ON st.id = a."structureId") tp) tm) tq)`;
 })();
 
 /**
  * Rattaché à sa DDEPPSA (ou à la DGRHAS) faute d'école connue, par le placement du 30/11 : la
- * liste et la fiche disent « À la disposition de la DDEPPSA … » (DG, 15/12/2026). « s » désigne
- * la structure, « a » la fiche.
+ * liste et la fiche disent « À la disposition de la DDEPPSA … » (DG, 15/12/2026) ; de même pour
+ * celui qui y attend un poste (28/12/2026). « s » désigne la structure, « a » la fiche.
  */
-export const SQL_NOM_DU_RATTACHEMENT = `CASE WHEN ${sqlALaDisposition('a.id', 's.id')}
+export const SQL_NOM_DU_RATTACHEMENT = `CASE WHEN ${sqlALaDisposition('a.id', 's.id')} OR ${sqlAttendUnPoste('a.donnees', 's.type')}
   THEN 'À la disposition de la ' || coalesce(nullif(s.sigle, ''), s.nom) ELSE s.nom END`;
 
 /** Le lieu d'une fiche pour `typePersonnelDe` (même lecture que le SQL). */
 export const SQL_LIEU_DU_TYPE = `SELECT st.type, st.nom, st.sigle,
-  ${sqlALaDisposition('$1', 'st.id')} AS inconnu
+  ${sqlALaDisposition('$1', 'st.id')} OR ${sqlAttendUnPoste('(SELECT ad.donnees FROM agent_recense ad WHERE ad.id = $1)', 'st.type')} AS inconnu
   FROM structure st WHERE st.id = $2`;

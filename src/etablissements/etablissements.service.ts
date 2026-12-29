@@ -63,7 +63,14 @@ const HORS_POSTE_POSITION = [
  * En activité mais pas à son poste (DG, 24/10/2026) : en stage ou en formation (l'instituteur à
  * l'ENS), suspendu, absent de son poste ; il ne compte pas parmi les enseignants existants.
  */
-const HORS_POSTE_ACTIVITE = ['RETRAITE', 'SUSPENDU', 'STAGE', 'ABSENT'];
+const HORS_POSTE_ACTIVITE = [
+  'RETRAITE',
+  'SUSPENDU',
+  'STAGE',
+  'ABSENT',
+  // Sans poste, attend une affectation (28/12/2026)
+  'A_LA_DISPOSITION',
+];
 
 export interface AgentEcole {
   id: number;

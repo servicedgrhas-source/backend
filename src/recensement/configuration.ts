@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { cleCompacte, enTexte, normaliser } from '../common/texte';
 import { ParametresService } from '../core/core.service';
 import { Parametre } from '../entities';
+import { A_LA_DISPOSITION } from './types-personnel';
 
 /**
  * Configuration du recensement du personnel : la fiche de renseignements (rubriques, types,
@@ -214,7 +215,7 @@ const CLE = 'RECENSEMENT_CONFIG';
  * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…) ;
  * 6 : la photo d'identité devient facultative (12/12/2026) ; 7 : le nom du conjoint (15/12/2026).
  */
-const REVISION = 15;
+const REVISION = 16;
 /** Révision 8 (18/12/2026) : « Fonction / profession » devient « Profession (métier) ». */
 /** L'acte de divorce (19/12/2026) : facultatif, proposé dès qu'on choisit « Divorcé(e) ». */
 const pieceActeDivorce = () =>
@@ -412,6 +413,18 @@ const STATUTS_ACTIVITE = [
   o('MISSION', 'En mission'),
   o('ABSENT', 'Absent de son poste', 'ABSENT', 'ABANDON DE POSTE'),
   o('SUSPENDU', 'Suspendu'),
+  // Relevé de ses fonctions, sans poste : à la DDEPPSA ou à la DGRHAS de le réutiliser (28/12/2026)
+  o(
+    A_LA_DISPOSITION,
+    'À la disposition (attend une affectation)',
+    'À LA DISPOSITION',
+    'À LA DISPOSITION DE LA DGRHAS',
+    'À LA DISPOSITION DE LA DDEPPSA',
+    'RELEVÉ DE SES FONCTIONS',
+    'RELEVÉE DE SES FONCTIONS',
+    'EN ATTENTE D’AFFECTATION',
+    'SANS POSTE',
+  ),
 ];
 
 function champsDefaut(): ChampFiche[] {
@@ -1138,6 +1151,17 @@ export function mettreAJour(
                 ? EXEMPLE_ENFANTS
                 : x.exemple,
           }
+        : x,
+    );
+  // Révision 16 (28/12/2026) : « À la disposition » s'ajoute aux statuts d'activité
+  const aLaDisposition = STATUTS_ACTIVITE.find(
+    (x) => x.code === A_LA_DISPOSITION,
+  )!;
+  if (depuis < 16)
+    c.champs = (c.champs ?? []).map((x) =>
+      x.code === 'STATUT_ACTIVITE' &&
+      !(x.options ?? []).some((y) => y.code === A_LA_DISPOSITION)
+        ? { ...x, options: [...(x.options ?? []), aLaDisposition] }
         : x,
     );
   const defaut = configDefaut();

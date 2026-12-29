@@ -91,6 +91,8 @@ import {
   typePersonnelDe,
   SQL_LIEU_DU_TYPE,
   SQL_NOM_DU_RATTACHEMENT,
+  A_LA_DISPOSITION,
+  TYPES_DE_DISPOSITION,
   type LieuDuType,
 } from './types-personnel';
 
@@ -126,7 +128,8 @@ export interface FiltresAgents extends CriteresAgents {
   effectif?: string;
   /**
    * Où la fiche est rattachée : un type de structure (ETABLISSEMENT, INSPECTION, DDEPPSA…), ou
-   * SANS_LIEU (aucune structure, un lieu de service écrit), SANS_RIEN (ni structure ni lieu écrit).
+   * SANS_LIEU (aucune structure, un lieu de service écrit), SANS_RIEN (ni structure ni lieu écrit),
+   * A_LA_DISPOSITION (sans poste, attend une affectation à la DDEPPSA ou à la DGRHAS, 28/12/2026).
    */
   rattachement?: string;
   /**
@@ -155,6 +158,17 @@ export interface FicheDto {
   recensement?: boolean;
   /** Création : une fiche rejetée par le DG ne compte pas comme « déjà recensé » (ajouts du terrain). */
   ignorerRejetes?: boolean;
+}
+
+/**
+ * Une rubrique refusée à l'envoi du terrain (28/12/2026). Une seule case fausse (une adresse e-mail mal
+ * écrite) retenait toute la fiche sur le téléphone : elle seule y reste à corriger, le reste est enregistré.
+ */
+export interface RubriqueRefusee {
+  code: string;
+  erreur: string;
+  /** Cette identité est déjà celle d'un autre agent : l'équipe peut dire que c'est une autre personne. */
+  deja?: boolean;
 }
 
 export interface ChangementStatutDto {
@@ -646,6 +660,8 @@ export class RecensementService {
       conds.push(`a."structureId" IS NULL AND ${lieuEcrit}`);
     else if (f.rattachement === 'SANS_RIEN')
       conds.push(`a."structureId" IS NULL AND NOT (${lieuEcrit})`);
+    else if (f.rattachement === A_LA_DISPOSITION)
+      ajouter(`a.donnees->>'STATUT_ACTIVITE' = $X`, A_LA_DISPOSITION);
     else if (f.rattachement && /^[A-Z_]{1,40}$/.test(f.rattachement))
       ajouter(
         `EXISTS (SELECT 1 FROM structure s WHERE s.id = a."structureId" AND s.type = $X)`,
@@ -1084,14 +1100,25 @@ export class RecensementService {
 
   /* ------------------------------ Écriture ------------------------------ */
 
-  /** Valeurs d'un formulaire, contrôlées une à une. Une valeur mal écrite est refusée avec son explication. */
-  lireDonnees(c: ConfigRecensement, brutes: Record<string, unknown>) {
+  /**
+   * Valeurs d'un formulaire, contrôlées une à une. Une valeur mal écrite est refusée avec son
+   * explication ; avec « refus » (envoi du terrain), elle est mise de côté et les autres passent.
+   */
+  lireDonnees(
+    c: ConfigRecensement,
+    brutes: Record<string, unknown>,
+    refus?: RubriqueRefusee[],
+  ) {
     const donnees: Record<string, unknown> = {};
     for (const ch of c.champs) {
       if (!(ch.code in brutes)) continue;
       const lu = lireValeur(ch, brutes[ch.code]);
-      if (lu.erreur)
-        throw new BadRequestException(`${ch.libelle} : ${lu.erreur}.`);
+      if (lu.erreur) {
+        if (!refus)
+          throw new BadRequestException(`${ch.libelle} : ${lu.erreur}.`);
+        refus.push({ code: ch.code, erreur: `${lu.erreur}.` });
+        continue;
+      }
       if (!estVide(lu.valeur))
         donnees[ch.code] =
           ch.code === 'NOMS_PRENOMS'
@@ -1242,45 +1269,67 @@ export class RecensementService {
   }
 
   /**
-   * Échelon saisi qui n'existe pas (DG, 29/10/2026 : « l'échelon de plus de 16 n'existe pas, après 16
-   * c'est hors classe ») : refusé avec ce qu'il faut écrire. Une valeur déjà là et non modifiée ne
-   * bloque pas l'enregistrement (elle reste signalée dans les anomalies).
+   * Ce que la fiche refuse au-delà du format : l'année d'obtention impossible, l'échelon hors de sa
+   * grille. « lues » : ce qu'on écrit, « base » : ce que la fiche garde. Avec « refus » (envoi du terrain,
+   * 28/12/2026), la rubrique fausse sort de ce qu'on écrit et le reste passe.
    */
-  private async verifierEchelon(
+  private async verifierSaisie(
+    statut: string,
+    lues: Record<string, unknown>,
+    base: Record<string, unknown>,
+    refus?: RubriqueRefusee[],
+  ) {
+    const ecarter = (code: string, libelle: string, erreur: string) => {
+      if (!refus) throw new BadRequestException(`${libelle} : ${erreur}.`);
+      delete lues[code];
+      refus.push({ code, erreur: `${erreur}.` });
+    };
+    for (const f of this.anneesFausses({ ...base, ...lues }, base))
+      ecarter(f.code, f.libelle, f.erreur);
+    // (l'échelon est faux, ou c'est l'échelle choisie qui ne l'a pas : celle des deux qu'on écrit)
+    for (const code of ['ECHELON', 'ECHELLE']) {
+      if (refus && !(code in lues)) continue;
+      const erreur = await this.echelonFaux(statut, { ...base, ...lues }, base);
+      if (!erreur) break;
+      ecarter(code, 'Échelon', erreur);
+    }
+  }
+
+  /**
+   * Échelon saisi qui n'existe pas (DG, 29/10/2026 : « l'échelon de plus de 16 n'existe pas, après 16
+   * c'est hors classe ») : ce qu'il faut écrire. Une valeur déjà là et non modifiée ne bloque pas
+   * l'enregistrement (elle reste signalée dans les anomalies).
+   */
+  private async echelonFaux(
     statut: string,
     donnees: Record<string, unknown>,
-    avant?: Record<string, unknown>,
-  ) {
-    this.verifierAnnees(donnees, avant);
-    if (!['FONCTIONNAIRE', 'CONTRACTUEL'].includes(statut)) return;
+    avant: Record<string, unknown>,
+  ): Promise<string | null> {
+    if (!['FONCTIONNAIRE', 'CONTRACTUEL'].includes(statut)) return null;
     const v = enTexte(donnees.ECHELON);
-    if (!v) return;
+    if (!v) return null;
     if (
-      avant &&
       enTexte(avant.ECHELON) === v &&
       enTexte(avant.ECHELLE) === enTexte(donnees.ECHELLE)
     )
-      return;
+      return null;
     const echelles = echellesDe(
       await this.agents.query(
         `SELECT code, libelle, donnees FROM referentiel WHERE type = 'ECHELLE' AND actif`,
       ),
     );
-    const erreur = echelonHorsGrille(
-      v,
-      trouverEchelle(echelles, donnees.ECHELLE),
-    );
-    if (erreur) throw new BadRequestException(`Échelon : ${erreur}.`);
+    return echelonHorsGrille(v, trouverEchelle(echelles, donnees.ECHELLE));
   }
 
   /**
    * Années d'obtention (diplôme professionnel, autres diplômes) : une année de quatre chiffres, entre
    * 1940 et cette année (DG, 30/10/2026). Une valeur déjà là et non modifiée ne bloque pas.
    */
-  private verifierAnnees(
+  private anneesFausses(
     donnees: Record<string, unknown>,
-    avant?: Record<string, unknown>,
+    avant: Record<string, unknown>,
   ) {
+    const fausses: { code: string; libelle: string; erreur: string }[] = [];
     const fin = new Date().getFullYear();
     const fausse = (v: unknown) => {
       const t = enTexte(v).trim();
@@ -1291,11 +1340,13 @@ export class RecensementService {
     if (
       fausse(donnees.PROMOTION_FORMATION) &&
       enTexte(donnees.PROMOTION_FORMATION) !==
-        enTexte(avant?.PROMOTION_FORMATION)
+        enTexte(avant.PROMOTION_FORMATION)
     )
-      throw new BadRequestException(
-        `Année d’obtention : ${message(donnees.PROMOTION_FORMATION)}.`,
-      );
+      fausses.push({
+        code: 'PROMOTION_FORMATION',
+        libelle: 'Année d’obtention',
+        erreur: message(donnees.PROMOTION_FORMATION),
+      });
     const lignes = (v: unknown) =>
       Array.isArray(v)
         ? (v as unknown[]).map((l) =>
@@ -1304,15 +1355,25 @@ export class RecensementService {
               : null,
           )
         : [];
-    const anciennes = new Set(lignes(avant?.AUTRES_DIPLOMES).map(enTexte));
+    const anciennes = new Set(lignes(avant.AUTRES_DIPLOMES).map(enTexte));
     const f = lignes(donnees.AUTRES_DIPLOMES).find(
       (a) => fausse(a) && !anciennes.has(enTexte(a)),
     );
     if (f !== undefined)
-      throw new BadRequestException(`Autres diplômes : ${message(f)}.`);
+      fausses.push({
+        code: 'AUTRES_DIPLOMES',
+        libelle: 'Autres diplômes',
+        erreur: message(f),
+      });
+    return fausses;
   }
 
-  async creer(u: UtilisateurConnecte, dto: FicheDto) {
+  /** « refus » (envoi du terrain) : les rubriques fausses y sont mises, l'agent est créé avec le reste. */
+  async creer(
+    u: UtilisateurConnecte,
+    dto: FicheDto,
+    refus?: RubriqueRefusee[],
+  ) {
     const c = this.config.get();
     const p = await this.perimetre(u);
     const statut = this.config.statut(dto.statut);
@@ -1320,8 +1381,8 @@ export class RecensementService {
       throw new BadRequestException(
         'Choisissez le type d’agent (fonctionnaire, contractuel, volontaire…).',
       );
-    const donnees = this.lireDonnees(c, dto.donnees ?? {});
-    await this.verifierEchelon(statut.code, donnees);
+    const donnees = this.lireDonnees(c, dto.donnees ?? {}, refus);
+    await this.verifierSaisie(statut.code, donnees, {}, refus);
     const col = await this.colonnes(donnees);
     if (!col.nomComplet)
       throw new BadRequestException('Écrivez les noms et prénoms de l’agent.');
@@ -1437,7 +1498,70 @@ export class RecensementService {
     return lignes;
   }
 
-  async modifier(u: UtilisateurConnecte, id: number, dto: FicheDto) {
+  /**
+   * L'identité corrigée sur le terrain est déjà celle d'un autre agent : ce qui est pris (le matricule ;
+   * le nom et la date de naissance) reste comme avant et le reste de la fiche passe. L'équipe voit de qui
+   * il s'agit, et peut confirmer que c'est une autre personne (28/12/2026). Un homonyme déjà connu ne
+   * retient pas le matricule que l'on vient d'écrire.
+   */
+  private async garderIdentite(
+    a: AgentRecense,
+    avant: Record<string, unknown>,
+    nouvelle: {
+      nomNormalise: string;
+      dateNaissance: string | null;
+      matricule: string | null;
+    },
+    envoyees: Record<string, unknown>,
+    refus: RubriqueRefusee[],
+  ) {
+    const changees = (codes: string[]) =>
+      codes.filter((k) => enTexte(avant[k]) !== enTexte(a.donnees[k]));
+    const garder = (
+      codes: string[],
+      pris: { nomComplet: string; numeroFiche: string }[],
+      raison: string,
+    ) => {
+      if (!pris.length) return;
+      const qui = pris
+        .map((d) => `${d.nomComplet} (${d.numeroFiche})`)
+        .join(', ');
+      for (const code of codes) {
+        if (estVide(avant[code])) delete a.donnees[code];
+        else a.donnees[code] = avant[code];
+        if (code in envoyees)
+          refus.push({ code, erreur: `${raison} ${qui}.`, deja: true });
+      }
+    };
+    const matricule = changees(['MATRICULE_SOLDE']);
+    const nom = changees(['NOMS_PRENOMS', 'DATE_NAISSANCE']);
+    if (matricule.length)
+      garder(
+        matricule,
+        await this.semblables('', null, nouvelle.matricule, a.id),
+        'Ce matricule est déjà celui de',
+      );
+    if (nom.length)
+      garder(
+        nom,
+        await this.semblables(
+          nouvelle.nomNormalise,
+          nouvelle.dateNaissance,
+          null,
+          a.id,
+        ),
+        'Déjà recensé sous ce nom :',
+      );
+    return this.colonnes(a.donnees);
+  }
+
+  /** « refus » (envoi du terrain) : les rubriques fausses y sont mises et restent comme avant, le reste passe. */
+  async modifier(
+    u: UtilisateurConnecte,
+    id: number,
+    dto: FicheDto,
+    refus?: RubriqueRefusee[],
+  ) {
     const c = this.config.get();
     const p = await this.perimetre(u);
     const a = await this.trouver(u, id);
@@ -1456,22 +1580,25 @@ export class RecensementService {
       }
     }
     if (dto.donnees) {
-      const donnees = this.lireDonnees(c, dto.donnees);
-      // Les rubriques envoyées vides sont effacées ; celles qui ne sont pas envoyées restent
+      const donnees = this.lireDonnees(c, dto.donnees, refus);
+      // Les rubriques envoyées vides sont effacées ; celles qui ne sont pas envoyées, ou refusées, restent
       for (const k of Object.keys(dto.donnees))
-        if (!(k in donnees)) delete a.donnees[k];
-      await this.verifierEchelon(
-        a.statut,
-        { ...a.donnees, ...donnees },
-        a.donnees,
-      );
+        if (!(k in donnees) && !refus?.some((x) => x.code === k))
+          delete a.donnees[k];
+      await this.verifierSaisie(a.statut, donnees, a.donnees, refus);
       a.donnees = { ...a.donnees, ...donnees };
       if (!('CYCLE_DIPLOME' in dto.donnees))
         suivreDiplome(await this.cyclesDesDiplomes(), avant, a.donnees);
     }
     let col = await this.colonnes(a.donnees);
-    if (!col.nomComplet)
-      throw new BadRequestException('Écrivez les noms et prénoms de l’agent.');
+    if (!col.nomComplet) {
+      const erreur = 'Écrivez les noms et prénoms de l’agent.';
+      const nom = (avant as Record<string, unknown>).NOMS_PRENOMS;
+      if (!refus || estVide(nom)) throw new BadRequestException(erreur);
+      refus.push({ code: 'NOMS_PRENOMS', erreur });
+      a.donnees.NOMS_PRENOMS = nom;
+      col = await this.colonnes(a.donnees);
+    }
     const r = await this.rattachement(
       u,
       p,
@@ -1481,6 +1608,13 @@ export class RecensementService {
     // Structure choisie ou changée : ses rubriques (lieu, inspection, département…) suivent
     if (r.structureId !== avant._structure && r.structure) {
       await this.completerDepuisStructure(a.donnees, r.structure);
+      // Placé dans une école, un bureau… : il n'est plus « à la disposition » (28/12/2026 ; la base fait
+      // de même pour tout autre enregistrement, déclencheur disposition_suit_structure)
+      if (
+        a.donnees.STATUT_ACTIVITE === A_LA_DISPOSITION &&
+        !TYPES_DE_DISPOSITION.includes(r.structure.type)
+      )
+        delete a.donnees.STATUT_ACTIVITE;
       col = await this.colonnes(a.donnees);
     }
     Object.assign(a, col, {
@@ -1499,10 +1633,20 @@ export class RecensementService {
         col.matricule,
         a.id,
       );
-      if (deja.length)
+      if (deja.length && !refus)
         throw new BadRequestException(
           `Déjà recensé : ${deja.map((d) => `${d.nomComplet} (${d.numeroFiche})`).join(', ')}. Ouvrez sa fiche, ou confirmez s’il s’agit d’une autre personne.`,
         );
+      if (deja.length && refus) {
+        col = await this.garderIdentite(
+          a,
+          avant,
+          col,
+          dto.donnees ?? {},
+          refus,
+        );
+        Object.assign(a, col, { departementId: r.departementId });
+      }
     }
     this.appliquerEvaluation(
       a,
@@ -1514,10 +1658,12 @@ export class RecensementService {
       a.structureId =
         (await this.agents.findOne({ where: { id: a.id } }))?.structureId ??
         null;
+    // (une rubrique absente qui devient vide, comme l'inspection à la DGRHAS, n'est pas un changement)
     const changes = Object.keys({ ...avant, ...a.donnees }).filter(
       (k) =>
         !k.startsWith('_') &&
-        JSON.stringify(avant[k]) !== JSON.stringify(a.donnees[k]),
+        JSON.stringify((avant as Record<string, unknown>)[k] ?? null) !==
+          JSON.stringify(a.donnees[k] ?? null),
     );
     if (avant._statut !== a.statut) changes.unshift('TYPE_AGENT');
     if (avant._structure !== a.structureId) changes.push('STRUCTURE');

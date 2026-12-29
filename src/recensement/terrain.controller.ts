@@ -214,7 +214,11 @@ export class TerrainController {
   async paquet(
     @Utilisateur() u: UtilisateurConnecte,
     @Param('id', ParseIntPipe) id: number,
+    /** Ce que l'appareil a déjà (son empreinte) : l'école ne revient que si elle a changé (28/12/2026). */
+    @Query('empreinte') empreinte?: string,
   ) {
+    if (empreinte !== undefined)
+      return this.service.paquetSiChange(u, id, String(empreinte));
     return this.avecChoix(await this.service.paquet(u, id));
   }
 
@@ -428,8 +432,12 @@ export class TerrainController {
   @HttpCode(200)
   envoyer(
     @Utilisateur() u: UtilisateurConnecte,
-    @Body() corps: { modifications?: ModificationTerrain[] },
+    @Body() corps: { modifications?: ModificationTerrain[]; partiel?: boolean },
   ) {
-    return this.service.envoyer(u, corps?.modifications ?? []);
+    return this.service.envoyer(
+      u,
+      corps?.modifications ?? [],
+      corps?.partiel === true,
+    );
   }
 }

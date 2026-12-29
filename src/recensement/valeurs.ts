@@ -2,6 +2,7 @@ import { dernieresPromotions } from './pieces-lignes';
 import { codeDepartement } from '../common/referentiels';
 import { cleCompacte, enTexte, lireDate, normaliser } from '../common/texte';
 import { type CycleDUnDiplome, cycleDuDiplome } from './cycle-diplome';
+import { A_LA_DISPOSITION } from './types-personnel';
 import type {
   ChampFiche,
   ColonneTableau,
@@ -367,6 +368,25 @@ export interface Evaluation {
 }
 
 /**
+ * À la disposition de la DDEPPSA ou de la DGRHAS (28/12/2026) : sans poste, il n'a ni fonction dans
+ * une structure, ni affectation, ni prise de service, ni présence à prouver, ni inspection. Une valeur
+ * déjà écrite reste sur sa fiche ; vide, elle n'est plus réclamée.
+ */
+export const SANS_OBJET_SANS_POSTE = {
+  champs: [
+    'FONCTION_STRUCTURE',
+    'NOTE_AFFECTATION',
+    'DATE_PRISE_SERVICE',
+    'PRESENCE_POSTE',
+    'REFERENCE_PRESENCE',
+    'INSPECTION',
+  ],
+  pieces: ['NOTE_AFFECTATION', 'PRISE_SERVICE', 'ATTESTATION_PRESENCE'],
+};
+const attendUnPoste = (donnees: Record<string, unknown>) =>
+  donnees.STATUT_ACTIVITE === A_LA_DISPOSITION;
+
+/**
  * Ce qui manque à une fiche, pour son type d'agent : rubriques obligatoires vides, pièces exigées
  * absentes (une par enfant, une par promotion…), valeurs à vérifier et règles de cohérence.
  */
@@ -380,13 +400,17 @@ export function evaluer(
   let fournis = 0;
   const champs: string[] = [];
   const aVerifier: string[] = [];
+  const sansPoste = attendUnPoste(donnees);
   for (const ch of config.champs) {
     if (!ch.actif) continue;
     const v = donnees[ch.code];
     if (!estVide(v) && horsListe(ch, v)) aVerifier.push(ch.code);
     if (
       !ch.obligatoirePour.includes(statut) ||
-      !conditionRemplie(ch.si, donnees)
+      !conditionRemplie(ch.si, donnees) ||
+      (sansPoste &&
+        estVide(v) &&
+        SANS_OBJET_SANS_POSTE.champs.includes(ch.code))
     )
       continue;
     exiges++;
@@ -398,7 +422,10 @@ export function evaluer(
     if (
       !p.actif ||
       !p.exigeePour.includes(statut) ||
-      !conditionRemplie(p.si, donnees)
+      !conditionRemplie(p.si, donnees) ||
+      (sansPoste &&
+        !piecesFournies[p.code] &&
+        SANS_OBJET_SANS_POSTE.pieces.includes(p.code))
     )
       continue;
     const nombre = p.nombreSelon ? nombreDe(donnees[p.nombreSelon]) : 1;

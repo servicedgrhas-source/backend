@@ -290,4 +290,29 @@ describe('Outil de détection : règles', () => {
   it('le score redescend de moitié à chaque demi-vie', () => {
     expect(scoreDecru(80, 30 * 60_000, 30)).toBeCloseTo(40);
   });
+
+  // 28/12/2026 : l'école ouverte sur un téléphone suit ce que les autres envoient (une lecture toutes les
+  // 2 minutes et demie, jamais plus souvent : au-dessous de 2 minutes, un écran ouvert passerait pour un programme)
+  it('une école laissée ouverte toute la journée sur un téléphone n’est jamais signalée', () => {
+    const e = etatVide(T0);
+    const g: Gain[] = [];
+    for (let t = T0; t < T0 + 9 * 3_600_000; t += 150_000)
+      g.push(...appel(e, t, 'recensement/terrain/ecole/12?empreinte=abc'));
+    expect(g).toEqual([]);
+  });
+
+  it('… et sur deux téléphones du même compte, elle reste loin de l’alerte', () => {
+    const e = etatVide(T0);
+    let score = 0;
+    let haut = 0;
+    let avant = T0;
+    for (let t = T0; t < T0 + 9 * 3_600_000; t += 75_000) {
+      score =
+        scoreDecru(score, t - avant, 30) +
+        points(appel(e, t, 'recensement/terrain/ecole/12?empreinte=abc'));
+      avant = t;
+      haut = Math.max(haut, score);
+    }
+    expect(haut).toBeLessThanOrEqual(45);
+  });
 });
