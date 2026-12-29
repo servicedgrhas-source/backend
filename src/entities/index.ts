@@ -1050,6 +1050,12 @@ export class Structure {
   /** Le responsable n'assure qu'un intérim. */
   @Column({ type: 'boolean', default: false }) responsableInterim: boolean;
   /**
+   * Le dernier chef, quand son départ a rendu le poste vacant tout seul (29/12/2026) : on dit pourquoi
+   * il est vacant, et il le retrouve si c'était une erreur. Vide dès que le bureau en décide.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  ancienResponsable: AncienResponsable | null;
+  /**
    * Emploi du temps propre à l'école (DG, 28/10/2026) : jours de cours, créneaux de la journée,
    * heures d'un enseignant par semaine. Vide : les réglages généraux (Administration › Paramètres).
    */
@@ -1712,6 +1718,18 @@ export class BesoinEtablissement {
 }
 
 /* ============================ Recensement du personnel ============================ */
+
+/** Celui qui tenait un poste de chef devenu vacant à son départ (29/12/2026). */
+export interface AncienResponsable {
+  agentId: number;
+  /** Sa structure et sa fonction en partant, telles que sa fiche les disait. */
+  structureId: number | null;
+  fonction: string;
+  interim: boolean;
+  /** Mis à la disposition de la DGRHAS ou d'une DDEPPSA, ne travaille plus ici, inconnu ici. */
+  motif: 'DISPOSITION' | 'PARTI' | 'INCONNU';
+  le: string;
+}
 
 /** Un statut de l'agent dans son parcours : depuis quand, et par quel texte (intégration, note…). */
 export interface EtapeStatut {

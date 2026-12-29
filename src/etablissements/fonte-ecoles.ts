@@ -186,6 +186,7 @@ const A_COMPLETER: [string, string][][] = [
   [
     ['responsableId', 'int'],
     ['responsableInterim', 'boolean'],
+    ['ancienResponsable', 'jsonb'],
   ],
 ];
 const COLONNES = A_COMPLETER.flat();
@@ -246,6 +247,8 @@ export async function fondreEcoles(
     for (const bloc of A_COMPLETER)
       if (g[bloc[0][0]] == null && f[bloc[0][0]] != null)
         for (const [c] of bloc) g[c] = f[c];
+    // (poste vacant des deux côtés : on sait toujours qui l'a laissé, il le retrouve s'il revient)
+    if (g.responsableId == null) g.ancienResponsable ??= f.ancienResponsable;
   }
   await q.query(
     `UPDATE structure s SET "anciensNoms" = v."anciensNoms", ${COLONNES.map(([c]) => `"${c}" = v."${c}"`).join(', ')}

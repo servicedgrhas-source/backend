@@ -41,6 +41,7 @@ import {
 import { CarriereService } from './carriere.service';
 import { demandeeSurLeTerrain, placer } from './configuration';
 import { CATEGORIE } from '../nominations/categories';
+import { postesLaisses } from './poste-du-chef';
 import {
   A_LA_DISPOSITION,
   sqlALaDisposition,
@@ -99,6 +100,14 @@ const PIECES_PRISES = `coalesce((SELECT array_agg(DISTINCT x) FROM piece_recense
     WHERE pr."agentId" = agent_recense.id), '{}') AS "piecesPrises"`;
 
 const LIEU_RECENSEMENT = 'Recensement · ';
+const LIEU_DISPOSITION = `${LIEU_RECENSEMENT}à la disposition, dit sur place`;
+/** « Relevé de ses fonctions » : sa mise à la disposition, dite avec ce retrait (`pf`), et où il attend. */
+const DISPOSITION_DU_RETRAIT = `LEFT JOIN LATERAL (
+  SELECT m.id, px.apres AS vers FROM modification_recensement m JOIN placement_fiche px ON px."agentId" = m."agentId"
+   WHERE m."agentId" = pf."agentId" AND m.etat <> 'REJETEE' AND NOT m.proposition
+     AND m.champs->'STATUT_ACTIVITE'->>'apres' = '${A_LA_DISPOSITION}'
+     AND px.id > pf.id AND px.lieu = '${LIEU_DISPOSITION}' AND px.avant = pf.apres
+   ORDER BY m.id DESC, px.id DESC LIMIT 1) d ON true`;
 /** De quoi reconnaître une fiche au contrôle, à côté de celle à garder. */
 export interface FicheASignaler {
   id: number;
@@ -813,12 +822,7 @@ export class TerrainService implements OnApplicationBootstrap {
   ) {
     await this.ds.query(
       `INSERT INTO placement_fiche ("agentId", avant, apres, regle, lieu) VALUES ($1, $2, $3, 'RECENSEMENT', $4)`,
-      [
-        agentId,
-        avant,
-        apres,
-        `${LIEU_RECENSEMENT}à la disposition, dit sur place`,
-      ],
+      [agentId, avant, apres, LIEU_DISPOSITION],
     );
   }
 
@@ -1695,6 +1699,11 @@ export class TerrainService implements OnApplicationBootstrap {
         'structures' in p ? p.structures : null,
       ],
     );
+    // Le chef parti : ses postes devenus vacants, « Annuler le retrait » les lui rend (29/12/2026)
+    const postes = await postesLaisses(
+      this.ds,
+      lignes.filter((l) => l.retireVers).map((l) => l.agentId),
+    );
     // Le statut en clair : deux fiches au même nom se départagent avant une fusion
     const enClair = (f: FicheASignaler) => ({
       ...f,
@@ -1702,6 +1711,7 @@ export class TerrainService implements OnApplicationBootstrap {
     });
     return lignes.map((l) => ({
       ...l,
+      postes: l.retireVers ? postes.get(l.agentId) : undefined,
       agent: enClair(l.agent),
       garder: l.garder && enClair(l.garder),
     }));
@@ -1855,6 +1865,8 @@ export class TerrainService implements OnApplicationBootstrap {
     precision: {
       observation: string | null;
       donnees?: unknown;
+      /** La structure visitée (`ecole` : son bureau, quand il en a un). */
+      visitee: number;
     },
   ) {
     const { observation } = precision;
@@ -1902,7 +1914,10 @@ export class TerrainService implements OnApplicationBootstrap {
     // Ne travaille plus ici, inconnu ici : retiré de la structure tout de suite (15/12/2026 :
     // « pas obligé d'être validé pour prendre effet ») ; le contrôle peut annuler
     if (presence === 'PARTI' || presence === 'INCONNU')
-      await this.retirerDeLaStructure(u, agentId, ecole, sig.id);
+      await this.retirerDeLaStructure(u, agentId, ecole, sig.id, {
+        motif: presence,
+        visitee: precision.visitee,
+      });
   }
 
   /** Vrai s'il n'était ici qu'« en plus » de son école (constat « travaille aussi ici »). */
@@ -1971,17 +1986,20 @@ export class TerrainService implements OnApplicationBootstrap {
     agentId: number,
     structureId: number,
     signalementId: number,
+    depart: { motif: 'PARTI' | 'INCONNU'; visitee: number },
   ) {
     const [a] = await this.ds.query<
       {
         structureId: number | null;
         departementId: number | null;
         nom: string;
+        fonction: string | null;
       }[]
     >(
       // (fiche sans département : celui de son école ou de son service départemental, 19/12/2026 ;
       // une structure centrale n'en a pas : la DGRHAS)
-      `SELECT a."structureId", a."nomComplet" AS nom, coalesce(a."departementId", s."departementId") AS "departementId"
+      `SELECT a."structureId", a."nomComplet" AS nom, coalesce(a."departementId", s."departementId") AS "departementId",
+              a.donnees->>'FONCTION_STRUCTURE' AS fonction
          FROM agent_recense a LEFT JOIN structure s ON s.id = a."structureId" WHERE a.id = $1`,
       [agentId],
     );
@@ -2024,6 +2042,18 @@ export class TerrainService implements OnApplicationBootstrap {
         signalement: signalementId,
       },
     );
+    // Le chef s'en va : son poste devient vacant, ici et dans les services et bureaux d'ici ; un poste
+    // qu'on lui a donné ailleurs reste le sien (29/12/2026)
+    const dici = await this.ds.query<{ id: number }[]>(
+      `WITH ${unitesSql('s.id = ANY($1)')} SELECT DISTINCT id FROM u`,
+      [[structureId, depart.visitee]],
+    );
+    await this.rec.libererSesPostes(
+      u,
+      { id: agentId, nom: a.nom, structureId, fonction: a.fonction },
+      depart.motif,
+      dici.map((x) => x.id),
+    );
   }
 
   /**
@@ -2040,8 +2070,10 @@ export class TerrainService implements OnApplicationBootstrap {
       `WITH ${unitesSql('s.id = $2')}
        SELECT sg.id FROM signalement_terrain sg JOIN u ON u.id = sg."structureId"
          JOIN placement_fiche pf ON pf."agentId" = sg."agentId" AND pf.lieu = $3 || sg.id
-         JOIN agent_recense a ON a.id = sg."agentId" AND a."structureId" = pf.apres
+         JOIN agent_recense a ON a.id = sg."agentId"
+         ${DISPOSITION_DU_RETRAIT}
         WHERE sg."agentId" = $1 AND sg.etat IN ('PARTI', 'INCONNU') AND NOT sg.traite
+          AND a."structureId" = coalesce(d.vers, pf.apres)
         ORDER BY sg.id DESC LIMIT 1`,
       [agentId, ecole, `${LIEU_RECENSEMENT}retrait · signalement `],
     );
@@ -2053,7 +2085,11 @@ export class TerrainService implements OnApplicationBootstrap {
       );
   }
 
-  /** Le contrôle annule un retrait du recensement : l'agent revient dans sa structure. */
+  /**
+   * Le contrôle annule un retrait du recensement : l'agent revient dans sa structure. « Relevé de ses
+   * fonctions » l'avait aussi mis à la disposition : cette modification s'annule avec, il retrouve sa
+   * fonction et, s'il était le chef, son poste (29/12/2026).
+   */
   async annulerRetrait(
     u: UtilisateurConnecte,
     id: number,
@@ -2065,10 +2101,14 @@ export class TerrainService implements OnApplicationBootstrap {
         avant: number;
         apres: number;
         structureId: number | null;
+        /** La modification qui l'a mis à la disposition avec ce retrait, et où il attend. */
+        disposition: number | null;
+        attendA: number;
       }[]
     >(
-      `SELECT pf."agentId", pf.avant, pf.apres, a."structureId" FROM placement_fiche pf
-         JOIN agent_recense a ON a.id = pf."agentId"
+      `SELECT pf."agentId", pf.avant, pf.apres, a."structureId", d.id AS disposition, coalesce(d.vers, pf.apres) AS "attendA"
+         FROM placement_fiche pf JOIN agent_recense a ON a.id = pf."agentId"
+         ${DISPOSITION_DU_RETRAIT}
         WHERE pf.lieu = $1 ORDER BY pf.id DESC LIMIT 1`,
       [`${LIEU_RECENSEMENT}retrait · signalement ${id}`],
     );
@@ -2081,10 +2121,23 @@ export class TerrainService implements OnApplicationBootstrap {
       [`${LIEU_RECENSEMENT}retrait annulé · signalement ${id}`],
     );
     if (deja) throw new BadRequestException('Ce retrait est déjà annulé.');
-    if (r.structureId !== r.apres)
+    if (r.structureId !== r.attendA)
       throw new BadRequestException(
         'L’agent a déjà changé de structure depuis : ouvrez sa fiche pour choisir où il travaille.',
       );
+    if (r.disposition) {
+      // (déjà validée au contrôle : elle s'annule aussi, sinon il reviendrait sans fonction)
+      await this.ds.query(
+        `UPDATE modification_recensement SET etat = 'A_CONTROLER' WHERE id = $1`,
+        [r.disposition],
+      );
+      await this.rec.controlerModifications(
+        { ...u, role: 'AGENT' },
+        [r.disposition],
+        'REJETER',
+        `Annulée avec son départ (${pourquoi})`,
+      );
+    }
     if (r.avant !== r.apres)
       await this.ds.query(
         `UPDATE agent_recense SET "structureId" = $2, "modifieLe" = now() WHERE id = $1`,
@@ -2104,6 +2157,7 @@ export class TerrainService implements OnApplicationBootstrap {
       [id, `${u.nom} (${pourquoi})`],
     );
     await this.oublierDepart(r.agentId, r.avant);
+    await this.rec.rendreSesPostes(u, r.agentId);
     await this.journal.log(
       u,
       'RECENSEMENT_RETRAIT_ANNULE',
@@ -2862,6 +2916,7 @@ export class TerrainService implements OnApplicationBootstrap {
           await this.signalerConstat(u, Number(m.agentId), ecole, presence, {
             observation,
             donnees: precision.donnees,
+            visitee: ecoleConstat ?? ecole,
           });
           if (!disposition && (!donnees || !Object.keys(donnees).length)) {
             resultats.push({ cle, ok: true, id: Number(m.agentId) });

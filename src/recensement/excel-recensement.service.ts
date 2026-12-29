@@ -25,6 +25,8 @@ import {
 } from './recensement.service';
 import { IndexNoms } from '../common/index-noms';
 import { memeDiplome, suivreDiplome } from './cycle-diplome';
+import { chefsQuiOntLaisseLeurPoste } from './poste-du-chef';
+import { A_LA_DISPOSITION } from './types-personnel';
 import { estVide, formaterNom, lireValeur, valeurLisible } from './valeurs';
 
 const COL_NUMERO = 'N° DE LA FICHE';
@@ -827,6 +829,8 @@ export class ExcelRecensementService {
 
     // Réactualisation : seules les cases remplies remplacent les valeurs déjà connues
     const cycles = await this.rec.cyclesDesDiplomes();
+    const chefsPartis = await chefsQuiOntLaisseLeurPoste(this.rec.agents);
+    const postes: (() => Promise<void>)[] = [];
     for (let i = 0; i < majs.length; i += 1000) {
       const lot = majs.slice(i, i + 1000);
       const charges = new Map(
@@ -839,6 +843,29 @@ export class ExcelRecensementService {
       for (const x of lot) {
         const a = charges.get(x.id);
         if (!a) continue;
+        const avant = { ...a.donnees };
+        const structureId = a.structureId;
+        // Un chef que le fichier met à la disposition laisse son poste ; remis là où il était, il le retrouve
+        const suivreLePoste = () => {
+          if (
+            a.donnees.STATUT_ACTIVITE === A_LA_DISPOSITION &&
+            avant.STATUT_ACTIVITE !== A_LA_DISPOSITION
+          )
+            postes.push(() =>
+              this.rec.libererSesPostes(
+                u,
+                {
+                  id: a.id,
+                  nom: a.nomComplet,
+                  structureId,
+                  fonction: avant.FONCTION_STRUCTURE,
+                },
+                'DISPOSITION',
+              ),
+            );
+          else if (chefsPartis.has(a.id))
+            postes.push(() => this.rec.rendreSesPostes(u, a.id));
+        };
         if (o.recensement) {
           // Recensement : on complète seulement les cases vides ; une valeur différente de la
           // base est signalée, jamais remplacée (la fiche se corrige à l'écran, après vérification)
@@ -880,9 +907,9 @@ export class ExcelRecensementService {
             modifiePar: u.nom,
           });
           aMettreAJour.push(a);
+          suivreLePoste();
           continue;
         }
-        const avant = a.donnees;
         a.donnees = { ...a.donnees, ...x.donnees };
         if (!('CYCLE_DIPLOME' in x.donnees))
           suivreDiplome(cycles, avant, a.donnees);
@@ -905,6 +932,7 @@ export class ExcelRecensementService {
           modifiePar: u.nom,
         });
         aMettreAJour.push(a);
+        suivreLePoste();
       }
     }
     const fournies = await this.rec.piecesFournies(
@@ -936,6 +964,7 @@ export class ExcelRecensementService {
       await this.rec.agents.save(aCreer.slice(i, i + 500));
     for (let i = 0; i < aMettreAJour.length; i += 500)
       await this.rec.agents.save(aMettreAJour.slice(i, i + 500));
+    for (const suivre of postes) await suivre();
     await this.rec.agents.query(
       `UPDATE agent_recense SET "numeroFiche" = 'REC-' || lpad(id::text, 6, '0') WHERE "numeroFiche" IS NULL`,
     );

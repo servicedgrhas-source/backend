@@ -419,6 +419,7 @@ export class PlacementNominationsService {
           });
           s.responsableId = a.id;
           s.responsableInterim = false;
+          s.ancienResponsable = null;
           await m.save(Structure, s);
           res.responsables++;
         }

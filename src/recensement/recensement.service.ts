@@ -37,6 +37,7 @@ import {
 import { JournalService, ParametresService } from '../core/core.service';
 import {
   AgentRecense,
+  type AncienResponsable,
   Departement,
   type EtapeStatut,
   EvenementCarriere,
@@ -48,6 +49,11 @@ import {
 import { motsDuNom, ressemblance } from '../common/ressemblance';
 import { pairesMemePersonne } from './memes-personnes';
 import { lignesSuivies, type SuiteLignes } from './pieces-lignes';
+import {
+  libererLesPostes,
+  postesLaisses,
+  rendreLesPostes,
+} from './poste-du-chef';
 import { AffectationService } from '../affectation/affectation.service';
 import { ControleEffectifsService } from './controle-effectifs.service';
 import {
@@ -1017,7 +1023,7 @@ export class RecensementService {
 
   async fiche(u: UtilisateurConnecte, id: number) {
     const a = await this.trouver(u, id);
-    const [pieces, historique, structure] = await Promise.all([
+    const [pieces, historique, structure, postes] = await Promise.all([
       this.pieces.find({
         where: { agentId: id },
         order: { type: 'ASC', creeLe: 'ASC' },
@@ -1026,6 +1032,7 @@ export class RecensementService {
       a.structureId
         ? this.structures.findOne({ where: { id: a.structureId } })
         : null,
+      postesLaisses(this.agents, [id]),
     ]);
     const volontaire = a.volontaireId
       ? ((
@@ -1079,6 +1086,8 @@ export class RecensementService {
             aLaDisposition: !!lieu?.inconnu,
           }
         : null,
+      // Chef parti : le poste qu'il a laissé vacant (29/12/2026)
+      postesLaisses: postes.get(id) ?? [],
       pieces: pieces.map((p) => ({
         id: p.id,
         type: p.type,
@@ -1658,6 +1667,7 @@ export class RecensementService {
       a.structureId =
         (await this.agents.findOne({ where: { id: a.id } }))?.structureId ??
         null;
+    await this.suivreSesPostes(u, a, avant, avant._structure);
     // (une rubrique absente qui devient vide, comme l'inspection à la DGRHAS, n'est pas un changement)
     const changes = Object.keys({ ...avant, ...a.donnees }).filter(
       (k) =>
@@ -1710,6 +1720,84 @@ export class RecensementService {
       },
     );
     return a;
+  }
+
+  /* ------------------------------ Le poste du chef qui s'en va (29/12/2026) ------------------------------ */
+
+  /**
+   * Un chef mis « à la disposition » laisse ses postes ; remis là où il était avec sa fonction (erreur
+   * corrigée sur place, modification rejetée au contrôle), il les retrouve.
+   */
+  private async suivreSesPostes(
+    u: UtilisateurConnecte,
+    a: Pick<AgentRecense, 'id' | 'nomComplet' | 'structureId' | 'donnees'>,
+    avant: Record<string, unknown>,
+    structureAvant: number | null,
+  ) {
+    const change = (k: string) => enTexte(avant[k]) !== enTexte(a.donnees[k]);
+    if (a.donnees.STATUT_ACTIVITE === A_LA_DISPOSITION) {
+      if (change('STATUT_ACTIVITE'))
+        await this.libererSesPostes(
+          u,
+          {
+            id: a.id,
+            nom: a.nomComplet,
+            structureId: structureAvant,
+            fonction: avant.FONCTION_STRUCTURE,
+          },
+          'DISPOSITION',
+        );
+    } else if (
+      a.structureId !== structureAvant ||
+      change('STATUT_ACTIVITE') ||
+      change('FONCTION_STRUCTURE')
+    )
+      await this.rendreSesPostes(u, a.id);
+  }
+
+  /** Ses postes deviennent vacants (tous, ou seulement ceux de ces structures) ; le journal le dit. */
+  async libererSesPostes(
+    u: UtilisateurConnecte,
+    agent: {
+      id: number;
+      nom: string;
+      structureId: number | null;
+      fonction: unknown;
+    },
+    motif: AncienResponsable['motif'],
+    dans?: number[],
+  ) {
+    for (const p of await libererLesPostes(this.agents, agent, motif, dans))
+      await this.journal.log(
+        u,
+        'STRUCTURE_POSTE_VACANT',
+        'structure',
+        String(p.id),
+        {
+          type: p.type,
+          sigle: p.sigle,
+          poste: p.poste,
+          responsable: agent.nom,
+          motif,
+        },
+      );
+  }
+
+  /** … et lui reviennent s'il est de nouveau à son poste, d'après sa fiche dans la base. */
+  async rendreSesPostes(u: UtilisateurConnecte, agentId: number) {
+    for (const p of await rendreLesPostes(this.agents, agentId))
+      await this.journal.log(
+        u,
+        'STRUCTURE_POSTE_RENDU',
+        'structure',
+        String(p.id),
+        {
+          type: p.type,
+          sigle: p.sigle,
+          poste: p.poste,
+          responsable: p.titulaire,
+        },
+      );
   }
 
   /* ------------------------------ Contrôle des modifications du recensement ------------------------------ */
@@ -1900,6 +1988,17 @@ export class RecensementService {
         WHERE m.etat = 'A_CONTROLER' AND ${where.replace('a.retrait IS NULL', 'a.retrait IS NOT NULL')}`,
       fp.params,
     );
+    // Mis à la disposition : les postes de chef que cela a rendus vacants (rejeter les lui rend)
+    const postes = await postesLaisses(
+      this.agents,
+      lignes
+        .filter(
+          (l) =>
+            !l.proposition &&
+            l.champs.STATUT_ACTIVITE?.apres === A_LA_DISPOSITION,
+        )
+        .map((l) => l.agentId),
+    );
     const c = this.config.get();
     const deps = await this.departements();
     const nomDep = (code: string) =>
@@ -1947,6 +2046,10 @@ export class RecensementService {
       enRetrait,
       lignes: lignes.map((l) => ({
         ...l,
+        postes:
+          l.champs.STATUT_ACTIVITE?.apres === A_LA_DISPOSITION
+            ? postes.get(l.agentId)
+            : undefined,
         champs: Object.entries(l.champs)
           .map(([k, x]) => ({
             code: k,
@@ -2019,6 +2122,7 @@ export class RecensementService {
     for (const m of liste) {
       const a = await this.trouver(u, m.agentId);
       const avant = { ...a.donnees };
+      const structureAvant = a.structureId;
       const sans = retireesDe(m.id);
       // Le diplôme laissé de côté : son cycle aussi
       if (sans.has('DIPLOME_PRO') && m.champs.CYCLE_DIPLOME)
@@ -2044,6 +2148,7 @@ export class RecensementService {
         Object.assign(a, await this.colonnes(a.donnees), { modifiePar: u.nom });
         await this.agents.save(a);
         await this.suivreLesPieces(a.id, avant, a.donnees);
+        await this.suivreSesPostes(u, a, avant, structureAvant);
       }
       if (m.proposition && decision === 'VALIDER') {
         // Seules les rubriques encore telles qu'au moment de la proposition
@@ -2106,6 +2211,7 @@ export class RecensementService {
         );
         await this.agents.save(a);
         await this.suivreLesPieces(a.id, avant, a.donnees);
+        await this.suivreSesPostes(u, a, avant, structureAvant);
       }
       // Validée sans certaines rubriques : la note le dit (la personne qui a proposé le lira)
       const sansTexte = [...sans]
@@ -2831,6 +2937,11 @@ export class RecensementService {
         await m.query(`DELETE FROM ${t} WHERE "agentId" = $1`, [b.id]);
       await m.query(
         `UPDATE structure SET "responsableId" = $2 WHERE "responsableId" = $1`,
+        [b.id, a.id],
+      );
+      await m.query(
+        `UPDATE structure SET "ancienResponsable" = jsonb_set("ancienResponsable", '{agentId}', to_jsonb($2::int))
+          WHERE ("ancienResponsable"->>'agentId')::int = $1`,
         [b.id, a.id],
       );
       // Demandes de mutation, nominations, fiche de recrutement, historique des modifications

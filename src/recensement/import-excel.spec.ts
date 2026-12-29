@@ -37,7 +37,13 @@ describe('Import Excel du recensement', () => {
     ['', '', 'EXEMPLE Sans type', '', '', ''],
   ];
 
-  const importer = async (essai: boolean, recensement: boolean) => {
+  const importer = async (
+    essai: boolean,
+    recensement: boolean,
+    /** Colonne « Statut d'activité » de l'agent connu. */
+    activite?: string,
+  ) => {
+    const requetes: [string, unknown[] | undefined][] = [];
     const classeur = new ExcelJS.Workbook();
     const f = classeur.addWorksheet('Fiches');
     f.addRow([
@@ -47,8 +53,10 @@ describe('Import Excel du recensement', () => {
       'Date de naissance',
       'Téléphone 1',
       'Diplôme professionnel actuel',
+      ...(activite ? ['Statut d’activité'] : []),
     ]);
-    for (const l of LIGNES) f.addRow(l);
+    for (const l of LIGNES)
+      f.addRow(activite ? [...l, l[0] ? activite : ''] : l);
     const gardes: AgentRecense[] = [];
     const rien = { find: () => Promise.resolve([]) };
     const rec = Object.assign(
@@ -56,8 +64,15 @@ describe('Import Excel du recensement', () => {
       {
         agents: {
           manager: { getRepository: () => rien },
-          query: (sql: string) =>
-            Promise.resolve(sql.startsWith('SELECT') ? [connu] : []),
+          // (aucun poste laissé vacant dans la base)
+          query: (sql: string, params?: unknown[]) => {
+            requetes.push([sql, params]);
+            return Promise.resolve(
+              sql.startsWith('SELECT') && !/FROM structure\b/.test(sql)
+                ? [connu]
+                : [],
+            );
+          },
           create: (x: unknown) => x,
           find: () =>
             Promise.resolve([{ ...connu, donnees: { ...connu.donnees } }]),
@@ -92,7 +107,7 @@ describe('Import Excel du recensement', () => {
       Buffer.from(await classeur.xlsx.writeBuffer()),
       { feuille: 'Fiches', essai, recensement },
     );
-    return { rapport, gardes };
+    return { rapport, gardes, requetes };
   };
 
   it('essai : dit ce qui sera créé et mis à jour, sans rien enregistrer', async () => {
@@ -130,5 +145,17 @@ describe('Import Excel du recensement', () => {
       campagneRecensementId: 5,
       contentieux: { etat: 'EN_COURS' },
     });
+  });
+
+  // 29/12/2026 : « Oui, vacant »
+  it('le fichier dit « à la disposition » : si c’était un chef, son poste devient vacant', async () => {
+    const libere = async (activite?: string) =>
+      (await importer(false, false, activite)).requetes.filter(([sql]) =>
+        sql.includes('"ancienResponsable" = jsonb_build_object'),
+      );
+    const [[, params], ...autres] = await libere('À la disposition');
+    expect(params).toEqual([1, null, '', 'DISPOSITION', null]);
+    expect(autres).toHaveLength(0);
+    expect(await libere()).toHaveLength(0);
   });
 });

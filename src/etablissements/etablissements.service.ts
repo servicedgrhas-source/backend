@@ -25,6 +25,7 @@ import {
 } from '../nominations/categories';
 import { JournalService, ParametresService } from '../core/core.service';
 import { Batiment, Classe, Referentiel, Salle, Structure } from '../entities';
+import { departDuChef } from '../recensement/poste-du-chef';
 import { RecensementService } from '../recensement/recensement.service';
 
 /**
@@ -245,6 +246,16 @@ export class EtablissementsService {
     return lignes.sort(parPreseance);
   }
 
+  /** Poste de chef devenu vacant tout seul : qui l'a laissé, comment et quand (29/12/2026). */
+  private async departDuChef(s: Structure) {
+    if (s.responsableId || !s.ancienResponsable) return null;
+    const [a] = await this.structures.query<{ nom: string }[]>(
+      `SELECT "nomComplet" AS nom FROM agent_recense WHERE id = $1`,
+      [s.ancienResponsable.agentId],
+    );
+    return departDuChef(s, a?.nom);
+  }
+
   /** Une structure administrative : où elle se trouve, son responsable et son personnel. */
   async personnelStructure(u: UtilisateurConnecte, id: number) {
     const s = await this.structure(u, id);
@@ -255,7 +266,7 @@ export class EtablissementsService {
       chemin.unshift({ id: parent.id, nom: parent.nom, sigle: parent.sigle });
       x = parent.parentId;
     }
-    const [agents, responsable, dessous] = await Promise.all([
+    const [agents, responsable, depart, dessous] = await Promise.all([
       this.agentsDe([id]),
       s.responsableId
         ? this.structures.query<{ id: number; nomComplet: string }[]>(
@@ -263,6 +274,7 @@ export class EtablissementsService {
             [s.responsableId],
           )
         : Promise.resolve([]),
+      this.departDuChef(s),
       this.structures.query<
         {
           id: number;
@@ -293,6 +305,7 @@ export class EtablissementsService {
         posteResponsable: posteResponsable(s),
         responsable: responsable[0] ?? null,
         responsableInterim: s.responsableInterim,
+        depart,
         // Date de la photo du bandeau (null : pas de photo) ; elle sert aussi à recharger l'image
         photoLe: s.photo ? s.photoLe : null,
       },
@@ -955,7 +968,7 @@ export class EtablissementsService {
   async fiche(u: UtilisateurConnecte, id: number, anneeDemandee?: string) {
     const s = await this.structure(u, id);
     const annee = this.annee(anneeDemandee);
-    const [batiments, salles, classes, agents, parent, responsable] =
+    const [batiments, salles, classes, agents, parent, responsable, depart] =
       await Promise.all([
         this.batiments.find({
           where: { structureId: id },
@@ -1002,6 +1015,7 @@ export class EtablissementsService {
               [s.responsableId],
             )
           : [],
+        this.departDuChef(s),
       ]);
     const norme = normeDuCycle(
       (
@@ -1040,6 +1054,7 @@ export class EtablissementsService {
           ? { id: r.id, nom: r.nom, grade: ligneResponsable }
           : null,
         responsableInterim: s.responsableInterim,
+        depart,
       },
       annee,
       batiments,

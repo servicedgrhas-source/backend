@@ -54,6 +54,7 @@ import {
   titreSelonGenre,
 } from './fonctions-responsables';
 import { PRESTATIONS } from '../prestations/definitions';
+import { departDuChef } from '../recensement/poste-du-chef';
 
 /** Qui a modifié la fiche, quand le DG nomme un responsable dans l'organigramme. */
 const SOURCE_RESPONSABLE = 'Organigramme (responsable)';
@@ -350,8 +351,11 @@ export class CircuitService implements OnModuleInit {
       this.structures.query<
         { id: number; nom: string; genre: string | null }[]
       >(
+        // (et ceux dont le départ a rendu le poste vacant : on dit pourquoi, 29/12/2026)
         `SELECT a.id, a."nomComplet" AS nom, coalesce(a.donnees->>'GENRE', a.donnees->>'SEXE') AS genre
-           FROM agent_recense a WHERE a.id IN (SELECT "responsableId" FROM structure WHERE "responsableId" IS NOT NULL)`,
+           FROM agent_recense a
+          WHERE a.id IN (SELECT "responsableId" FROM structure WHERE "responsableId" IS NOT NULL
+                         UNION SELECT ("ancienResponsable"->>'agentId')::int FROM structure WHERE "ancienResponsable" IS NOT NULL)`,
       ),
     ]);
     const noms = new Map(responsables.map((r) => [r.id, r]));
@@ -384,6 +388,10 @@ export class CircuitService implements OnModuleInit {
             femme: estUneFemme(noms.get(s.responsableId)?.genre),
           }
         : null,
+      depart: departDuChef(
+        s,
+        s.ancienResponsable && noms.get(s.ancienResponsable.agentId)?.nom,
+      ),
     }));
   }
 
@@ -595,6 +603,7 @@ export class CircuitService implements OnModuleInit {
       const ancienInterim = s.responsableInterim;
       s.responsableId = agentId || null;
       s.responsableInterim = !!agentId && interim;
+      s.ancienResponsable = null;
       await m.save(Structure, s);
 
       const fiche: {
@@ -1608,7 +1617,8 @@ export class CircuitService implements OnModuleInit {
                UNION SELECT jsonb_array_elements_text($4::jsonb)) x
              WHERE n IS NOT NULL AND n <> '' AND n <> structure.nom AND n <> structure.sigle),
            "responsableId" = coalesce("responsableId", $5::int),
-           "responsableInterim" = CASE WHEN "responsableId" IS NULL AND $5::int IS NOT NULL THEN $6::boolean ELSE "responsableInterim" END
+           "responsableInterim" = CASE WHEN "responsableId" IS NULL AND $5::int IS NOT NULL THEN $6::boolean ELSE "responsableInterim" END,
+           "ancienResponsable" = CASE WHEN coalesce("responsableId", $5::int) IS NULL THEN coalesce("ancienResponsable", $7::jsonb) END
          WHERE id = $1`,
         [
           b.id,
@@ -1617,6 +1627,7 @@ export class CircuitService implements OnModuleInit {
           JSON.stringify(a.anciensNoms ?? []),
           a.responsableId,
           a.responsableInterim,
+          a.ancienResponsable && JSON.stringify(a.ancienResponsable),
         ],
       );
       await qr.query(`DELETE FROM structure WHERE id = $1`, [a.id]);
