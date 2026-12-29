@@ -1710,7 +1710,12 @@ export class EnrolementService implements OnApplicationBootstrap {
           lieu: e.lieuNaissance,
           diplome: e.diplomeLibelle,
           promotion: e.promotion || null,
-          cycle: [e.cycle, e.specialite].filter(Boolean).join(' · ') || null,
+          // Cycle et spécialité séparés, départements souhaités : comme les non retenus (29/12/2026)
+          cycle: e.cycle || null,
+          specialite: e.specialite || null,
+          souhaite1: e.departementsSouhaitesNoms[0] ?? null,
+          souhaite2: e.departementsSouhaitesNoms[1] ?? null,
+          souhaite3: e.departementsSouhaitesNoms[2] ?? null,
           departement: e.departementRetenu,
           etablissement: e.etablissement,
         }),

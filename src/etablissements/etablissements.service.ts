@@ -249,11 +249,16 @@ export class EtablissementsService {
   /** Poste de chef devenu vacant tout seul : qui l'a laissé, comment et quand (29/12/2026). */
   private async departDuChef(s: Structure) {
     if (s.responsableId || !s.ancienResponsable) return null;
-    const [a] = await this.structures.query<{ nom: string }[]>(
-      `SELECT "nomComplet" AS nom FROM agent_recense WHERE id = $1`,
+    const [a] = await this.structures.query<
+      { nom: string; structureId: number | null }[]
+    >(
+      `SELECT "nomComplet" AS nom, "structureId" FROM agent_recense WHERE id = $1`,
       [s.ancienResponsable.agentId],
     );
-    return departDuChef(s, a?.nom);
+    const ou = a?.structureId
+      ? await this.structures.findOne({ where: { id: a.structureId } })
+      : null;
+    return departDuChef(s, a, ou);
   }
 
   /** Une structure administrative : où elle se trouve, son responsable et son personnel. */

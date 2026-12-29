@@ -2,14 +2,20 @@ import type { UtilisateurConnecte } from '../auth/auth';
 import type { AgentRecense, AncienResponsable } from '../entities';
 import { fondreEcoles } from '../etablissements/fonte-ecoles';
 import { configDefaut } from './configuration';
-import { departDuChef, retrouveSonPoste } from './poste-du-chef';
+import {
+  departDuChef,
+  laisseParCeChangement,
+  retrouveSonPoste,
+} from './poste-du-chef';
 import { RecensementService } from './recensement.service';
 import { TerrainService } from './terrain.service';
 import { A_LA_DISPOSITION } from './types-personnel';
 
 /**
- * Le poste d'un chef mis à la disposition devient vacant tout seul (utilisateur, 29/12/2026 : « Oui,
- * vacant ») ; il le retrouve si c'était une erreur. Aucune personne réelle.
+ * Le poste d'un chef mis à la disposition, muté ailleurs, retraité ou décédé devient vacant tout seul
+ * (utilisateur, 29/12/2026 : « Oui, vacant », puis « Oui ») ; il le retrouve si c'était une erreur. C'est la
+ * base qui le rend vacant (migration PosteSuitLeChef) : ici, ce que l'application en dit et en fait. Aucune
+ * personne réelle.
  */
 describe('Le poste du chef qui s’en va', () => {
   const u = {
@@ -25,6 +31,14 @@ describe('Le poste du chef qui s’en va', () => {
     sigle: 'EP-EXEMPLE',
     nom: 'EP Exemple',
     cycle: 'PRIMAIRE',
+  };
+  const parti: AncienResponsable = {
+    agentId: 9,
+    structureId: ECOLE,
+    fonction: 'Directeur d’école',
+    interim: false,
+    motif: 'DISPOSITION',
+    le: '2026-12-29T08:00:00+01:00',
   };
 
   describe('Est-il revenu à son poste ?', () => {
@@ -61,35 +75,69 @@ describe('Le poste du chef qui s’en va', () => {
   });
 
   it('la page dit pourquoi le poste est vacant, seulement s’il l’est encore', () => {
-    const ancienResponsable: AncienResponsable = {
-      agentId: 9,
-      structureId: ECOLE,
-      fonction: 'Directeur d’école',
-      interim: false,
-      motif: 'DISPOSITION',
-      le: '2026-12-29T08:00:00+01:00',
-    };
-    expect(
-      departDuChef({ responsableId: null, ancienResponsable }, 'EXEMPLE Chef'),
-    ).toEqual({
+    const chef = { nom: 'EXEMPLE Chef' };
+    const dit = (
+      responsableId: number | null,
+      motif: AncienResponsable['motif'],
+      qui: { nom: string } | undefined,
+      ou?: typeof ecole,
+    ) =>
+      departDuChef(
+        { id: ECOLE, responsableId, ancienResponsable: { ...parti, motif } },
+        qui,
+        ou,
+      );
+    expect(dit(null, 'DISPOSITION', chef)).toEqual({
       id: 9,
       nom: 'EXEMPLE Chef',
       motif: 'DISPOSITION',
-      le: ancienResponsable.le,
+      le: parti.le,
+      vers: null,
     });
+    // Muté : où il est maintenant, une école par son nom, une administration par son sigle
+    const autre = { ...ecole, id: 6, nom: 'EP Exemple Centre' };
+    expect(dit(null, 'MUTE', chef, autre)?.vers).toBe('EP Exemple Centre');
     expect(
-      departDuChef({ responsableId: 12, ancienResponsable }, 'EXEMPLE Chef'),
-    ).toBeNull();
+      dit(null, 'MUTE', chef, { ...autre, type: 'SERVICE', sigle: 'SE' })?.vers,
+    ).toBe('SE');
+    // (revenu ici sans reprendre son poste ; retraité : sa structure ne dit rien)
+    expect(dit(null, 'MUTE', chef, ecole)?.vers).toBeNull();
+    expect(dit(null, 'RETRAITE', chef, autre)?.vers).toBeNull();
+    expect(dit(12, 'DISPOSITION', chef)).toBeNull();
     // (sa fiche n'existe plus)
-    expect(
-      departDuChef({ responsableId: null, ancienResponsable }, undefined),
-    ).toBeNull();
+    expect(dit(null, 'DISPOSITION', undefined)).toBeNull();
+  });
+
+  it('contrôle : la ligne dit le poste que CE changement a fait laisser', () => {
+    const c = (champ: string, avant: unknown, apres: unknown) => ({
+      [champ]: { avant, apres },
+    });
+    const p = (motif: AncienResponsable['motif'], de: number | null) => ({
+      motif,
+      de,
+    });
+    const muté = c('STRUCTURE', ECOLE, 6);
+    expect(laisseParCeChangement(muté, p('MUTE', ECOLE))).toBe(true);
+    // (déplacé une deuxième fois : le poste a été laissé au premier déplacement)
+    expect(laisseParCeChangement(muté, p('MUTE', 33))).toBe(false);
+    expect(laisseParCeChangement(muté, p('RETRAITE', ECOLE))).toBe(false);
+    const retraité = c('POSITION', 'ACTIVITE', 'RETRAITE');
+    expect(laisseParCeChangement(retraité, p('RETRAITE', ECOLE))).toBe(true);
+    expect(laisseParCeChangement(retraité, p('DECEDE', ECOLE))).toBe(false);
+    const attend = c('STATUT_ACTIVITE', null, A_LA_DISPOSITION);
+    expect(laisseParCeChangement(attend, p('DISPOSITION', ECOLE))).toBe(true);
+    expect(laisseParCeChangement(attend, p('MUTE', ECOLE))).toBe(false);
   });
 
   /** La fiche d'un directeur, sans base : ce qui est demandé à la table des structures est noté. */
   const fiche = (
     donnees: Record<string, unknown>,
-    o: { structureId?: number; laisse?: AncienResponsable } = {},
+    o: {
+      structureId?: number;
+      laisse?: AncienResponsable;
+      /** Ce que la base vient de faire : son poste est vacant, pour cette raison. */
+      libere?: { motif: AncienResponsable['motif']; vers: string | null };
+    } = {},
   ) => {
     const a = {
       id: 9,
@@ -110,10 +158,25 @@ describe('Le poste du chef qui s’en va', () => {
         config: { get: () => configDefaut() },
         agents: {
           query: (sql: string, p: unknown[] = []) => {
-            if (/UPDATE structure\s+SET "responsableId" = NULL/.test(sql)) {
+            // (signé : le journal dit qui a fait le changement)
+            if (sql.includes(`- 'aSigner')`))
+              return Promise.resolve([
+                o.libere
+                  ? [
+                      {
+                        ...ecole,
+                        ...o.libere,
+                        agentId: p[0],
+                        titulaire: a.nomComplet,
+                      },
+                    ]
+                  : [],
+                1,
+              ]);
+            if (sql.startsWith('SELECT DISTINCT ("ancienResponsable"'))
+              return Promise.resolve(o.laisse ? [{ id: 9 }] : []);
+            if (/UPDATE structure\s+SET "responsableId" = NULL/.test(sql))
               postes.push(['laisse', ...p]);
-              return Promise.resolve([[ecole], 1]);
-            }
             if (/s\."ancienResponsable" AS ancien/.test(sql))
               return Promise.resolve(
                 o.laisse
@@ -136,8 +199,15 @@ describe('Le poste du chef qui s’en va', () => {
           manager: { save: () => Promise.resolve() },
         },
         journal: {
-          log: (_u: unknown, action: string, e: string, id: unknown) => {
-            if (e === 'structure') journal.push([action, id]);
+          log: (
+            _u: unknown,
+            action: string,
+            e: string,
+            id: unknown,
+            d: { motif?: string; vers?: string },
+          ) => {
+            if (e === 'structure')
+              journal.push([action, id, ...(d.motif ? [d.motif, d.vers] : [])]);
             return Promise.resolve();
           },
         },
@@ -162,28 +232,42 @@ describe('Le poste du chef qui s’en va', () => {
     ) as unknown as RecensementService;
     return { s, postes, journal };
   };
-  const parti: AncienResponsable = {
-    agentId: 9,
-    structureId: ECOLE,
-    fonction: 'Directeur d’école',
-    interim: false,
-    motif: 'DISPOSITION',
-    le: '2026-12-29T08:00:00+01:00',
-  };
 
-  it('mis à la disposition : tous ses postes deviennent vacants, avec ce qu’il faut pour les lui rendre', async () => {
-    const { s, postes, journal } = fiche({
-      FONCTION_STRUCTURE: 'Directeur d’école',
-    });
-    await s.modifier(u, 9, {
-      structureId: DDEPPSA,
-      donnees: { STATUT_ACTIVITE: A_LA_DISPOSITION, FONCTION_STRUCTURE: '' },
-      recensement: true,
-    });
-    expect(postes).toEqual([
-      ['laisse', 9, ECOLE, 'Directeur d’école', 'DISPOSITION', null],
-    ]);
-    expect(journal).toEqual([['STRUCTURE_POSTE_VACANT', '5']]);
+  it('à la disposition, muté, retraité : le journal de l’école dit qui, pourquoi, et où il est', async () => {
+    const part = async (
+      dto: Parameters<RecensementService['modifier']>[2],
+      libere: { motif: AncienResponsable['motif']; vers: string | null },
+    ) => {
+      const f = fiche({ FONCTION_STRUCTURE: 'Directeur d’école' }, { libere });
+      await f.s.modifier(u, 9, { ...dto, recensement: true });
+      // (la base a déjà libéré le poste : l'application ne le refait pas)
+      expect(f.postes).toEqual([]);
+      return f.journal;
+    };
+    expect(
+      await part(
+        {
+          structureId: DDEPPSA,
+          donnees: {
+            STATUT_ACTIVITE: A_LA_DISPOSITION,
+            FONCTION_STRUCTURE: '',
+          },
+        },
+        { motif: 'DISPOSITION', vers: 'DDEPPSA' },
+      ),
+    ).toEqual([['STRUCTURE_POSTE_VACANT', '5', 'DISPOSITION', undefined]]);
+    expect(
+      await part(
+        { structureId: 6, donnees: {} },
+        { motif: 'MUTE', vers: 'EP Exemple Centre' },
+      ),
+    ).toEqual([['STRUCTURE_POSTE_VACANT', '5', 'MUTE', 'EP Exemple Centre']]);
+    expect(
+      await part(
+        { donnees: { POSITION: 'RETRAITE' } },
+        { motif: 'RETRAITE', vers: 'EP Exemple' },
+      ),
+    ).toEqual([['STRUCTURE_POSTE_VACANT', '5', 'RETRAITE', undefined]]);
   });
 
   it('déjà à la disposition, ou une autre rubrique : rien ne change à la structure', async () => {
@@ -292,7 +376,6 @@ describe('Le poste du chef qui s’en va', () => {
             {
               structureId: 7,
               departementId: null,
-              nom: 'EXEMPLE Chef',
               fonction: 'Chef de bureau',
             },
           ],
@@ -310,7 +393,6 @@ describe('Le poste du chef qui s’en va', () => {
           'laisse',
           {
             id: 9,
-            nom: 'EXEMPLE Chef',
             structureId: 7,
             fonction: 'Chef de bureau',
           },

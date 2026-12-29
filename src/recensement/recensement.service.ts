@@ -50,9 +50,14 @@ import { motsDuNom, ressemblance } from '../common/ressemblance';
 import { pairesMemePersonne } from './memes-personnes';
 import { lignesSuivies, type SuiteLignes } from './pieces-lignes';
 import {
+  laisseParCeChangement,
   libererLesPostes,
   postesLaisses,
+  postesQuittes,
+  postesTenus,
   rendreLesPostes,
+  signerLesDeparts,
+  suivreLesChefs,
 } from './poste-du-chef';
 import { AffectationService } from '../affectation/affectation.service';
 import { ControleEffectifsService } from './controle-effectifs.service';
@@ -1021,9 +1026,15 @@ export class RecensementService {
     return a;
   }
 
+  /** Avant de le mettre dans cette structure : les postes de chef qu'il laisserait vacants (29/12/2026). */
+  async postesQuittes(u: UtilisateurConnecte, id: number, vers: number) {
+    const a = await this.trouver(u, id);
+    return { postes: await postesQuittes(this.agents, a, vers) };
+  }
+
   async fiche(u: UtilisateurConnecte, id: number) {
     const a = await this.trouver(u, id);
-    const [pieces, historique, structure, postes] = await Promise.all([
+    const [pieces, historique, structure, postes, tenus] = await Promise.all([
       this.pieces.find({
         where: { agentId: id },
         order: { type: 'ASC', creeLe: 'ASC' },
@@ -1033,6 +1044,7 @@ export class RecensementService {
         ? this.structures.findOne({ where: { id: a.structureId } })
         : null,
       postesLaisses(this.agents, [id]),
+      postesTenus(this.agents, [id]),
     ]);
     const volontaire = a.volontaireId
       ? ((
@@ -1086,8 +1098,9 @@ export class RecensementService {
             aLaDisposition: !!lieu?.inconnu,
           }
         : null,
-      // Chef parti : le poste qu'il a laissé vacant (29/12/2026)
+      // Chef parti : le poste qu'il a laissé vacant ; chef en poste : celui qu'il laisserait (29/12/2026)
       postesLaisses: postes.get(id) ?? [],
+      postesTenus: tenus.get(id) ?? [],
       pieces: pieces.map((p) => ({
         id: p.id,
         type: p.type,
@@ -1725,79 +1738,48 @@ export class RecensementService {
   /* ------------------------------ Le poste du chef qui s'en va (29/12/2026) ------------------------------ */
 
   /**
-   * Un chef mis « à la disposition » laisse ses postes ; remis là où il était avec sa fonction (erreur
-   * corrigée sur place, modification rejetée au contrôle), il les retrouve.
+   * Muté ailleurs, mis « à la disposition », retraité ou décédé, le chef laisse ses postes ; remis là où il
+   * était avec sa fonction (erreur corrigée sur place, modification rejetée au contrôle), il les retrouve.
    */
   private async suivreSesPostes(
     u: UtilisateurConnecte,
-    a: Pick<AgentRecense, 'id' | 'nomComplet' | 'structureId' | 'donnees'>,
+    a: Pick<AgentRecense, 'id' | 'structureId' | 'donnees'>,
     avant: Record<string, unknown>,
     structureAvant: number | null,
   ) {
-    const change = (k: string) => enTexte(avant[k]) !== enTexte(a.donnees[k]);
-    if (a.donnees.STATUT_ACTIVITE === A_LA_DISPOSITION) {
-      if (change('STATUT_ACTIVITE'))
-        await this.libererSesPostes(
-          u,
-          {
-            id: a.id,
-            nom: a.nomComplet,
-            structureId: structureAvant,
-            fonction: avant.FONCTION_STRUCTURE,
-          },
-          'DISPOSITION',
-        );
-    } else if (
+    if (
       a.structureId !== structureAvant ||
-      change('STATUT_ACTIVITE') ||
-      change('FONCTION_STRUCTURE')
+      ['STATUT_ACTIVITE', 'POSITION', 'FONCTION_STRUCTURE'].some(
+        (k) => enTexte(avant[k]) !== enTexte(a.donnees[k]),
+      )
     )
-      await this.rendreSesPostes(u, a.id);
+      await this.suivreLesChefs(u, [a.id]);
   }
 
-  /** Ses postes deviennent vacants (tous, ou seulement ceux de ces structures) ; le journal le dit. */
+  /** Des fiches viennent de changer : les postes laissés sont dits, ceux où leur chef est revenu lui sont rendus. */
+  suivreLesChefs(u: UtilisateurConnecte, agentIds: number[]) {
+    return suivreLesChefs(this.agents, { journal: this.journal, u }, agentIds);
+  }
+
+  /** « Ne travaille plus ici », « inconnu ici » : ses postes dans ces structures deviennent vacants, avec ce motif. */
   async libererSesPostes(
     u: UtilisateurConnecte,
-    agent: {
-      id: number;
-      nom: string;
-      structureId: number | null;
-      fonction: unknown;
-    },
+    agent: { id: number; structureId: number | null; fonction: unknown },
     motif: AncienResponsable['motif'],
-    dans?: number[],
+    dans: number[],
   ) {
-    for (const p of await libererLesPostes(this.agents, agent, motif, dans))
-      await this.journal.log(
-        u,
-        'STRUCTURE_POSTE_VACANT',
-        'structure',
-        String(p.id),
-        {
-          type: p.type,
-          sigle: p.sigle,
-          poste: p.poste,
-          responsable: agent.nom,
-          motif,
-        },
-      );
+    await libererLesPostes(this.agents, agent, motif, dans);
+    await signerLesDeparts(
+      this.agents,
+      { journal: this.journal, u },
+      [agent.id],
+      motif,
+    );
   }
 
   /** … et lui reviennent s'il est de nouveau à son poste, d'après sa fiche dans la base. */
   async rendreSesPostes(u: UtilisateurConnecte, agentId: number) {
-    for (const p of await rendreLesPostes(this.agents, agentId))
-      await this.journal.log(
-        u,
-        'STRUCTURE_POSTE_RENDU',
-        'structure',
-        String(p.id),
-        {
-          type: p.type,
-          sigle: p.sigle,
-          poste: p.poste,
-          responsable: p.titulaire,
-        },
-      );
+    await rendreLesPostes(this.agents, { journal: this.journal, u }, agentId);
   }
 
   /* ------------------------------ Contrôle des modifications du recensement ------------------------------ */
@@ -1988,14 +1970,17 @@ export class RecensementService {
         WHERE m.etat = 'A_CONTROLER' AND ${where.replace('a.retrait IS NULL', 'a.retrait IS NOT NULL')}`,
       fp.params,
     );
-    // Mis à la disposition : les postes de chef que cela a rendus vacants (rejeter les lui rend)
+    // Le chef muté ailleurs, à la disposition, retraité ou décédé : les postes que cela a rendus vacants
+    // (rejeter les lui rend)
     const postes = await postesLaisses(
       this.agents,
       lignes
         .filter(
           (l) =>
             !l.proposition &&
-            l.champs.STATUT_ACTIVITE?.apres === A_LA_DISPOSITION,
+            ['STRUCTURE', 'STATUT_ACTIVITE', 'POSITION'].some(
+              (k) => k in l.champs,
+            ),
         )
         .map((l) => l.agentId),
     );
@@ -2046,10 +2031,11 @@ export class RecensementService {
       enRetrait,
       lignes: lignes.map((l) => ({
         ...l,
-        postes:
-          l.champs.STATUT_ACTIVITE?.apres === A_LA_DISPOSITION
-            ? postes.get(l.agentId)
-            : undefined,
+        postes: l.proposition
+          ? undefined
+          : postes
+              .get(l.agentId)
+              ?.filter((p) => laisseParCeChangement(l.champs, p)),
         champs: Object.entries(l.champs)
           .map(([k, x]) => ({
             code: k,

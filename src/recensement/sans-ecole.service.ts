@@ -4,6 +4,7 @@ import { DataSource, type EntityManager } from 'typeorm';
 import type { UtilisateurConnecte } from '../auth/auth';
 import { normaliser } from '../common/texte';
 import { JournalService } from '../core/core.service';
+import { suivreLesChefs } from './poste-du-chef';
 import {
   natureDuLieu,
   rapprocherLieux,
@@ -822,6 +823,7 @@ export class SansEcoleService {
       fiches: number;
     }[] = [];
     const traces: { lieu: string; structureId: number; fiches: number }[] = [];
+    const bouges: number[] = [];
     await this.ds.transaction(async (m) => {
       for (const c of choix.rattacher) {
         const g = groupes.get(c.cle);
@@ -931,6 +933,7 @@ export class SansEcoleService {
             WHERE id = ANY($1) AND "structureId" = $2 RETURNING id`,
           [e.ids, e.structureId, s.id, marque],
         );
+        bouges.push(...e.ids);
         res.deplacees += nLignes(r);
         corriges.push({
           lieu: e.lieu,
@@ -970,6 +973,7 @@ export class SansEcoleService {
       lieux: traces,
       corriges,
     });
+    await suivreLesChefs(this.ds, { journal: this.journal, u }, bouges);
     return res;
   }
 }

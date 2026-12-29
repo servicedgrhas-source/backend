@@ -43,7 +43,13 @@ describe('Import Excel du recensement', () => {
     /** Colonne « Statut d'activité » de l'agent connu. */
     activite?: string,
   ) => {
-    const requetes: [string, unknown[] | undefined][] = [];
+    const vacants: unknown[] = [];
+    const journal = {
+      log: (_u: unknown, action: string, _e: string, id: unknown) => {
+        if (action === 'STRUCTURE_POSTE_VACANT') vacants.push(id);
+        return Promise.resolve();
+      },
+    };
     const classeur = new ExcelJS.Workbook();
     const f = classeur.addWorksheet('Fiches');
     f.addRow([
@@ -64,9 +70,25 @@ describe('Import Excel du recensement', () => {
       {
         agents: {
           manager: { getRepository: () => rien },
-          // (aucun poste laissé vacant dans la base)
-          query: (sql: string, params?: unknown[]) => {
-            requetes.push([sql, params]);
+          // (un chef : la base a rendu son poste vacant, l'application signe au journal)
+          query: (sql: string) => {
+            if (sql.includes(`- 'aSigner')`))
+              return Promise.resolve([
+                activite
+                  ? [
+                      {
+                        id: 5,
+                        type: 'ETABLISSEMENT',
+                        sigle: 'EP-EXEMPLE',
+                        nom: 'EP Exemple',
+                        cycle: 'PRIMAIRE',
+                        titulaire: connu.nomComplet,
+                        motif: 'DISPOSITION',
+                      },
+                    ]
+                  : [],
+                1,
+              ]);
             return Promise.resolve(
               sql.startsWith('SELECT') && !/FROM structure\b/.test(sql)
                 ? [connu]
@@ -97,17 +119,19 @@ describe('Import Excel du recensement', () => {
         },
         pieces: { query: () => Promise.resolve([]) },
         rattacherAutomatiquement: () => Promise.resolve(),
+        journal,
       },
     ) as unknown as RecensementService;
-    const excel = new ExcelRecensementService(rec, {
-      log: () => Promise.resolve(),
-    } as unknown as JournalService);
+    const excel = new ExcelRecensementService(
+      rec,
+      journal as unknown as JournalService,
+    );
     const rapport = await excel.importer(
       u,
       Buffer.from(await classeur.xlsx.writeBuffer()),
       { feuille: 'Fiches', essai, recensement },
     );
-    return { rapport, gardes, requetes };
+    return { rapport, gardes, vacants };
   };
 
   it('essai : dit ce qui sera créé et mis à jour, sans rien enregistrer', async () => {
@@ -148,14 +172,18 @@ describe('Import Excel du recensement', () => {
   });
 
   // 29/12/2026 : « Oui, vacant »
-  it('le fichier dit « à la disposition » : si c’était un chef, son poste devient vacant', async () => {
-    const libere = async (activite?: string) =>
-      (await importer(false, false, activite)).requetes.filter(([sql]) =>
-        sql.includes('"ancienResponsable" = jsonb_build_object'),
-      );
-    const [[, params], ...autres] = await libere('À la disposition');
-    expect(params).toEqual([1, null, '', 'DISPOSITION', null]);
-    expect(autres).toHaveLength(0);
-    expect(await libere()).toHaveLength(0);
+  it('le fichier dit « à la disposition » : si c’était un chef, le compte rendu et le journal disent le poste devenu vacant', async () => {
+    const chef = await importer(false, false, 'À la disposition');
+    expect(chef.rapport.postesVacants).toEqual([
+      'Directeur d’école, EP Exemple : EXEMPLE Connu',
+    ]);
+    expect(chef.vacants).toEqual(['5']);
+    const autre = await importer(false, false);
+    expect(autre.rapport.postesVacants).toEqual([]);
+    expect(autre.vacants).toEqual([]);
+    // (un essai n'enregistre rien : il n'annonce aucun poste)
+    expect(
+      (await importer(true, false, 'À la disposition')).rapport.postesVacants,
+    ).toBeUndefined();
   });
 });

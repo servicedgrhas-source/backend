@@ -5,6 +5,11 @@ import type { UtilisateurConnecte } from '../auth/auth';
 import { JournalService } from '../core/core.service';
 import { AgentRecense, Departement, Nomination, Structure } from '../entities';
 import { nomOfficiel } from '../etablissements/repertoire-ecoles.service';
+import {
+  posteEnClair,
+  quitterSesAutresPostes,
+  signerLesDeparts,
+} from '../recensement/poste-du-chef';
 import { CATEGORIE } from './categories';
 import { CHEFS_DE_STRUCTURE, cleEcole, placerNominations } from './placement';
 
@@ -317,8 +322,11 @@ export class PlacementNominationsService {
       fiches: 0,
       changementsDepartement: 0,
       ecolesAjoutees: 0,
+      /** Les postes de chef que des nommés laissent vacants en partant ailleurs (29/12/2026). */
+      postesVacants: [] as string[],
       refus: [] as string[],
     };
+    const partis: number[] = [];
     const deps = new Map((await this.deps.find()).map((d) => [d.id, d]));
     const traces: {
       nomination: number;
@@ -424,6 +432,11 @@ export class PlacementNominationsService {
           res.responsables++;
         }
         // La fiche suit : structure, lieu de service, fonction, département
+        const avant = {
+          id: a.id,
+          structureId: a.structureId,
+          fonction: a.donnees.FONCTION_STRUCTURE,
+        };
         const donnees = { ...a.donnees };
         donnees.LIEU_SERVICE = s.nom;
         donnees.FONCTION_STRUCTURE = n.fonction;
@@ -451,12 +464,41 @@ export class PlacementNominationsService {
           await m.save(AgentRecense, a);
           res.fiches++;
         }
+        // Il dirigeait une autre structure : son poste y devient vacant, une autre nomination peut le pourvoir
+        const tenus = [...structures.values()].filter(
+          (x) => x.responsableId === a.id && x.id !== s.id,
+        );
+        if (tenus.length) {
+          await quitterSesAutresPostes(m, avant, s.id);
+          partis.push(a.id);
+          for (const x of await m.query<
+            Pick<
+              Structure,
+              | 'id'
+              | 'responsableId'
+              | 'responsableInterim'
+              | 'ancienResponsable'
+            >[]
+          >(
+            `SELECT id, "responsableId", "responsableInterim", "ancienResponsable" FROM structure WHERE id = ANY($1)`,
+            [tenus.map((t) => t.id)],
+          ))
+            Object.assign(structures.get(x.id)!, x);
+        }
         res.placees++;
       }
     });
+    res.postesVacants = (
+      await signerLesDeparts(
+        this.nominations,
+        { journal: this.journal, u },
+        partis,
+      )
+    ).map((x) => `${posteEnClair(x)} : ${x.titulaire}`);
     await this.journal.log(u, 'NOMINATIONS_PLACEMENT', 'nomination', null, {
       annee,
       ...res,
+      postesVacants: res.postesVacants.length,
       refus: res.refus.length,
       traces,
     });

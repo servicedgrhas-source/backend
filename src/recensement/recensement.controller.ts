@@ -290,6 +290,16 @@ export class RecensementController {
     return this.rec.supprimer(u, id);
   }
 
+  /** Avant de le mettre dans une autre structure, ou de l'y nommer : les postes de chef qu'il laisserait. */
+  @Get('agents/:id/postes-quittes')
+  postesQuittes(
+    @Utilisateur() u: UtilisateurConnecte,
+    @Param('id', ParseIntPipe) id: number,
+    @Query('vers', ParseIntPipe) vers: number,
+  ) {
+    return this.rec.postesQuittes(u, id, vers);
+  }
+
   /** Statut proposé à l'intégration (âge à la date du texte, catégorie du diplôme). */
   @Get('agents/:id/statut-prevu')
   statutPrevu(

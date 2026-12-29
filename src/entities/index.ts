@@ -1046,7 +1046,9 @@ export class Structure {
    */
   @Column({ type: 'jsonb', default: () => "'[]'" }) anciensNoms: string[];
   /** Responsable en poste (fiche du personnel) : le proviseur, le chef de service… Vide : poste vacant. */
-  @Column({ type: 'int', nullable: true }) responsableId: number | null;
+  @Index('IDX_structure_responsable', { synchronize: false })
+  @Column({ type: 'int', nullable: true })
+  responsableId: number | null;
   /** Le responsable n'assure qu'un intérim. */
   @Column({ type: 'boolean', default: false }) responsableInterim: boolean;
   /**
@@ -1726,9 +1728,14 @@ export interface AncienResponsable {
   structureId: number | null;
   fonction: string;
   interim: boolean;
-  /** Mis à la disposition de la DGRHAS ou d'une DDEPPSA, ne travaille plus ici, inconnu ici. */
-  motif: 'DISPOSITION' | 'PARTI' | 'INCONNU';
+  /**
+   * Mis à la disposition de la DGRHAS ou d'une DDEPPSA ; ne travaille plus ici, inconnu ici (dit sur le
+   * terrain) ; rangé dans une autre structure ; retraité ; décédé.
+   */
+  motif: 'DISPOSITION' | 'PARTI' | 'INCONNU' | 'MUTE' | 'RETRAITE' | 'DECEDE';
   le: string;
+  /** Écrit par la base (déclencheur poste_suit_chef) : l'application n'a pas encore dit qui a fait ce changement. */
+  aSigner?: boolean;
 }
 
 /** Un statut de l'agent dans son parcours : depuis quand, et par quel texte (intégration, note…). */

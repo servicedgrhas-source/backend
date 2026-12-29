@@ -446,7 +446,11 @@ export class EnrolementController {
               ['Lieu de naissance', 'lieu', 16],
               ['Diplôme', 'diplome', 20],
               ['Promotion', 'promotion', 10],
-              ['Cycle · spécialité', 'cycle', 22],
+              ['Cycle', 'cycle', 14],
+              ['Spécialité', 'specialite', 16],
+              ['Département souhaité 1', 'souhaite1', 15],
+              ['Département souhaité 2', 'souhaite2', 15],
+              ['Département souhaité 3', 'souhaite3', 15],
               ['Département retenu', 'departement', 18],
               ['Établissement', 'etablissement', 26],
               ...(avecOrigine

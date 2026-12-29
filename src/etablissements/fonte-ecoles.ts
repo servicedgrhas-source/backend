@@ -256,8 +256,11 @@ export async function fondreEcoles(
       WHERE s.id = v.id`,
     [JSON.stringify([...vraies.values()])],
   );
+  // (son chef est passé dans la vraie école avec les autres : la base a cru qu'il laissait son poste)
   await q.query(
-    `UPDATE structure SET actif = false, "responsableId" = NULL, "responsableInterim" = false WHERE id = ANY($1::int[])`,
+    `UPDATE structure SET actif = false, "responsableId" = NULL, "responsableInterim" = false,
+            "ancienResponsable" = CASE WHEN "ancienResponsable" ? 'aSigner' THEN NULL ELSE "ancienResponsable" END
+      WHERE id = ANY($1::int[])`,
     [fermees],
   );
   return {

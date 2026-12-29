@@ -54,7 +54,12 @@ import {
   titreSelonGenre,
 } from './fonctions-responsables';
 import { PRESTATIONS } from '../prestations/definitions';
-import { departDuChef } from '../recensement/poste-du-chef';
+import {
+  departDuChef,
+  posteEnClair,
+  quitterSesAutresPostes,
+  signerLesDeparts,
+} from '../recensement/poste-du-chef';
 
 /** Qui a modifié la fiche, quand le DG nomme un responsable dans l'organigramme. */
 const SOURCE_RESPONSABLE = 'Organigramme (responsable)';
@@ -349,16 +354,24 @@ export class CircuitService implements OnModuleInit {
     const [liste, responsables] = await Promise.all([
       this.structures.find(),
       this.structures.query<
-        { id: number; nom: string; genre: string | null }[]
+        {
+          id: number;
+          nom: string;
+          genre: string | null;
+          structureId: number | null;
+        }[]
       >(
         // (et ceux dont le départ a rendu le poste vacant : on dit pourquoi, 29/12/2026)
-        `SELECT a.id, a."nomComplet" AS nom, coalesce(a.donnees->>'GENRE', a.donnees->>'SEXE') AS genre
+        `SELECT a.id, a."nomComplet" AS nom, coalesce(a.donnees->>'GENRE', a.donnees->>'SEXE') AS genre, a."structureId"
            FROM agent_recense a
           WHERE a.id IN (SELECT "responsableId" FROM structure WHERE "responsableId" IS NOT NULL
                          UNION SELECT ("ancienResponsable"->>'agentId')::int FROM structure WHERE "ancienResponsable" IS NOT NULL)`,
       ),
     ]);
     const noms = new Map(responsables.map((r) => [r.id, r]));
+    const parId = new Map(liste.map((s) => [s.id, s]));
+    const partie = (s: Structure) =>
+      s.ancienResponsable && noms.get(s.ancienResponsable.agentId);
     liste.sort(parPreseance);
     // Seulement ce que lisent l'organigramme et les listes de choix (3 000 structures et plus)
     return liste.map((s) => ({
@@ -390,7 +403,8 @@ export class CircuitService implements OnModuleInit {
         : null,
       depart: departDuChef(
         s,
-        s.ancienResponsable && noms.get(s.ancienResponsable.agentId)?.nom,
+        partie(s),
+        parId.get(partie(s)?.structureId ?? 0),
       ),
     }));
   }
@@ -576,7 +590,8 @@ export class CircuitService implements OnModuleInit {
    * Responsable en poste (ou intérim) ; vide : poste vacant. La fiche du personnel suit
    * (05/12/2026) : le titulaire reçoit la fonction du poste (« Directrice de cabinet ») dans
    * « Fonction dans la structure », et sa fiche est rattachée à la structure ; l'ancien titulaire
-   * perd cette fonction. Un intérim garde sa fiche telle quelle (il a son propre poste).
+   * perd cette fonction. Un intérim garde sa fiche telle quelle (il a son propre poste). Le titulaire qui
+   * dirigeait une autre structure y laisse son poste vacant (29/12/2026).
    */
   async nommerResponsable(
     u: UtilisateurConnecte,
@@ -610,7 +625,13 @@ export class CircuitService implements OnModuleInit {
         fonction?: string;
         rattachee?: boolean;
         retiree?: string;
+        /** Les postes qu'il laisse vacants en venant ici (« Directeur d'école, EP Exemple »). */
+        laisses?: string[];
       } = {};
+      const avant = {
+        structureId: a?.structureId ?? null,
+        fonction: a?.donnees?.FONCTION_STRUCTURE,
+      };
       // L'ancien titulaire n'occupe plus le poste : sa fiche ne le dit plus
       if (ancienId && ancienId !== agentId && !ancienInterim) {
         const ancien = await m.findOne(AgentRecense, {
@@ -658,12 +679,19 @@ export class CircuitService implements OnModuleInit {
           a.modifiePar = SOURCE_RESPONSABLE;
           await m.save(AgentRecense, a);
         }
+        await quitterSesAutresPostes(m, { id: a.id, ...avant }, s.id);
       }
       const poste = a
         ? titreSelonGenre(titre, a.donnees?.GENRE ?? a.donnees?.SEXE)
         : titre;
       return { s, titre, poste, nom: a?.nomComplet ?? null, fiche };
     });
+    const laisses = agentId
+      ? await signerLesDeparts(this.structures, { journal: this.journal, u }, [
+          agentId,
+        ])
+      : [];
+    if (laisses.length) r.fiche.laisses = laisses.map(posteEnClair);
     await this.journal.log(
       u,
       'STRUCTURE_RESPONSABLE',

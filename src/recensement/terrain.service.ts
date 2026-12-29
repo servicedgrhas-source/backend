@@ -41,7 +41,7 @@ import {
 import { CarriereService } from './carriere.service';
 import { demandeeSurLeTerrain, placer } from './configuration';
 import { CATEGORIE } from '../nominations/categories';
-import { postesLaisses } from './poste-du-chef';
+import { postesLaisses, postesTenus } from './poste-du-chef';
 import {
   A_LA_DISPOSITION,
   sqlALaDisposition,
@@ -874,7 +874,8 @@ export class TerrainService implements OnApplicationBootstrap {
    * La fiche d'un agent pour le formulaire du terrain (colonnes du formulaire seulement) : celui
    * qu'une équipe retrouve dans une de ses écoles alors qu'il est enregistré ailleurs (autre
    * département). Hors des recenseurs et de la DGRHAS (école, DDEPPSA, visiteur) : seulement
-   * dans son périmètre (audit du 03/12/2026).
+   * dans son périmètre (audit du 03/12/2026). Avec ses papiers déjà pris, qu'on ne reprend pas, et les
+   * postes de chef qu'il laisse en changeant de structure (29/12/2026).
    */
   async agent(u: UtilisateurConnecte, id: number) {
     const [a] = await this.ds.query<
@@ -886,11 +887,12 @@ export class TerrainService implements OnApplicationBootstrap {
         departementId: number | null;
         structureId: number | null;
         donnees: Record<string, unknown>;
+        piecesPrises: string[];
       }[]
     >(
       `SELECT id, "nomComplet", statut, matricule, "departementId", "structureId", (
               SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(donnees) AS e(k, v) WHERE k = ANY($2)
-            ) AS donnees
+            ) AS donnees, ${PIECES_PRISES}
          FROM agent_recense WHERE id = $1`,
       [
         id,
@@ -913,7 +915,11 @@ export class TerrainService implements OnApplicationBootstrap {
     void _d;
     void _s;
     const nomination = (await this.nominationsDe([a.id])).get(a.id) ?? null;
-    return { agent: { ...agent, nomination } };
+    // Son ancien poste, s'il arrive ici (un intérim ailleurs reste le sien)
+    const dirige = (
+      (await postesTenus(this.ds, [a.id])).get(a.id) ?? []
+    ).filter((p) => !p.ailleurs);
+    return { agent: { ...agent, nomination, dirige } };
   }
 
   /**
@@ -1704,6 +1710,13 @@ export class TerrainService implements OnApplicationBootstrap {
       this.ds,
       lignes.filter((l) => l.retireVers).map((l) => l.agentId),
     );
+    // Décédé, pas encore confirmé : ceux que la confirmation rendra vacants
+    const tenus = await postesTenus(
+      this.ds,
+      traites
+        ? []
+        : lignes.filter((l) => l.etat === 'DECEDE').map((l) => l.agentId),
+    );
     // Le statut en clair : deux fiches au même nom se départagent avant une fusion
     const enClair = (f: FicheASignaler) => ({
       ...f,
@@ -1712,6 +1725,10 @@ export class TerrainService implements OnApplicationBootstrap {
     return lignes.map((l) => ({
       ...l,
       postes: l.retireVers ? postes.get(l.agentId) : undefined,
+      dirige:
+        l.etat === 'DECEDE'
+          ? tenus.get(l.agentId)?.map((p) => p.poste)
+          : undefined,
       agent: enClair(l.agent),
       garder: l.garder && enClair(l.garder),
     }));
@@ -1806,6 +1823,7 @@ export class TerrainService implements OnApplicationBootstrap {
           'L’équipe n’a pas donné la date du décès : ouvrez sa fiche et ajoutez une « Sortie » à son dossier de carrière.',
         );
       const a = await this.rec.trouver(u, g.agentId);
+      const postes = (await postesTenus(this.ds, [a.id])).get(a.id) ?? [];
       await this.carriere.ajouter(u, g.agentId, {
         type: 'SORTIE',
         dateEffet: g.dateDeces,
@@ -1823,7 +1841,7 @@ export class TerrainService implements OnApplicationBootstrap {
         await this.rec.modifier(u, g.agentId, {
           donnees: { POSITION: 'DECEDE' },
         });
-      message = `Décès enregistré sur sa fiche.${g.enPoste ? ' Il est encore en poste au registre des volontaires : sortez-le du registre (motif « Décès »).' : ''}`;
+      message = `Décès enregistré sur sa fiche.${postes.length ? ` Poste devenu vacant : ${postes.map((p) => p.poste).join(' ; ')}.` : ''}${g.enPoste ? ' Il est encore en poste au registre des volontaires : sortez-le du registre (motif « Décès »).' : ''}`;
     } else
       throw new BadRequestException(
         'Rien à confirmer pour ce signalement : marquez-le « Traité ».',
@@ -2050,7 +2068,7 @@ export class TerrainService implements OnApplicationBootstrap {
     );
     await this.rec.libererSesPostes(
       u,
-      { id: agentId, nom: a.nom, structureId, fonction: a.fonction },
+      { id: agentId, structureId, fonction: a.fonction },
       depart.motif,
       dici.map((x) => x.id),
     );

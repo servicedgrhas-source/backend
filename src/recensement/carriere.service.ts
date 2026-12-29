@@ -1028,7 +1028,7 @@ export class CarriereService {
     return touches;
   }
 
-  /** Enregistre la fiche changée par un événement (colonnes, complétude), puis les événements. */
+  /** Enregistre la fiche changée par un événement (colonnes, complétude), puis les événements ; un chef retraité ou décédé laisse son poste, l'événement annulé le lui rend. */
   private async enregistrer(
     a: AgentRecense,
     u: UtilisateurConnecte,
@@ -1043,6 +1043,7 @@ export class CarriereService {
       await m.save(a);
       if (evs.length) await m.save(evs);
     });
+    await this.rec.suivreLesChefs(u, [a.id]);
   }
 
   /**

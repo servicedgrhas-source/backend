@@ -11,6 +11,7 @@ import { CalculMemorise } from '../common/calcul-memorise';
 import { sansAccents } from '../common/texte';
 import { JournalService } from '../core/core.service';
 import { DecisionEcole } from '../entities';
+import { suivreLesChefs } from '../recensement/poste-du-chef';
 import {
   cleEcole,
   cycleDeCategorie,
@@ -1842,6 +1843,11 @@ export class EffectifsEcolesService {
           registre: lignes.filter((x) => x.cible === 'V').length,
         },
       );
+      await suivreLesChefs(
+        this.ds,
+        { journal: this.journal, u },
+        lignes.filter((x) => x.cible === 'P').map((x) => Number(x.refId)),
+      );
     }
     return fiches;
   }
@@ -1974,6 +1980,11 @@ export class EffectifsEcolesService {
       throw new ForbiddenException('Réservé au contrôle.');
     // Les fiches mises à jour par cette décision reprennent leur valeur d'avant
     const defait = await this.defaireFiches(id);
+    await suivreLesChefs(
+      this.ds,
+      { journal: this.journal, u },
+      defait.refs.filter((x) => x.cible === 'P').map((x) => Number(x.id)),
+    );
     await repo.delete(id);
     await this.journal.log(u, 'ECOLE_DECISION_ANNULEE', 'decision_ecole', id, {
       type: d.type,
