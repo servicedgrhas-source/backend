@@ -12,9 +12,11 @@ const cases = (l: LigneTableau) =>
 
 /**
  * Cases que des frères et sœurs ont en commun : elles ne disent pas que c'est le même enfant. Un
- * enfant retiré puis un autre ajouté : l'acte du premier ne passe pas au second (23/12/2026).
+ * enfant retiré puis un autre ajouté : l'acte du premier ne passe pas au second (23/12/2026). De même
+ * « nationale », « occupe encore ce poste », « pas de rectificatif » : deux lignes peuvent le dire (29/12/2026).
  */
-const PARTAGEES = /^(PERE|MERE|A_CHARGE|SEXE|LIEU_NAISSANCE)=/;
+const PARTAGEES =
+  /^((PERE|MERE|A_CHARGE|SEXE|LIEU_NAISSANCE|NIVEAU|EN_COURS)=|RECTIFICATIF="(Oui|Non)")/i;
 
 /**
  * Ce que le téléphone a vu faire : combien de lignes il avait reçues, et lesquelles restent, dans

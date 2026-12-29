@@ -51,7 +51,15 @@ const referenceComplete = (
 ) =>
   `Note de service n° ${numero ?? '?'}${suffixe ? `/${suffixe}` : ''}${date ? ` du ${dateFr(date)}` : ''}`;
 
-type LigneAffectation = { NOTE?: string; DATE?: string; LIEU?: string };
+type LigneAffectation = {
+  NOTE?: string;
+  /** La prise de service, si on la connaît : la date de la note ne la dit pas (29/12/2026). */
+  DATE?: string;
+  LIEU?: string;
+  NIVEAU?: string;
+};
+/** Les notes d'ici sont celles du ministère : une affectation nationale (29/12/2026). */
+const NATIONALE = 'NATIONALE';
 
 /**
  * Où va un recruté dans la base du personnel :
@@ -258,6 +266,7 @@ export class AffectationsPersonnelService implements OnApplicationBootstrap {
         NOTE: note,
         DATE: l.datePriseService ?? undefined,
         LIEU: l.etablissement ?? undefined,
+        NIVEAU: NATIONALE,
       });
       // La première étape du parcours prend la date de la note d'enrôlement
       const p = parcoursDe(a);
@@ -335,8 +344,8 @@ export class AffectationsPersonnelService implements OnApplicationBootstrap {
       }
       this.ajouterLigne(a, cle, {
         NOTE: note,
-        DATE: l.dateSignature ?? undefined,
         LIEU: l.poste ?? undefined,
+        NIVEAU: NATIONALE,
       });
       a.modifiePar = SOURCE;
       modifiees.set(a.id, a);
@@ -407,8 +416,8 @@ export class AffectationsPersonnelService implements OnApplicationBootstrap {
       }
       this.ajouterLigne(a, cle, {
         NOTE: note,
-        DATE: l.dateSignature ?? undefined,
         LIEU: lieu ?? undefined,
+        NIVEAU: NATIONALE,
       });
       a.modifiePar = SOURCE;
       modifiees.set(a.id, a);
@@ -577,6 +586,7 @@ export class AffectationsPersonnelService implements OnApplicationBootstrap {
         this.ajouterLigne(a, cle, {
           NOTE: note,
           LIEU: lieu ?? undefined,
+          NIVEAU: NATIONALE,
         });
         a.modifiePar = SOURCE;
         if (a.id) modifiees.set(a.id, a);

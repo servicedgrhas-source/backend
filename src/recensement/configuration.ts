@@ -213,9 +213,10 @@ const CLE = 'RECENSEMENT_CONFIG';
 /**
  * Révision des valeurs par défaut (2 : réunion du DG du 24/10/2026 ; 3 : en-têtes des bases de
  * l'enrôlement biométrique 2022-2023 — « MATRICULE », « REF. TEXTE D'INTEGRATION »…) ;
- * 6 : la photo d'identité devient facultative (12/12/2026) ; 7 : le nom du conjoint (15/12/2026).
+ * 6 : la photo d'identité devient facultative (12/12/2026) ; 7 : le nom du conjoint (15/12/2026) ;
+ * 17 : les nominations successives, « nationale ou locale » et les rectificatifs (29/12/2026).
  */
-const REVISION = 16;
+const REVISION = 17;
 /** Révision 8 (18/12/2026) : « Fonction / profession » devient « Profession (métier) ». */
 /** L'acte de divorce (19/12/2026) : facultatif, proposé dès qu'on choisit « Divorcé(e) ». */
 const pieceActeDivorce = () =>
@@ -235,6 +236,92 @@ const piecePriseService = () => pe('PRISE_SERVICE', 'Prise de service', TOUS);
 /** La note d'affectation actuelle elle-même (28/12/2026) : demandée à tous, comme sa référence. */
 const pieceNoteAffectation = () =>
   pe('NOTE_AFFECTATION', 'Note d’affectation actuelle', TOUS);
+/**
+ * Les notes de nomination, les prises de service d'avant et les rectificatifs (29/12/2026) : facultatifs,
+ * chacun rangé après la pièce qu'il suit. Le rectificatif d'une note ne se demande que si l'agent en a un.
+ */
+const PIECES_NOMINATIONS_RECTIFICATIFS = (): [string, PieceExigee][] => [
+  [
+    'TEXTE_RECRUTEMENT',
+    pe(
+      'RECTIFICATIF_RECRUTEMENT',
+      'Rectificatif de la note ou du contrat de recrutement',
+      [],
+      { si: { champ: 'RECTIFICATIF_RECRUTEMENT', valeurs: [] } },
+    ),
+  ],
+  [
+    'ARRETE_PROMOTION',
+    pe(
+      'RECTIFICATIF_PROMOTION',
+      'Rectificatif d’un arrêté de promotion ou d’avancement',
+      [],
+      { nombreSelon: 'PROMOTIONS' },
+    ),
+  ],
+  [
+    'NOTE_AFFECTATION',
+    pe(
+      'RECTIFICATIF_AFFECTATION',
+      'Rectificatif de la note d’affectation actuelle',
+      [],
+      { si: { champ: 'RECTIFICATIF_AFFECTATION', valeurs: [] } },
+    ),
+  ],
+  [
+    'NOTE_AFFECTATION_ANCIENNE',
+    pe(
+      'PRISE_SERVICE_ANCIENNE',
+      'Prise de service d’une affectation précédente',
+      [],
+      { nombreSelon: 'AFFECTATIONS_SUCCESSIVES' },
+    ),
+  ],
+  [
+    'PRISE_SERVICE_ANCIENNE',
+    pe(
+      'RECTIFICATIF_AFFECTATION_ANCIENNE',
+      'Rectificatif d’une note d’affectation précédente',
+      [],
+      { nombreSelon: 'AFFECTATIONS_SUCCESSIVES' },
+    ),
+  ],
+  [
+    'RECTIFICATIF_AFFECTATION_ANCIENNE',
+    pe('NOTE_NOMINATION', 'Note de nomination', [], {
+      nombreSelon: 'NOMINATIONS',
+    }),
+  ],
+  [
+    'NOTE_NOMINATION',
+    pe(
+      'PRISE_SERVICE_NOMINATION',
+      'Prise de service après une nomination',
+      [],
+      { nombreSelon: 'NOMINATIONS' },
+    ),
+  ],
+  [
+    'PRISE_SERVICE_NOMINATION',
+    pe('RECTIFICATIF_NOMINATION', 'Rectificatif d’une note de nomination', [], {
+      nombreSelon: 'NOMINATIONS',
+    }),
+  ],
+];
+/** Chaque pièce nouvelle juste après celle qu'elle suit (à la fin si le DG l'a retirée). */
+function avecNominationsEtRectificatifs(pieces: PieceExigee[]) {
+  const l = [...pieces];
+  for (const [apres, p] of PIECES_NOMINATIONS_RECTIFICATIFS()) {
+    if (l.some((x) => x.code === p.code)) continue;
+    const i = l.findIndex((x) => x.code === apres);
+    l.splice(i < 0 ? l.length : i + 1, 0, p);
+  }
+  return l;
+}
+/** Le scan du recrutement seul (29/12/2026) : la note d'affectation a le sien. */
+const ANCIEN_LIBELLE_RECRUTEMENT =
+  'Note ou contrat de recrutement ou d’affectation';
+const LIBELLE_RECRUTEMENT = 'Note ou contrat de recrutement';
 const ANCIEN_LIBELLE_FONCTION = 'Fonction / profession';
 const LIBELLE_FONCTION = 'Profession (métier)';
 
@@ -362,12 +449,57 @@ const NATURES_CARRIERE = [
   o('REINTEGRATION', 'Réintégration'),
 ];
 
+/**
+ * Le rectificatif de la note d'une ligne (29/12/2026), toujours la dernière case : les fichiers Excel et
+ * les téléphones pas encore à jour envoient les cases dans l'ordre.
+ */
+function colonneRectificatif() {
+  return col('RECTIFICATIF', 'Rectificatif (n° et date)');
+}
 const COLONNES_PROMOTIONS = [
   col('DATE', 'Date', 'DATE'),
   col('TEXTE', 'Acte (arrêté n°… du…)'),
   col('NATURE', 'Nature', 'LISTE', NATURES_CARRIERE),
   col('GRADE', 'Grade'),
   col('ECHELON', 'Échelon'),
+  colonneRectificatif(),
+];
+
+/**
+ * Une affectation ou une nomination (DG, 29/12/2026) : nationale (la note du ministère), ou locale (dans
+ * un bureau, un service, une division de la structure). Après les cases d'avant, pour la même raison.
+ */
+function colonneNiveau() {
+  return col('NIVEAU', 'Nationale ou locale', 'LISTE', [
+    o('NATIONALE', 'Nationale', 'NATIONAL', 'MINISTERIELLE'),
+    o('LOCALE', 'Locale', 'LOCAL'),
+  ]);
+}
+const COLONNES_AFFECTATIONS = [
+  col('NOTE', 'Note (n° et date)'),
+  col('DATE', 'Prise de service', 'DATE'),
+  col('LIEU', 'Lieu de service'),
+  colonneNiveau(),
+  colonneRectificatif(),
+];
+
+/**
+ * Les nominations successives de l'agent (DG, 29/12/2026), écrites d'après ses notes, comme ses
+ * affectations : pour sa carrière seulement, même celle d'aujourd'hui. Le module « Nominations », où la
+ * DGRHAS travaille, n'en reçoit rien.
+ */
+const COLONNES_NOMINATIONS = [
+  col('NOTE', 'Note (n° et date)'),
+  col('DATE', 'Prise de service', 'DATE'),
+  col('LIEU', 'Lieu de service'),
+  colonneNiveau(),
+  col('FONCTION', 'Fonction'),
+  col('EN_COURS', 'Occupe encore ce poste', 'LISTE', [
+    o('OUI', 'Oui', 'O', 'VRAI'),
+    o('NON', 'Non', 'N', 'FAUX'),
+  ]),
+  col('FIN', 'Fin de fonction', 'DATE'),
+  colonneRectificatif(),
 ];
 
 const COLONNES_ENFANTS = [
@@ -598,6 +730,17 @@ function champsDefaut(): ChampFiche[] {
           'Arrêté n° 21996/MFPTSS/DGFP du 31/12/2025 ou Note de service n° 220/MEPPSA-CAB-DGRHAS-DRSC-SR du 15/10/2026',
       },
     ),
+    c(
+      'CARRIERE',
+      'RECTIFICATIF_RECRUTEMENT',
+      'Rectificatif du recrutement (n° et date)',
+      'TEXTE',
+      [],
+      {
+        aide: 'La note qui corrige celle du recrutement (nom mal écrit, date fausse…) : son numéro, ses lettres et sa date. « Non » : il n’y en a pas. Pour information : rien d’autre ne change sur la fiche. Le scan va dans les pièces.',
+        exemple: 'Rectificatif n° 45/MFPTSS-DGFP du 12/03/2024',
+      },
+    ),
     c('CARRIERE', 'GRADE', 'Grade actuel', 'TEXTE', AGENTS_ETAT, {
       entetes: ['GRADE ACTUEL', 'GRADE'],
       exemple: 'Instituteur',
@@ -768,6 +911,17 @@ function champsDefaut(): ChampFiche[] {
         exemple: 'Note n° 1038/MEPPSA-CAB du 15/10/2026',
       },
     ),
+    c(
+      'POSTE',
+      'RECTIFICATIF_AFFECTATION',
+      'Rectificatif de l’affectation actuelle (n° et date)',
+      'TEXTE',
+      [],
+      {
+        aide: 'La note qui corrige la note d’affectation actuelle (nom mal écrit, école fausse…) : son numéro, ses lettres et sa date. « Non » : il n’y en a pas. Pour information : rien d’autre ne change sur la fiche. Le scan va dans les pièces.',
+        exemple: 'Rectificatif n° 1102/MEPPSA-CAB du 05/11/2026',
+      },
+    ),
     c('POSTE', 'DATE_PRISE_SERVICE', 'Date de prise de service', 'DATE', TOUS, {
       exemple: '02/10/2026',
     }),
@@ -796,14 +950,23 @@ function champsDefaut(): ChampFiche[] {
       'TABLEAU',
       [],
       {
-        colonnes: [
-          col('NOTE', 'Note (n° et date)'),
-          col('DATE', 'Prise de service', 'DATE'),
-          col('LIEU', 'Lieu de service'),
-        ],
-        aide: 'Une ligne par affectation. Dans Excel : les affectations séparées par « ; », les cases par « | ».',
+        colonnes: COLONNES_AFFECTATIONS,
+        aide: 'Une ligne par affectation, nationale (note du ministère) ou locale (dans un bureau, un service, une division). Dans Excel : les affectations séparées par « ; », les cases par « | ».',
         exemple:
-          'Note n° 270 du 08/04/2019 | 02/05/2019 | EPP Mfilou ; Note n° 1038 du 15/10/2024 | 04/11/2024 | CEG Nkayi 2',
+          'Note n° 270 du 08/04/2019 | 02/05/2019 | EPP Mfilou | Nationale ; Note n° 38 du 15/10/2024 | 04/11/2024 | Bureau du courrier | Locale',
+      },
+    ),
+    c(
+      'POSTE',
+      'NOMINATIONS',
+      'Nominations successives (une ligne chacune)',
+      'TABLEAU',
+      [],
+      {
+        colonnes: COLONNES_NOMINATIONS,
+        aide: 'Une ligne par nomination, nationale (note du ministère) ou locale (chef de bureau, de service, de division) : la note, la prise de service, le lieu, la fonction, et si l’agent occupe encore ce poste. Pour sa carrière : le module « Nominations » n’en reçoit rien. Dans Excel : les nominations séparées par « ; », les cases par « | ».',
+        exemple:
+          'Note n° 270 du 08/10/2019 | 14/10/2019 | CEG Nkayi 1 | Nationale | Économe | Non | 30/09/2024 ; Note n° 31 du 04/11/2024 | 11/11/2024 | Bureau des examens | Locale | Chef de bureau | Oui',
       },
     ),
     // Rattachement
@@ -933,7 +1096,7 @@ export function configDefaut(): ConfigRecensement {
       { code: 'SITUATION', libelle: 'Position et activité' },
     ],
     champs: champsDefaut(),
-    pieces: [
+    pieces: avecNominationsEtRectificatifs([
       pe('ACTE_NAISSANCE', 'Acte de naissance', TOUS),
       pe('CNI', 'CNI ou autre pièce d’identité valide', TOUS),
       // Facultative (12/12/2026) : prise au recensement si possible, elle sert de photo de profil
@@ -950,11 +1113,7 @@ export function configDefaut(): ConfigRecensement {
         'Bulletin de solde récent (3 mois au plus)',
         AGENTS_ETAT,
       ),
-      pe(
-        'TEXTE_RECRUTEMENT',
-        'Note ou contrat de recrutement ou d’affectation',
-        TOUS,
-      ),
+      pe('TEXTE_RECRUTEMENT', LIBELLE_RECRUTEMENT, TOUS),
       pe(
         'ARRETE_GRADE',
         'Arrêté de la dernière promotion, de l’avancement ou du reclassement',
@@ -977,7 +1136,7 @@ export function configDefaut(): ConfigRecensement {
       pe('DIPLOME', 'Diplôme professionnel', []),
       pieceAutreDiplome(),
       pieceActeDeces(),
-    ],
+    ]),
     regles: [
       {
         code: 'DIPLOME_SUPERIEUR_PRIMAIRE',
@@ -1081,12 +1240,17 @@ export function mettreAJour(
           ),
         }
       : enregistree;
-  // Révisions 9, 10, 12, 14 et 15 : les actes de décès et de divorce, les autres diplômes, la prise de
-  // service, la note d'affectation s'ajoutent aux pièces
+  // Révisions 9, 10, 12, 14, 15 et 17 : les actes de décès et de divorce, les autres diplômes, la prise
+  // de service, la note d'affectation, puis les nominations et les rectificatifs s'ajoutent aux pièces
   const c0 = {
     ...c1,
-    pieces: [
-      ...(c1.pieces ?? []),
+    pieces: avecNominationsEtRectificatifs([
+      ...(c1.pieces ?? []).map((x) =>
+        x.code === 'TEXTE_RECRUTEMENT' &&
+        x.libelle === ANCIEN_LIBELLE_RECRUTEMENT
+          ? { ...x, libelle: LIBELLE_RECRUTEMENT }
+          : x,
+      ),
       ...[
         pieceActeDeces(),
         pieceActeDivorce(),
@@ -1094,7 +1258,7 @@ export function mettreAJour(
         piecePriseService(),
         pieceNoteAffectation(),
       ].filter((n) => !(c1.pieces ?? []).some((x) => x.code === n.code)),
-    ],
+    ]),
     // Révision 11 (19/12/2026) : un instituteur qui travaille dans un bureau n'est pas une anomalie
     regles: (c1.regles ?? []).map((r) =>
       r.code === 'CFEEN_SECONDAIRE' &&
@@ -1164,6 +1328,22 @@ export function mettreAJour(
         ? { ...x, options: [...(x.options ?? []), aLaDisposition] }
         : x,
     );
+  // Révision 17 (29/12/2026) : « nationale ou locale », puis le rectificatif de chaque ligne, après les
+  // cases d'avant (elles arrivent dans l'ordre) ; « Nominations successives » et les deux rectificatifs
+  // seuls viennent avec les rubriques manquantes
+  const CASES_17: Record<string, ColonneTableau[]> = {
+    PROMOTIONS: [colonneRectificatif()],
+    AFFECTATIONS_SUCCESSIVES: [colonneNiveau(), colonneRectificatif()],
+  };
+  c.champs = (c.champs ?? []).map((x) => {
+    const deja = x.colonnes ?? [];
+    const neuves = (CASES_17[x.code] ?? []).filter(
+      (n) => !deja.some((y) => y.code === n.code),
+    );
+    return neuves.length && x.type === 'TABLEAU'
+      ? { ...x, colonnes: [...deja, ...neuves] }
+      : x;
+  });
   const defaut = configDefaut();
   // Révisions 3 et 4 : chaque rubrique reçoit les en-têtes reconnus par défaut et les autres
   // écritures de ses valeurs (« PRESOLAIRE »…) ; ceux du DG sont gardés

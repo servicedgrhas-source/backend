@@ -2,6 +2,11 @@ import { dernieresPromotions } from './pieces-lignes';
 import { codeDepartement } from '../common/referentiels';
 import { cleCompacte, enTexte, lireDate, normaliser } from '../common/texte';
 import { type CycleDUnDiplome, cycleDuDiplome } from './cycle-diplome';
+import {
+  estRectificatif,
+  pasDeRectificatif,
+  rectificatifLisible,
+} from './rectificatifs';
 import { A_LA_DISPOSITION } from './types-personnel';
 import type {
   ChampFiche,
@@ -250,6 +255,9 @@ function lireCase(c: ColonneTableau, brut: unknown): ValeurLue {
   }
 }
 
+/** Leur date est celle de la prise de service, pas celle de l'acte. */
+const AVEC_PRISE_DE_SERVICE = ['AFFECTATIONS_SUCCESSIVES', 'NOMINATIONS'];
+
 /**
  * Tableau (promotions, affectations successives, enfants…) : une liste de lignes à plusieurs cases.
  * À l'écran, chaque ligne arrive déjà découpée. Dans Excel, tout tient dans la case de l'agent :
@@ -286,10 +294,16 @@ function lireTableau(ch: ChampFiche, brut: unknown): ValeurLue {
         cases[(liste ?? texte ?? cols[0]).code] = parts[0];
       } else cols.forEach((c, i) => (cases[c.code] = parts[i] ?? null));
     }
-    // Date vide mais écrite dans le texte (« Arrêté n° 12 du 12/05/2018 ») : elle remplit la case de date
+    // Date vide mais écrite dans le texte (« Arrêté n° 12 du 12/05/2018 ») : elle remplit la case de date.
+    // Pas une prise de service : la date de la note ne la dit pas (29/12/2026)
     const texte = cols.find((c) => c.type === 'TEXTE');
     const date = cols.find((c) => c.type === 'DATE');
-    if (texte && date && estVide(cases[date.code])) {
+    if (
+      texte &&
+      date &&
+      !AVEC_PRISE_DE_SERVICE.includes(ch.code) &&
+      estVide(cases[date.code])
+    ) {
       const m = enTexte(cases[texte.code]).match(
         /(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})/,
       );
@@ -307,22 +321,50 @@ function lireTableau(ch: ChampFiche, brut: unknown): ValeurLue {
   return { valeur: res };
 }
 
+/**
+ * Les cases qui ne se comprennent pas seules (29/12/2026) : au contrôle, « … | Directeur de CEG | Oui » ne
+ * disait pas à quoi répond ce « Oui ». Pour l'écran seulement : l'échange avec Excel garde la valeur nue.
+ */
+const priseDeService = (v: string) => `prise de service le ${v}`;
+const EN_TOUTES_LETTRES: Record<
+  string,
+  Record<string, (v: string) => string>
+> = {
+  AFFECTATIONS_SUCCESSIVES: { DATE: priseDeService },
+  NOMINATIONS: {
+    DATE: priseDeService,
+    EN_COURS: (v) =>
+      ({ Oui: 'encore son poste', Non: 'a quitté ce poste' })[v] ?? v,
+    FIN: (v) => `jusqu’au ${v}`,
+  },
+};
+
 /** Texte d'une ligne de tableau : « 12/05/2018 | Arrêté n° 1234 | Avancement d’échelon ». */
-export function ligneLisible(ch: ChampFiche, l: unknown): string {
+export function ligneLisible(
+  ch: ChampFiche,
+  l: unknown,
+  enToutesLettres = false,
+): string {
   if (!l || typeof l !== 'object') {
     const liste = (ch.colonnes ?? []).find((c) => c.type === 'LISTE');
     return (liste && lireCaseListe(liste, l)?.libelle) || enTexte(l);
   }
   const x = l as Record<string, unknown>;
+  const dire = (c: ChampFiche['colonnes'][number]) => {
+    const v = x[c.code];
+    if (estVide(v)) return '';
+    if (estRectificatif(c.code)) return rectificatifLisible(v) ?? '';
+    if (c.type === 'DATE' && /^\d{4}-\d{2}-\d{2}$/.test(String(v)))
+      return String(v).split('-').reverse().join('/');
+    if (c.type === 'LISTE')
+      return c.options.find((o) => o.code === v)?.libelle ?? String(v);
+    return String(v);
+  };
   return (ch.colonnes ?? [])
     .map((c) => {
-      const v = x[c.code];
-      if (estVide(v)) return '';
-      if (c.type === 'DATE' && /^\d{4}-\d{2}-\d{2}$/.test(String(v)))
-        return String(v).split('-').reverse().join('/');
-      if (c.type === 'LISTE')
-        return c.options.find((o) => o.code === v)?.libelle ?? String(v);
-      return String(v);
+      const t = dire(c);
+      const clair = enToutesLettres && EN_TOUTES_LETTRES[ch.code]?.[c.code];
+      return t && clair ? clair(t) : t;
     })
     .join(' | ')
     .replace(/(\s\|\s)+$/, '');
@@ -346,7 +388,8 @@ export function conditionRemplie(
 ): boolean {
   if (!cd) return true;
   const v = donnees[cd.champ];
-  if (estVide(v)) return false;
+  // (« Y a-t-il un rectificatif ? Non » : la question a sa réponse, mais il n'y a rien à scanner)
+  if (estVide(v) || pasDeRectificatif(cd.champ, v)) return false;
   if (!cd.valeurs.length) return true;
   const vals = Array.isArray(v) ? v.map(String) : [String(v)];
   return vals.some((x) => cd.valeurs.includes(x));
@@ -376,12 +419,18 @@ export const SANS_OBJET_SANS_POSTE = {
   champs: [
     'FONCTION_STRUCTURE',
     'NOTE_AFFECTATION',
+    'RECTIFICATIF_AFFECTATION',
     'DATE_PRISE_SERVICE',
     'PRESENCE_POSTE',
     'REFERENCE_PRESENCE',
     'INSPECTION',
   ],
-  pieces: ['NOTE_AFFECTATION', 'PRISE_SERVICE', 'ATTESTATION_PRESENCE'],
+  pieces: [
+    'NOTE_AFFECTATION',
+    'RECTIFICATIF_AFFECTATION',
+    'PRISE_SERVICE',
+    'ATTESTATION_PRESENCE',
+  ],
 };
 const attendUnPoste = (donnees: Record<string, unknown>) =>
   donnees.STATUT_ACTIVITE === A_LA_DISPOSITION;
@@ -464,11 +513,15 @@ export function evaluer(
   };
 }
 
-/** Texte lisible d'une valeur (libellé de la liste, date JJ/MM/AAAA, lignes séparées par « ; »). */
+/**
+ * Texte lisible d'une valeur (libellé de la liste, date JJ/MM/AAAA, lignes séparées par « ; ») ;
+ * « enToutesLettres » : pour un écran, pas pour l'échange avec Excel.
+ */
 export function valeurLisible(
   ch: ChampFiche,
   v: unknown,
   nomDepartement?: (code: string) => string | undefined,
+  enToutesLettres = false,
 ): string {
   if (estVide(v)) return '';
   const lib = (x: unknown) =>
@@ -478,7 +531,7 @@ export function valeurLisible(
       return lib(v);
     case 'TABLEAU':
       return (Array.isArray(v) ? v : [v])
-        .map((l) => ligneLisible(ch, l))
+        .map((l) => ligneLisible(ch, l, enToutesLettres))
         .join(' ; ');
     case 'LISTE_MULTIPLE':
     case 'LIGNES':

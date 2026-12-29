@@ -15,6 +15,7 @@ import { ageRevolu, cleCompacte, codeCategorie } from '../common/texte';
 import { JournalService, ParametresService } from '../core/core.service';
 import { AgentRecense, EvenementCarriere, Referentiel } from '../entities';
 import type { ChampFiche } from './configuration';
+import { rectificatifLisible } from './rectificatifs';
 import { parcoursDe, RecensementService } from './recensement.service';
 import {
   estVide,
@@ -349,7 +350,10 @@ export class CarriereService {
           (parcours.length === 1 ? this.texteEntree(a.donnees, ch) : null),
         lieu: null,
         changements: [],
-        commentaire: null,
+        commentaire:
+          parcours.length === 1
+            ? rectificatifLisible(a.donnees.RECTIFICATIF_RECRUTEMENT)
+            : null,
         fichier: false,
         origine: e.par,
         modifiable: false,
@@ -387,19 +391,77 @@ export class CarriereService {
           const vers = texte(l[champ]);
           return vers ? [{ champ, libelle, de: null, vers }] : [];
         }),
-        commentaire: null,
+        commentaire: rectificatifLisible(l.RECTIFICATIF),
         fichier: false,
         origine: 'Fiche (grade et échelon successifs)',
         modifiable: false,
       });
     });
 
+    /** Ce que dit une affectation ou une nomination de la fiche, en plus de sa note et de son lieu. */
+    const direLigne = (l: Record<string, unknown>) =>
+      [
+        l.NIVEAU === 'NATIONALE'
+          ? 'Nationale'
+          : l.NIVEAU === 'LOCALE'
+            ? 'Locale'
+            : null,
+        l.DATE ? `Prise de service le ${dateFr(texte(l.DATE))}` : null,
+        l.EN_COURS === 'OUI'
+          ? 'Occupe encore ce poste'
+          : l.FIN
+            ? `Jusqu’au ${dateFr(texte(l.FIN))}`
+            : null,
+        rectificatifLisible(l.RECTIFICATIF),
+      ]
+        .filter(Boolean)
+        .join(' ; ') || null;
+
+    // Ses nominations successives, d'après ses notes (29/12/2026)
+    const nominations = (
+      Array.isArray(a.donnees.NOMINATIONS) ? a.donnees.NOMINATIONS : []
+    ) as Record<string, unknown>[];
+    nominations.forEach((l, i) => {
+      if (!l || typeof l !== 'object') return;
+      elements.push({
+        genre: 'EVENEMENT',
+        id: `nomination-fiche-${i}`,
+        date: texte(l.DATE) ?? this.dateDansNote(texte(l.NOTE)),
+        type: 'NOMINATION',
+        nature: 'Nomination',
+        intitule: texte(l.FONCTION) ?? 'Nomination',
+        acte: texte(l.NOTE),
+        lieu: lieuCourt(texte(l.LIEU)),
+        changements: [],
+        commentaire: direLigne(l),
+        fichier: false,
+        origine: 'Fiche (nominations successives)',
+        modifiable: false,
+      });
+    });
+    /** La note signée ici est déjà une ligne de sa fiche (même numéro, même date) : dite une seule fois. */
+    const dejaSurLaFiche = (numero: string | null, date: string | null) =>
+      !!numero &&
+      !!date &&
+      nominations.some(
+        (l) =>
+          this.dateDansNote(texte(l?.NOTE)) === date &&
+          Number(/n°\s*(\d+)/i.exec(texte(l?.NOTE) ?? '')?.[1]) ===
+            Number(/\d+/.exec(numero)?.[0]),
+      );
+
     // 2. Affectations de la fiche (notes signées, affectations anciennes)
     const lignes = (
       Array.isArray(a.donnees.AFFECTATIONS_SUCCESSIVES)
         ? a.donnees.AFFECTATIONS_SUCCESSIVES
         : []
-    ) as { NOTE?: string; DATE?: string; LIEU?: string }[];
+    ) as {
+      NOTE?: string;
+      DATE?: string;
+      LIEU?: string;
+      NIVEAU?: string;
+      RECTIFICATIF?: string;
+    }[];
     lignes.forEach((l, i) =>
       elements.push({
         genre: 'AFFECTATION',
@@ -415,7 +477,7 @@ export class CarriereService {
         acte: l.NOTE ?? null,
         lieu: lieuCourt(l.LIEU),
         changements: [],
-        commentaire: l.DATE ? `Prise de service le ${dateFr(l.DATE)}` : null,
+        commentaire: direLigne(l),
         fichier: false,
         origine: 'Fiche (affectations successives)',
         modifiable: false,
@@ -464,23 +526,24 @@ export class CarriereService {
         WHERE m."agentId" = $1`,
       [a.id],
     ))
-      elements.push({
-        genre: 'EVENEMENT',
-        id: `nomination-${x.id}`,
-        date: x.dateSignature,
-        type: 'NOMINATION',
-        nature: 'Nomination',
-        intitule: `${CATEGORIE_NOMINATION.get(x.categorie)?.libelle ?? 'Nomination'} (${OBSERVATIONS[x.observation as keyof typeof OBSERVATIONS]?.libelle.toLowerCase() ?? x.observation}, ${x.annee})`,
-        acte: x.numero
-          ? `Note de service n° ${x.numero}${x.dateSignature ? ` du ${dateFr(x.dateSignature)}` : ''}`
-          : null,
-        lieu: x.nouveauPoste,
-        changements: [],
-        commentaire: x.motif,
-        fichier: false,
-        origine: 'Note de nomination',
-        modifiable: false,
-      });
+      if (!dejaSurLaFiche(x.numero, x.dateSignature))
+        elements.push({
+          genre: 'EVENEMENT',
+          id: `nomination-${x.id}`,
+          date: x.dateSignature,
+          type: 'NOMINATION',
+          nature: 'Nomination',
+          intitule: `${CATEGORIE_NOMINATION.get(x.categorie)?.libelle ?? 'Nomination'} (${OBSERVATIONS[x.observation as keyof typeof OBSERVATIONS]?.libelle.toLowerCase() ?? x.observation}, ${x.annee})`,
+          acte: x.numero
+            ? `Note de service n° ${x.numero}${x.dateSignature ? ` du ${dateFr(x.dateSignature)}` : ''}`
+            : null,
+          lieu: x.nouveauPoste,
+          changements: [],
+          commentaire: x.motif,
+          fichier: false,
+          origine: 'Note de nomination',
+          modifiable: false,
+        });
 
     // Évaluations annuelles (compétence professionnelle et sociale, sur 5)
     const evaluations = await this.agents.query<
@@ -675,7 +738,7 @@ export class CarriereService {
   }
 
   /** « Note n° 12 du 05/09/2026 » → 2026-09-05. */
-  private dateDansNote(note?: string) {
+  private dateDansNote(note?: string | null) {
     const m = /du (\d{2})\/(\d{2})\/(\d{4})/.exec(note ?? '');
     return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
   }

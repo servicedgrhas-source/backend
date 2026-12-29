@@ -26,6 +26,7 @@ import {
 import { IndexNoms } from '../common/index-noms';
 import { memeDiplome, suivreDiplome } from './cycle-diplome';
 import { posteEnClair } from './poste-du-chef';
+import { garderReponseNon, sansReponseNon } from './rectificatifs';
 import { estVide, formaterNom, lireValeur, valeurLisible } from './valeurs';
 
 const COL_NUMERO = 'N° DE LA FICHE';
@@ -858,8 +859,9 @@ export class ExcelRecensementService {
               a.donnees[k] = v;
               ajoutees++;
             } else if (
-              normaliser(JSON.stringify(a.donnees[k])) !==
-              normaliser(JSON.stringify(v))
+              // (« pas de rectificatif » n'est pas écrit dans le fichier : pas une différence)
+              normaliser(JSON.stringify(sansReponseNon(k, a.donnees[k]))) !==
+              normaliser(JSON.stringify(sansReponseNon(k, v)))
             )
               difference(
                 c.champs.find((ch) => ch.code === k)?.libelle ?? k,
@@ -886,7 +888,8 @@ export class ExcelRecensementService {
           aMettreAJour.push(a);
           continue;
         }
-        a.donnees = { ...a.donnees, ...x.donnees };
+        for (const [k, v] of Object.entries(x.donnees))
+          a.donnees[k] = garderReponseNon(k, avant[k], v);
         if (!('CYCLE_DIPLOME' in x.donnees))
           suivreDiplome(cycles, avant, a.donnees);
         // Fiche déjà rattachée à une structure : son département reste celui de la structure (un

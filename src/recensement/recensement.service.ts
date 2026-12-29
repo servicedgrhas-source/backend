@@ -49,6 +49,7 @@ import {
 import { motsDuNom, ressemblance } from '../common/ressemblance';
 import { pairesMemePersonne } from './memes-personnes';
 import { lignesSuivies, type SuiteLignes } from './pieces-lignes';
+import { sansReponseNon } from './rectificatifs';
 import {
   laisseParCeChangement,
   libererLesPostes,
@@ -223,6 +224,10 @@ export function parcoursDe(a: Pick<AgentRecense, 'parcours' | 'statut'>) {
 }
 
 const STATUTS_ETAT = ['FONCTIONNAIRE', 'CONTRACTUEL'];
+/** La même valeur d'une rubrique ; « pas de rectificatif » et rien, c'est pareil (29/12/2026). */
+const memeValeur = (code: string, x: unknown, y: unknown) =>
+  JSON.stringify(sansReponseNon(code, x) ?? null) ===
+  JSON.stringify(sansReponseNon(code, y) ?? null);
 
 /** Fiche ajoutée au recensement qui attend encore le contrôle ou la décision du DG. */
 export const enAttente = (c: { etat: string } | null | undefined) =>
@@ -1681,12 +1686,12 @@ export class RecensementService {
         (await this.agents.findOne({ where: { id: a.id } }))?.structureId ??
         null;
     await this.suivreSesPostes(u, a, avant, avant._structure);
-    // (une rubrique absente qui devient vide, comme l'inspection à la DGRHAS, n'est pas un changement)
+    // (une rubrique absente qui devient vide, comme l'inspection à la DGRHAS, n'est pas un changement ;
+    // répondre qu'il n'y a pas de rectificatif non plus)
     const changes = Object.keys({ ...avant, ...a.donnees }).filter(
       (k) =>
         !k.startsWith('_') &&
-        JSON.stringify((avant as Record<string, unknown>)[k] ?? null) !==
-          JSON.stringify(a.donnees[k] ?? null),
+        !memeValeur(k, (avant as Record<string, unknown>)[k], a.donnees[k]),
     );
     if (avant._statut !== a.statut) changes.unshift('TYPE_AGENT');
     if (avant._structure !== a.structureId) changes.push('STRUCTURE');
@@ -2012,7 +2017,7 @@ export class RecensementService {
         return structures.get(Number(v)) ?? `n° ${enTexte(v)}`;
       const ch = c.champs.find((x) => x.code === k);
       if (!ch) return enTexte(v);
-      const texte = valeurLisible(ch, v, nomDep);
+      const texte = valeurLisible(ch, v, nomDep, true);
       // Une ligne de tableau sans ses cases vides (père et mère d'un enfant, pas demandés sur le terrain)
       return ch.type === 'TABLEAU'
         ? texte.replace(/\|(?:\s+\|)+/g, '|')
@@ -2124,7 +2129,7 @@ export class RecensementService {
           } else if (k === 'STRUCTURE') {
             if (eq(a.structureId, x.apres))
               a.structureId = typeof x.avant === 'number' ? x.avant : null;
-          } else if (eq(a.donnees[k], x.apres)) {
+          } else if (memeValeur(k, a.donnees[k], x.apres)) {
             if (x.avant === null || x.avant === undefined) delete a.donnees[k];
             else a.donnees[k] = x.avant;
           }
@@ -2183,7 +2188,7 @@ export class RecensementService {
               a.structureId = typeof x.avant === 'number' ? x.avant : null;
               restaurees++;
             } else gardees++;
-          } else if (eq(a.donnees[k], x.apres)) {
+          } else if (memeValeur(k, a.donnees[k], x.apres)) {
             if (x.avant === null || x.avant === undefined) delete a.donnees[k];
             else a.donnees[k] = x.avant;
             restaurees++;
